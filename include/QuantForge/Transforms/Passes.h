@@ -13,15 +13,120 @@ namespace mlir
     {
 
         // === Phase 2 Passes ===
-        // std::unique_ptr<Pass> createConvertToQuantForgePass();
 
-        // === Phase 3 Passes ===
-        // std::unique_ptr<Pass> createTilingPass();
-        // std::unique_ptr<Pass> createVectorizationPass();
+        /// Create the ConvertLinalgToQuantForge pass.
+        /// Rewrites linalg.matmul with INT8-packed weights into
+        /// qf.unpack + qf.dequant + linalg.matmul(FP16).
+        std::unique_ptr<Pass> createConvertLinalgToQuantForgePass();
 
-        // === Phase 4 Passes ===
+        /// Register the ConvertLinalgToQuantForge pass for mlir-opt style tools.
+        void registerConvertLinalgToQuantForgePass();
+
+        // === Task 2.1: UnpackFusion Pass ===
+
+        /// Create the LowerUnpackToArith pass.
+        /// Lowers qf.unpack → linalg.generic(arith.shrui + arith.andi)
+        ///   + tensor.collapse_shape.
+        std::unique_ptr<Pass> createLowerUnpackToArithPass();
+
+        /// Register the LowerUnpackToArith pass for mlir-opt style tools.
+        void registerLowerUnpackToArithPass();
+
+        /// Create the LowerDequantToArith pass.
+        /// Lowers qf.dequant → linalg.generic(arith.sitofp + arith.subf + arith.mulf).
+        std::unique_ptr<Pass> createLowerDequantToArithPass();
+
+        /// Register the LowerDequantToArith pass for mlir-opt style tools.
+        void registerLowerDequantToArithPass();
+
+        /// Create the FuseUnpackDequant pass.
+        /// Fuses qf.unpack + qf.dequant into one linalg.generic
+        /// for on-the-fly INT4 unpacking and dequantization.
+        std::unique_ptr<Pass> createFuseUnpackDequantPass();
+
+        /// Register the FuseUnpackDequant pass for mlir-opt style tools.
+        void registerFuseUnpackDequantPass();
+
+        // === Phase 1 Passes — Vectorized (Branch-Free) Unpacking ===
+
+        /// Create the LowerUnpackBranchFree pass.
+        /// Lowers qf.unpack to two branch-free linalg.generics + stride-2
+        /// tensor.insert_slice, eliminating linalg.index and arith.select.
+        std::unique_ptr<Pass> createLowerUnpackBranchFreePass();
+
+        void registerLowerUnpackBranchFreePass();
+
+        /// Create the FuseUnpackDequantBranchFree pass.
+        /// Branch-free fused lowering: two pointwise linalg.generics
+        /// (nibble-extract + dequant) + stride-2 tensor.insert_slice.
+        std::unique_ptr<Pass> createFuseUnpackDequantBranchFreePass();
+
+        void registerFuseUnpackDequantBranchFreePass();
+
+        // === Phase 2 Passes — PTX / NVVM-Ready Lowering ===
+
+        /// Create the LowerUnpackToNVVM pass.
+        /// Lowers qf.unpack to SCF loops that process one i32 chunk
+        /// (4 packed bytes = 8 INT4 nibbles) per inner iteration using
+        /// constant-shift extractions — PTX-ready IR.
+        std::unique_ptr<Pass> createLowerUnpackToNVVMPass();
+
+        void registerLowerUnpackToNVVMPass();
+
+        // === Phase 3 Passes — GPU Optimization ===
+
+        /// Create the LowerUnpackToPRMT pass.
+        /// Lowers qf.unpack to SCF loops using prmt.b32 inline assembly
+        /// for 2-instruction nibble extraction (Ampere/Hopper sm_80+).
+        /// Reduces ALU pressure from ~16 to ~10 instructions per i32 chunk.
+        std::unique_ptr<Pass> createLowerUnpackToPRMTPass();
+
+        void registerLowerUnpackToPRMTPass();
+
+        /// Create the SwizzledUnpackIndexing pass.
+        /// Rewrites tensor.extract column indices in unpack SCF loops with
+        /// XOR swizzling (col ^= k%8) to prevent shared memory bank conflicts.
+        std::unique_ptr<Pass> createSwizzledUnpackIndexingPass();
+
+        void registerSwizzledUnpackIndexingPass();
+
+        /// Create the RegisterLayoutAwareUnpack pass.
+        /// Rewrites unpack output indices to match mma.sync fragment layout,
+        /// eliminating shfl.sync warp shuffles. Requires "mma_consumer"
+        /// attribute. Currently supports m16n8k16.
+        std::unique_ptr<Pass> createRegisterLayoutAwareUnpackPass();
+
+        void registerRegisterLayoutAwareUnpackPass();
+
+        // === Canonicalization / Optimization Passes ===
+
+        /// Create the CanonicalizeDequantZeroPoint pass.
+        /// Eliminates arith.sitofp + arith.subf when zero_point == 0
+        /// (symmetric quantization fast-path).
+        std::unique_ptr<Pass> createCanonicalizeDequantZeroPointPass();
+
+        void registerCanonicalizeDequantZeroPointPass();
+
+        // === Phase 4 Passes — Future ===
         // std::unique_ptr<Pass> createGPUMappingPass();
-        // std::unique_ptr<Pass> createLowerToNVVMPass();
+        // std::unique_ptr<Pass> createTensorCoreFusionPass();
+
+        /// Register all QuantForge passes.
+        inline void registerQuantForgePasses()
+        {
+            registerConvertLinalgToQuantForgePass();
+            registerLowerUnpackToArithPass();
+            registerLowerDequantToArithPass();
+            registerFuseUnpackDequantPass();
+            registerLowerUnpackBranchFreePass();
+            registerFuseUnpackDequantBranchFreePass();
+            registerLowerUnpackToNVVMPass();
+            // Phase 3 optimization passes
+            registerLowerUnpackToPRMTPass();
+            registerSwizzledUnpackIndexingPass();
+            registerRegisterLayoutAwareUnpackPass();
+            registerCanonicalizeDequantZeroPointPass();
+        }
 
     } // namespace quantforge
 } // namespace mlir

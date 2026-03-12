@@ -15,6 +15,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 
 #include "QuantForge/Dialect/QuantForge/QuantForgeDialect.h"
+#include "QuantForge/Transforms/Passes.h"
 
 int main(int argc, char **argv)
 {
@@ -26,13 +27,13 @@ int main(int argc, char **argv)
         mlir::func::FuncDialect,
         mlir::linalg::LinalgDialect,
         mlir::tensor::TensorDialect,
-        mlir::scf::SCFDialect>();
+        mlir::scf::SCFDialect>(); // SCF needed by Phase 2 --lower-unpack-to-nvvm
 
     // Register QuantForge dialect
     registry.insert<mlir::quantforge::QuantForgeDialect>();
 
-    // TODO: Register QuantForge passes here
-    // mlir::quantforge::registerQuantForgePasses();
+    // Register QuantForge passes
+    mlir::quantforge::registerQuantForgePasses();
 
     return mlir::asMainReturnCode(
         mlir::MlirOptMain(argc, argv, "QuantForge optimizer driver\n", registry));
