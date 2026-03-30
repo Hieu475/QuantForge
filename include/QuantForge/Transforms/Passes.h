@@ -107,8 +107,44 @@ namespace mlir
 
         void registerCanonicalizeDequantZeroPointPass();
 
-        // === Phase 4 Passes — Future ===
-        // std::unique_ptr<Pass> createGPUMappingPass();
+        // === Task 2.2: Tiling Pass ===
+
+        /// Create the TilingPass.
+        /// Tiles linalg.matmul / linalg.generic operations into 128×128 (×64)
+        /// tiles using scf.for loops for GPU shared-memory blocking.
+        /// Configurable via --tile-m, --tile-n, --tile-k options.
+        std::unique_ptr<Pass> createTilingPass();
+
+        void registerTilingPass();
+
+        // === Task 2.3.1: Vectorization Pass ===
+
+        /// Create the VectorizationPass.
+        /// Vectorizes innermost linalg.matmul / linalg.generic operations
+        /// into vector dialect ops (vector.contract, vector.transfer_*, SIMD
+        /// arithmetic), preparing IR for Tensor Core / ldmatrix lowering.
+        std::unique_ptr<Pass> createVectorizationPass();
+
+        void registerVectorizationPass();
+
+        // === Phase 4 Passes — GPU Hardware Mapping ===
+
+        /// Create the GPUMappingPass.
+        /// Maps tiled scf.forall ops to GPU hardware: block grid → gpu.block_id,
+        /// warp distribution → gpu.thread_id, inserts gpu.barrier for SRAM sync.
+        std::unique_ptr<Pass> createGPUMappingPass();
+
+        void registerGPUMappingPass();
+
+        // === Task 3.2: LowerToNVVM Pass — PTX Translation Boundary ===
+
+        /// Create the LowerToNVVMPass.
+        /// Lowers GPU, Arith, Vector, MemRef, SCF ops inside gpu.module
+        /// to LLVM + NVVM dialects (PTX-ready IR).
+        std::unique_ptr<Pass> createLowerToNVVMPass();
+
+        void registerLowerToNVVMPass();
+
         // std::unique_ptr<Pass> createTensorCoreFusionPass();
 
         /// Register all QuantForge passes.
@@ -126,6 +162,14 @@ namespace mlir
             registerSwizzledUnpackIndexingPass();
             registerRegisterLayoutAwareUnpackPass();
             registerCanonicalizeDequantZeroPointPass();
+            // Task 2.2: Tiling pass
+            registerTilingPass();
+            // Task 2.3.1: Vectorization pass
+            registerVectorizationPass();
+            // Phase 4: GPU hardware mapping
+            registerGPUMappingPass();
+            // Task 3.2: PTX translation boundary
+            registerLowerToNVVMPass();
         }
 
     } // namespace quantforge
