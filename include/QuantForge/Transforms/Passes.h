@@ -83,13 +83,6 @@ namespace mlir
 
         void registerLowerUnpackToPRMTPass();
 
-        /// Create the SwizzledUnpackIndexing pass.
-        /// Rewrites tensor.extract column indices in unpack SCF loops with
-        /// XOR swizzling (col ^= k%8) to prevent shared memory bank conflicts.
-        std::unique_ptr<Pass> createSwizzledUnpackIndexingPass();
-
-        void registerSwizzledUnpackIndexingPass();
-
         /// Create the RegisterLayoutAwareUnpack pass.
         /// Rewrites unpack output indices to match mma.sync fragment layout,
         /// eliminating shfl.sync warp shuffles. Requires "mma_consumer"
@@ -145,6 +138,35 @@ namespace mlir
 
         void registerLowerToNVVMPass();
 
+        // === Task 4.1: Bufferization Pass ===
+
+        /// Create the QuantForgeBufferizePass.
+        /// One-Shot Bufferize: converts all tensor ops to memref ops
+        /// with in-place analysis and IdentityLayoutMap at function
+        /// boundaries. Runs on ModuleOp.
+        std::unique_ptr<Pass> createQuantForgeBufferizePass();
+
+        void registerQuantForgeBufferizePass();
+
+        // === Task 4.2+4.4: Shared Memory Promotion Pass ===
+
+        /// Create the SharedMemoryPromotionPass.
+        /// Promotes tile-sized HBM memref.subview reads into Shared
+        /// Memory (SRAM, memory_space=3) with gpu.barrier sync and
+        /// memref.dealloc for MLIR liveness analysis.
+        std::unique_ptr<Pass> createSharedMemoryPromotionPass();
+
+        void registerSharedMemoryPromotionPass();
+
+        // === Task 4.3: XOR Swizzle Load Pass ===
+
+        /// Create the SwizzleLoadPass.
+        /// XOR swizzle addressing for SRAM loads/stores to eliminate
+        /// shared memory bank conflicts (col ^ (row % phase)).
+        std::unique_ptr<Pass> createSwizzleLoadPass();
+
+        void registerSwizzleLoadPass();
+
         // std::unique_ptr<Pass> createTensorCoreFusionPass();
 
         /// Register all QuantForge passes.
@@ -159,7 +181,6 @@ namespace mlir
             registerLowerUnpackToNVVMPass();
             // Phase 3 optimization passes
             registerLowerUnpackToPRMTPass();
-            registerSwizzledUnpackIndexingPass();
             registerRegisterLayoutAwareUnpackPass();
             registerCanonicalizeDequantZeroPointPass();
             // Task 2.2: Tiling pass
@@ -170,6 +191,10 @@ namespace mlir
             registerGPUMappingPass();
             // Task 3.2: PTX translation boundary
             registerLowerToNVVMPass();
+            // Task 4: Bufferization & Shared Memory Management
+            registerQuantForgeBufferizePass();
+            registerSharedMemoryPromotionPass();
+            registerSwizzleLoadPass();
         }
 
     } // namespace quantforge

@@ -9,12 +9,14 @@ add_mlir_library(QuantForgeTransforms
   LowerUnpackToNVVM.cpp                # Phase 2: PTX-ready i32-chunk SCF lowering
   CanonicalizeDequantZeroPoint.cpp     # Opt 4: symmetric quant fast-path (zp=0)
   LowerUnpackToPRMT.cpp                # Opt 1: prmt.b32 intrinsic (Ampere/Hopper)
-  SwizzledUnpackIndexing.cpp           # Opt 3: shared memory bank-conflict prevention
   RegisterLayoutAwareUnpack.cpp        # Opt 2: mma.sync fragment layout (skeleton)
   TilingPass.cpp                       # Task 2.2: 128×128 tile tiling pass
   VectorizationPass.cpp                # Task 2.3.1: linalg -> vector dialect
   GPUMappingPass.cpp                   # Phase 4: GPU hardware mapping
   LowerToNVVMPass.cpp                  # Task 3.2: PTX translation boundary
+  QuantForgeBufferizePass.cpp          # Task 4.1: One-Shot Bufferize
+  SharedMemoryPromotionPass.cpp        # Task 4.2+4.4: HBM → SRAM promotion
+  SwizzleLoadPass.cpp                  # Task 4.3: XOR bank conflict prevention
 
   ADDITIONAL_HEADER_DIRS
   ${PROJECT_SOURCE_DIR}/include/QuantForge/Transforms
@@ -50,4 +52,14 @@ add_mlir_library(QuantForgeTransforms
   MLIRMemRefToLLVM
   MLIRVectorToLLVM
   MLIRSCFToControlFlow
+  # Task 4.1: Bufferization infrastructure
+  MLIRBufferizationDialect
+  MLIRBufferizationTransforms
+  MLIRMemRefDialect
+  MLIRMemRefTransforms
+  # Task 4.1: Dialect-specific bufferization interfaces
+  MLIRArithTransforms            # arith::registerBufferizableOpInterface
+  MLIRLinalgTransformOps         # linalg bufferization interface (external models)
+  MLIRSCFTransforms              # scf::registerBufferizableOpInterface
+  MLIRTensorTransforms           # tensor::registerBufferizableOpInterface
 )
