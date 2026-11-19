@@ -85,16 +85,30 @@ def candidates(M: int, bits: int = 4) -> list[str]:
                  "warp-tile-m=32 warp-tile-n=64", "warp-tile-m=64 warp-tile-n=32",
                  "warp-tile-m=128 warp-tile-n=32"):
         out.append(opts)
+    # 3 stages of the 32-deep K tile: -11 % at 2048 x 4096 x 11008 (wave quantization / occupancy
+    # effects: +4 % slower at 2048 x 4096 x 4096), hence a candidate, not the default
+    if M >= 256:
+        out.append("block-tile-k=32 smem-stages=3")
     # 64 x 128 block tiles: twice the blocks, so the last wave of a 512-row GEMM is fuller
     # (512 x 4096 x 4096: 128 -> 256 blocks for 60 resident slots; -5 % time)
     if M >= 256:
         for st in ("smem-stages=1", ""):
             out.append(f"block-tile-m=64 block-tile-n=128 warp-tile-m=32 warp-tile-n=64 block-tile-k=64 {st}".strip())
     if M <= 64:  # skinny tiles waste less work than 128 rows
+        # sweep over (32 / 64-row tiles) x (warp N tile) x (K tile) x (look-ahead): the best skinny
+        # schedules use 128-deep K tiles at 32 rows and a 32 x 64 warp tile at 64 rows
         for bm in (32, 64):
-            for wn in (32, 64):
-                out.append(f"block-tile-m={bm} warp-tile-m=16 warp-tile-n={wn} block-tile-n=128 block-tile-k=64")
-                out.append(f"block-tile-m={bm} warp-tile-m=16 warp-tile-n={wn} block-tile-n=128 block-tile-k=32")
+            if bm >= 64 and M <= 32:
+                continue
+            for wn in (16, 32, 64):
+                for bk in (32, 64, 128):
+                    for pf in ("", " prefetch-distance=1"):
+                        out.append(f"block-tile-m={bm} warp-tile-m=16 warp-tile-n={wn} block-tile-n=128 "
+                                   f"block-tile-k={bk} smem-stages=1{pf}")
+        if M > 32:
+            for wm, wn in ((32, 32), (32, 64), (64, 16), (64, 32)):
+                out.append(f"block-tile-m=64 warp-tile-m={wm} warp-tile-n={wn} block-tile-n=128 "
+                           f"block-tile-k=64 smem-stages=1 prefetch-distance=1")
     return out
 
 
@@ -127,24 +141,27 @@ def _m_bucket(M: int) -> str:
     return ">4096"
 
 
-def cache_key(M, K, N, group_size, bits, gpu, acc):
-    return f"{gpu}|w{bits}|g{group_size}|{acc}|M{_m_bucket(M)}|K{K}|N{N}"
+_CANDIDATES_VERSION = 2   # bump when `candidates` changes so that stale winners are re-tuned
+
+
+def cache_key(M, K, N, group_size, bits, gpu, acc, fp8=False):
+    return f"v{_CANDIDATES_VERSION}|{gpu}|w{bits}{'f' if fp8 else ''}|g{group_size}|{acc}|M{_m_bucket(M)}|K{K}|N{N}"
 
 
 def autotune(M: int, K: int, N: int, group_size: int | None = None, bits: int = 4, acc: str = "f32",
              chip: str = "sm_80", retune: bool = False, verbose: bool = False,
              max_candidates: int | None = None, epilogue: str = "none",
-             accumulate: bool = True) -> W4A16Gemm:
+             accumulate: bool = True, fp8: bool = False) -> W4A16Gemm:
     """Best-known kernel for this problem, tuning (and caching) on first use."""
     import torch
 
     gpu = torch.cuda.get_device_name(0)
-    key = cache_key(M, K, N, group_size, bits, gpu, acc)
+    key = cache_key(M, K, N, group_size, bits, gpu, acc, fp8)
     cache = _load()
     if not retune and key in cache:
         return W4A16Gemm.build(M, K, N, group_size=group_size, bits=bits, acc=acc, chip=chip,
                                pad=True, pipeline_opts=cache[key]["opts"], epilogue=epilogue,
-                               accumulate=accumulate)
+                               accumulate=accumulate, fp8=fp8)
 
     g = torch.Generator(device="cuda").manual_seed(0)
     act = (torch.rand(M, K, device="cuda", generator=g) * 2 - 1).half()
@@ -166,7 +183,7 @@ def autotune(M: int, K: int, N: int, group_size: int | None = None, bits: int = 
     for opts in cands:
         try:
             kern = W4A16Gemm.build(M, K, N, group_size=group_size, bits=bits, acc=acc, chip=chip, pad=True,
-                                   pipeline_opts=opts, workdir=tempfile.mkdtemp(prefix="qf_tune_"))
+                                   fp8=fp8, pipeline_opts=opts, workdir=tempfile.mkdtemp(prefix="qf_tune_"))
 
             def call(kern=kern):
                 out.zero_()
@@ -188,4 +205,4 @@ def autotune(M: int, K: int, N: int, group_size: int | None = None, bits: int = 
     cache[key] = {"opts": best, "us": best_t * 1e6, "tried": len(results)}
     _store(cache)
     return W4A16Gemm.build(M, K, N, group_size=group_size, bits=bits, acc=acc, chip=chip, pad=True,
-                           pipeline_opts=best, epilogue=epilogue, accumulate=accumulate)
+                           pipeline_opts=best, epilogue=epilogue, accumulate=accumulate, fp8=fp8)

@@ -24,6 +24,10 @@ CASES=(
   "decode=true smem-stages=2|16 256 128 64 4"
   "|128 256 128 64 8"
   "decode=true|16 256 128 0 8"
+  # FP8 E4M3 weights (kind 9)
+  "|128 256 128 64 9"
+  "decode=true|16 512 256 128 9"
+  "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=1|16 512 256 128 9"
   # multi-tile weight-load look-ahead (rotating registers; reads past the last tile are clamped,
   # also when the K loop is shorter than the distance), small K tile, fused activations
   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=2|16 512 256 128 4"
@@ -32,6 +36,9 @@ CASES=(
   "decode=true epilogue=silu|16 256 128 64 4"
   "epilogue=gelu|128 128 128 64 4"
   "block-tile-m=64 block-tile-n=128 warp-tile-m=32 warp-tile-n=64 block-tile-k=64 smem-stages=1|128 256 256 128 4"
+  # the torch op's 32- / 64-row skinny schedules (small-batch decode)
+  "block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 block-tile-k=128 smem-stages=1|32 256 256 128 4"
+  "block-tile-m=64 warp-tile-m=32 warp-tile-n=64 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=1|64 256 256 128 4"
   # C = A @ W (no initial read of C), alone and with the look-ahead registers; fused gate / up
   "decode=true accumulate=false prefetch-distance=2 smem-stages=1|16 512 256 128 4"
   "accumulate=false|128 128 128 64 4"

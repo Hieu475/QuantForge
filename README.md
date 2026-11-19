@@ -38,8 +38,19 @@ come from DRAM; kernels timed in interleaved rounds after a GPU warm-up (laptop 
 | 1 × 4096 × 11008 | 126.7 | 139.2 | 482.3 | 0.91× |
 | 1 × 11008 × 4096 | 127.0 | 135.1 | 483.3 | 0.94× |
 | 16 × 4096 × 11008 | 127.4 | 148.9 | 498.6 | 0.86× |
+| 32 × 4096 × 4096 | 50.8 | 57.8 | 181.0 | 0.88× |
+| 32 × 4096 × 11008 | 129.8 | 148.8 | 497.1 | 0.87× |
+| 64 × 4096 × 4096 | 58.6 | 86.9 | 181.4 | 0.67× |
+| 64 × 4096 × 11008 | 139.4 | 197.9 | 507.0 | 0.70× |
+| 128 × 4096 × 4096 | 104.1 | 150.8 | 188.7 | 0.69× |
+| 256 × 4096 × 4096 | 198.7 | 261.1 | 207.2 | 0.76× |
 | 512 × 4096 × 4096 | 387.9 | 456.7 | 371.1 | 0.85× |
 | 2048 × 4096 × 4096 | 1514.6 | 1764.6 | 1427.1 | 0.86× |
+
+The rows with M = 32 … 256 (small-batch decode / short prefill; autotuned, the same method,
+[`benchmarks/marlin_midM_rtx4050_sm89.json`](benchmarks/marlin_midM_rtx4050_sm89.json)) are the weak spot:
+0.67–0.88× of Marlin (M = 64 / 128 are 0.67 / 0.69×: the kernel is limited by the Tensor Core / `ldmatrix`
+path at ~50 % tensor-pipe activity, not by DRAM; Marlin stays memory-bound up to M = 64).
 
 QuantForge is 2.5–4.8× faster than an fp16 cuBLAS GEMM at decode (it moves a quarter of
 the bytes) and 0.85–1.30× of Marlin: **the "≥ 90 % of Marlin" goal is reached for decode
@@ -72,12 +83,13 @@ For another LLVM 18 install pass `-DMLIR_DIR=<prefix>/lib/cmake/mlir -DLLVM_DIR=
 ## Test
 
 ```bash
-cmake --build build --target check-quantforge     # 35 FileCheck tests, CPU only
+cmake --build build --target check-quantforge     # 37 FileCheck tests, CPU only
 ctest --test-dir build -L lit                     # same, via CTest
 
 # GPU end-to-end (needs an NVIDIA GPU, CUDA toolkit in /usr/local/cuda or $CUDA_HOME,
 # python with torch + pytest). Skipped automatically when unavailable.
 QUANTFORGE_BUILD_DIR=$PWD/build python -m pytest -v
+scripts/ci_gpu_preflight.sh                       # checks a (CI) machine: toolchain, CUDA, torch, RAM
 scripts/sanitize.sh                               # compute-sanitizer memcheck + racecheck (22 pipeline variants)
 python python/quantforge/benchmark.py --cold --group-size 128 --shape 1x4096x4096 \
     "decode=true" --compare benchmarks/baseline_decode_rtx4050_sm89.json   # perf regression (--cold: DRAM weights)
@@ -123,6 +135,36 @@ kern = W4A16Gemm.build(M=1, K=4096, N=11008, group_size=128, decode=True, pad=Tr
 kern = autotune.autotune(M=1, K=4096, N=11008, group_size=128)
 ```
 
+### Quantise a whole model
+
+```python
+import torch, quantforge.nn as qnn
+from transformers import AutoModelForCausalLM
+
+model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2.5-1.5B-Instruct", dtype=torch.float16)
+stats = qnn.quantize_model(model, fmt="int4", group_size=128)   # int4 | int8 | fp8, RTN, layer by layer on the GPU
+qnn.quantize_model(model, "int8", only=("lm_head",), fuse=False)  # optional: a lossless INT8 head (+2-16 % decode)
+out = model.generate(ids.cuda(), max_new_tokens=64)             # the Linears are QuantLinear modules now
+```
+
+`quantize_model` replaces every `nn.Linear` (the `lm_head` stays dense unless asked) with
+`quantforge.nn.QuantLinear`, fuses q / k / v into one GEMM and a SiLU-gated MLP into gate + up (swiglu
+epilogue) for Llama / Qwen / Mistral style blocks, and works under `torch.compile` and CUDA graphs.
+Layers whose `in_features` is not a multiple of the group size fall back to 64 / 32 / 16 (else stay dense).
+`QuantLinear.from_quantized(packed, scale, zero, ...)` wraps GPTQ / AWQ tensors converted with `quantforge.quant`.
+Example with perplexity and decode speed: `benchmarks/hf_quantize_model.py` (RTN, group 128, wikitext-2 8 x 512,
+CUDA-graph decode on the 6 GB RTX 4050):
+
+| model | fp16 | INT4 | INT4 + INT8 head |
+|---|---|---|---|
+| Qwen2.5-0.5B-Instruct | ppl 19.93, 129 tok/s | 24.09, 183 tok/s | 24.08, 209 tok/s |
+| Qwen2.5-1.5B-Instruct | 13.48, 49 tok/s (3.1 GB) | - | 15.31, 97 tok/s (1.5 GB) |
+| Qwen2.5-3B-Instruct | does not fit in 6 GB | - | 14.29, 61 tok/s (2.5 GB) |
+
+(RTN INT4 costs 1-4 perplexity points; quantise with GPTQ / AWQ and wrap the result with
+`QuantLinear.from_quantized` for a better quality.) Layers are quantised in row chunks, so the 150k-row
+`lm_head` of a 3B model needs no fp32 copy of itself on the GPU.
+
 ### As a PyTorch op
 
 ```python
@@ -137,7 +179,11 @@ The op is registered by a small C++ extension (`runtime/torch_runtime.cpp`, buil
 about 10 s and cached by torch; `QUANTFORGE_NO_CPP=1` or a failed build falls back to the Python
 implementation) that keeps the whole call in C++ and calls back into Python only to compile a new
 shape or for the uncommon cases (K / N padding, per-tensor parameters, unaligned tensors).
-Kernels are compiled per shape on first use and cached; **warm each shape up once before
+Kernels are compiled for a *row bucket* (≤ 16, 64, 128, 256, 384, 512, … 4096, then multiples of 1024; the
+activations are zero-padded to the bucket) on first use, so 24 different prompt lengths need 9 kernels, and the
+compiled libraries are kept in `~/.cache/quantforge/kernels` (key = IR + options + tool binaries + shim source;
+`QUANTFORGE_KERNEL_CACHE` relocates it, `QUANTFORGE_NO_KERNEL_CACHE=1` disables it): a restarted server
+compiles nothing (the test suite takes 4 s instead of 46 s on a warm cache). Kernels are compiled per shape and cached; **warm each shape up once before
 capturing a graph** (module loading is not allowed during capture). `set_autotune(True)` tunes
 the tile options per shape instead of using the default decode schedule.
 Measured 4096 × 4096, weights L2-resident (8 MB < 24 MB L2): op ≈ 52–61 µs per call (eager or
@@ -170,7 +216,8 @@ The whole lowering is described in [`python/quantforge/PIPELINE.md`](python/quan
 
 `benchmarks/qwen_end_to_end.py` and `benchmarks/qwen_decode_graph.py` run **Qwen2.5-0.5B-Instruct**
 with its official GPTQ-Int4 checkpoint, every decoder Linear replaced by the QuantForge kernel (the
-`gate_proj` and `up_proj` fused into one GEMM with the `swiglu` epilogue), on the RTX 4050 laptop GPU:
+`gate_proj` + `up_proj` fused into one GEMM with the `swiglu` epilogue, `q/k/v_proj` fused into one
+GEMM with `quant.concat_columns`), on the RTX 4050 laptop GPU:
 
 | wikitext-2 test, 8 × 512 tokens | perplexity |
 |---|--:|
@@ -186,18 +233,54 @@ in between; 48 of 48 greedy tokens identical). Batch-1 decode, whole step captur
 | | tokens/s |
 |---|--:|
 | fp16 | 129 |
-| QuantForge (GPTQ checkpoint) | 169 |
-| QuantForge + RTN 4-bit `lm_head` | 177 (perplexity +2.2: not recommended) |
+| QuantForge (GPTQ checkpoint) | 196 (176 with q/k/v as three GEMMs) |
+| QuantForge + RTN 4-bit `lm_head` | 239 (perplexity +2.2: not recommended) |
 
-GPU time of one decode step: the 168 W4A16 kernels take 2.6 ms against 4.4 ms for the same layers
-in cuBLAS fp16; what stays is the fp16 `lm_head` (272 MB, ~1.7 ms), attention / norms (~1.3 ms)
-and ~0.7 ms of small kernels around each call (activation padding, accumulator init, f32 → f16).
+GPU time of one decode step before the q/k/v and gate/up fusions: the 168 W4A16 kernels took 2.6 ms
+against 4.4 ms for the same layers in cuBLAS fp16 (now 120 kernels); what stays is the fp16 `lm_head` (272 MB, ~1.7 ms), attention / norms (~1.3 ms)
+and the small kernels around each call (activation padding, f32 → f16).
 Without the graph (HF `generate`, Python launching every kernel) the per-call overhead decides:
-the Python op gives 54 tokens/s, the C++ dispatcher hot path (see "As a PyTorch op") 81 (71 before
-the fused gate/up and the overwrite kernel removed 168 + 24 launches), fp16 105 — the layers
+the Python op gives 54 tokens/s, the C++ dispatcher hot path (see "As a PyTorch op") ~79 (71 before
+the fused gate/up, q/k/v and the overwrite kernel removed launches), fp16 ~100 — the layers
 of a 0.5 B model are only 10–15 µs of GPU time each and every call still launches four small
 kernels around the GEMM (activation pad, f32 → f16 conversion, plus the GEMM; the accumulator
 zero-init is gone since kernels can overwrite their output).
+
+### Other models (from a Hugging Face cache)
+
+`benchmarks/hf_quantize_and_run.py` takes any fp16 Llama / Qwen2 / OLMo-2 / Phi-3 style model, quantises
+every decoder Linear to INT4 (round-to-nearest, asymmetric, group 128 — a plain quantiser: use GPTQ / AWQ
+checkpoints for quality), runs it on the kernels (q/k/v and gate/up fused) and compares it with the
+original fp16 model and with the same INT4 weights dequantised to dense fp16. wikitext-2 test, 8 × 512
+tokens, RTX 4050 laptop (6 GB):
+
+| model | perplexity fp16 | INT4 dense reference | **QuantForge** | greedy tokens = reference | decode tokens/s, CUDA graph, fp16 → QuantForge |
+|---|--:|--:|--:|--:|--:|
+| Qwen2.5-1.5B-Instruct | 13.48 | 15.296 | **15.297** | 48/48 | 52 → 90 |
+| Llama-3.2-1B-Instruct | 20.15 | 24.399 | **24.403** | 48/48 | 67 → 124 |
+| OLMo-2-0425-1B-Instruct | 19.32 | 21.294 | **21.294** | 48/48 | 63 → 124 |
+| Qwen2.5-3B-Instruct | does not fit | – | 14.284 | – | – → 56 |
+| Llama-3.2-3B-Instruct | does not fit | – | 18.544 | – | – → 55 |
+| Phi-3.5-mini-instruct (3.8 B) | does not fit | – | 9.618 | – | – (HF generate: 54) |
+
+A 7 B model fits the 6 GB card too, from a bitsandbytes NF4 checkpoint (`benchmarks/hf_bnb_to_quantforge.py`
+dequantises each Linear and re-quantises it to uniform INT4, layer by layer in place, since NF4's
+non-uniform code cannot be fed to an INT4 GEMM): `Mistral-7B-Instruct-v0.3` has wikitext-2 perplexity
+8.366 under bitsandbytes and 8.506 under QuantForge (the extra 0.14 is the second quantisation), 4.2 GB of
+GPU memory (4.8 GB peak), coherent generation. Its batch-1 decode matches bitsandbytes' own NF4 kernel:
+37 vs 38 tokens/s with HF `generate` (CUDA graph: 36). One decode step is 29 ms of GPU time: the
+fused gate/up GEMM (4096 → 28672) 13.8 ms, o_proj + down_proj 7.6 ms, q/k/v 2.7 ms, the fp16 `lm_head` 2.1 ms
+and 1400 small non-GEMM kernels 2.9 ms; at 180 GB/s the weights alone would take 22 ms. Profiling that step
+found that the K tile of the default decode schedule matters for wide layers (128 beats 64 by 18 % at
+N = 14336 and 28 % at N = 28672, loses by 10–15 % at N <= 6144), now chosen by the output width
+(32 → 36 tokens/s); an occasional 1.4 ms outlier in a 0.4 ms kernel is another process sharing the GPU.
+
+The kernels reproduce the dense INT4 reference to 0.004 perplexity (logits top-1 agreement 99.6–100 %); the
+gap to fp16 is the round-to-nearest quantiser's. The 3 B and 3.8 B models only run quantised on this
+card: 3.1 / 3.2 / 2.6 GB of GPU memory at peak (their fp16 weights are 5.6 – 7.3 GB). Phi-3.5's CUDA-graph
+capture fails inside Hugging Face's LongRoPE code (a data-dependent `if` on a GPU tensor), not in the
+kernels; its numbers above are from `generate`. Models with a fused `qkv_proj` / `gate_up_proj` (Phi-3)
+are handled, models whose `in_features` is not a multiple of 128 are rejected.
 
 ## Limitations
 
@@ -207,14 +290,20 @@ zero-init is gone since kernels can overwrite their output).
   offline weight repacking.
 * No split-K (1 × 11008 × 4096 leaves only 64 blocks), no stream-K; the decode schedule
   uses one 16-row tile (M ≤ 16; larger M uses the 128-row schedule).
-* Only W4A16 / W8A16: no FP8, NF4, activation quantization, act-order GPTQ.
+* W4A16, W8A16 and FP8 (E4M3) weights with f16 activations (the torch op picks the kernel from the
+  weight: packed INT4 `[K, N/2]`, plain int8 `[K, N]`, or a `torch.float8_e4m3fn` `[K, N]` from
+  `quant.quantize_fp8`; 8-bit weights are group-wise only and have no fused swiglu, FP8 ignores the zero
+  point). No NF4, no activation quantization (FP8 *activations* / FP8 tensor cores are not used). Act-order GPTQ (`desc_act=True`)
+  works through `quant.from_gptq_act_order` (rows permuted offline, `perm=` in `w4a16_linear`
+  gathers the activations: one extra small kernel per call).
   Zero points are stored unpacked (`int8 [K/G, N]`); AWQ / GPTQ checkpoints are repacked
   offline in Python (`quantforge.quant`). Besides round-trip tests against independent packers,
   real 4-bit checkpoints (Qwen2.5-0.5B-Instruct AWQ and GPTQ-Int4, group size 128, layers of
   shape 896 → 4864, 4864 → 896, 896 → 128, 896 → 896) are run through the kernels and compared
   with vLLM's AWQ dequantisation and an f32 reference built from the GPTQ file format
   (`test/E2E/test_real_checkpoints.py`: downloads a few MB with HTTP Range requests, skips offline).
-  Only `desc_act=False` GPTQ and `zero_point=True` AWQ (GEMM version) are covered.
+  Real checkpoints are covered for `desc_act=False` GPTQ and `zero_point=True` AWQ (GEMM version);
+  act-order is tested against a synthetic g_idx only.
 * Epilogue: bias and residual are fused by initializing the accumulator
   (`run(bias=, residual=)`); `relu` / `silu` / `gelu` (tanh form) are applied to the f32
   accumulator before the store (`build(epilogue="silu")`, `activation=` in the torch op), i.e.

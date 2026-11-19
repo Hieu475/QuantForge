@@ -15,6 +15,7 @@
 #include <torch/extension.h>
 
 #include <cstdint>
+#include <map>
 #include <mutex>
 #include <string>
 #include <tuple>
@@ -31,18 +32,47 @@ struct Kernel {
   bool hot = false; // K and N need no padding
 };
 
-using Key = std::tuple<int64_t, int64_t, int64_t, int64_t, int, std::string, bool>;
+using Key = std::tuple<int64_t, int64_t, int64_t, int64_t, int, std::string, bool, int>;
 struct KeyHash {
   size_t operator()(const Key &k) const {
     size_t h = std::hash<std::string>()(std::get<5>(k));
     auto mix = [&](int64_t v) { h = h * 1000003u ^ std::hash<int64_t>()(v); };
     mix(std::get<0>(k)); mix(std::get<1>(k)); mix(std::get<2>(k));
     mix(std::get<3>(k)); mix(std::get<4>(k)); mix(std::get<6>(k) ? 1 : 0);
+    mix(std::get<7>(k));
     return h;
   }
 };
 
 std::mutex g_mutex;
+
+// Zero-padded activation buffers for small row counts (decode / skinny buckets). An M-row call
+// copies its rows into the front of a reusable [Mp, K] buffer: one copy kernel instead of the
+// allocate + fill + copy that at::constant_pad_nd launches. The rows past M keep whatever an earlier
+// call left there: a GEMM row only depends on its own activation row, so they can only change the
+// output rows that are dropped (the buffer starts zeroed, so it never holds NaN / garbage memory).
+// One buffer per (device, stream, Mp, K): calls on different streams never share one.
+using ScratchKey = std::tuple<int, void *, int64_t, int64_t>;
+std::map<ScratchKey, at::Tensor> g_scratch;
+constexpr int64_t kScratchMaxRows = 64;
+
+at::Tensor padded_activations(const at::Tensor &x2, int64_t Mp) {
+  const int64_t M = x2.size(0), K = x2.size(1);
+  if (Mp > kScratchMaxRows)
+    return at::constant_pad_nd(x2, {0, 0, 0, Mp - M});
+  ScratchKey key{x2.device().index(),
+                 c10::cuda::getCurrentCUDAStream(x2.device().index()).stream(), Mp, K};
+  at::Tensor buf;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto it = g_scratch.find(key);
+    if (it == g_scratch.end())
+      it = g_scratch.emplace(key, at::zeros({Mp, K}, x2.options())).first;
+    buf = it->second;
+  }
+  buf.narrow(0, 0, M).copy_(x2);
+  return buf;
+}
 std::unordered_map<Key, Kernel, KeyHash> g_kernels;
 py::object *g_builder = nullptr;  // (M, K, N, group, device, activation) -> (fn, set_stream, Mp, Kp, Np)
 py::object *g_fallback = nullptr; // the Python implementation
@@ -62,8 +92,8 @@ inline Desc2 describe(const at::Tensor &t) {
 inline bool aligned16(const at::Tensor &t) { return (reinterpret_cast<uintptr_t>(t.data_ptr()) & 15) == 0; }
 
 Kernel lookup(int64_t M, int64_t K, int64_t N, int64_t group, int device, const std::string &act,
-              bool overwrite) {
-  Key key{M, K, N, group, device, act, overwrite};
+              bool overwrite, int bits) {
+  Key key{M, K, N, group, device, act, overwrite, bits};
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     auto it = g_kernels.find(key);
@@ -71,7 +101,7 @@ Kernel lookup(int64_t M, int64_t K, int64_t N, int64_t group, int device, const 
       return it->second;
   }
   py::gil_scoped_acquire gil; // first use of this shape: compile / load it in Python
-  py::tuple r = (*g_builder)(M, K, N, group, device, act, overwrite);
+  py::tuple r = (*g_builder)(M, K, N, group, device, act, overwrite, bits);
   Kernel k;
   k.fn = reinterpret_cast<decltype(k.fn)>(r[0].cast<uintptr_t>());
   k.set_stream = reinterpret_cast<decltype(k.set_stream)>(r[1].cast<uintptr_t>());
@@ -97,25 +127,34 @@ at::Tensor w4a16_gemm(const at::Tensor &x, const at::Tensor &packed, const at::T
                       std::string activation) {
   TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf, "x must be a float16 CUDA tensor");
   TORCH_CHECK(x.dim() >= 1 && packed.dim() == 2, "bad shapes");
-  const int64_t K = x.size(-1), N = packed.size(1) * 2;
+  // INT4: packed [K, N/2]. INT8 (group-wise only): plain int8 [K, N], i.e. as wide as `scale`.
+  TORCH_CHECK(group_size == 0 || scale.dim() == 2, "group-wise scale must be [K/G, N]");
+  const int64_t N = group_size > 0 ? scale.size(1) : packed.size(1) * 2;
+  // weight kind: 4 = INT4, 8 = int8, 9 = FP8 E4M3 (the kernels read FP8 as raw int8 bytes)
+  const bool fp8 = packed.scalar_type() == at::kFloat8_e4m3fn;
+  const int bits = fp8 ? 9 : ((group_size > 0 && packed.size(1) == N) ? 8 : 4);
+  TORCH_CHECK(!fp8 || group_size > 0, "FP8 weights need group-wise scales");
+  const int64_t K = x.size(-1);
   const int64_t M = x.numel() / K;
   c10::cuda::CUDAGuard guard(x.device());
   const bool swiglu = activation == "swiglu";
   TORCH_CHECK(!(swiglu && bias.has_value()), "activation='swiglu' does not take a bias");
+  TORCH_CHECK(!(swiglu && bits != 4), "activation='swiglu' needs an INT4 weight");
   const bool overwrite = swiglu || !bias.has_value(); // the kernel need not read C
   const int64_t cols = swiglu ? N / 2 : N;
-  Kernel k = lookup(M, K, N, group_size, x.device().index(), activation, overwrite);
+  Kernel k = lookup(M, K, N, group_size, x.device().index(), activation, overwrite, bits);
 
   at::Tensor x2 = x.reshape({M, K}).contiguous();
-  if (!k.hot || !aligned16(x2) || !aligned16(packed) || !aligned16(scale) || !aligned16(zero) ||
-      !packed.is_contiguous() || !scale.is_contiguous() || !zero.is_contiguous())
+  const at::Tensor pk = fp8 ? packed.view(at::kChar) : packed;
+  if (!k.hot || !aligned16(x2) || !aligned16(pk) || !aligned16(scale) || !aligned16(zero) ||
+      !pk.is_contiguous() || !scale.is_contiguous() || !zero.is_contiguous())
     return call_fallback(x, packed, scale, zero, group_size, bias, activation);
 
-  at::Tensor act = (k.Mp == M) ? x2 : at::constant_pad_nd(x2, {0, 0, 0, k.Mp - M});
+  at::Tensor act = (k.Mp == M) ? x2 : padded_activations(x2, k.Mp);
   at::Tensor acc = overwrite
                        ? at::empty({k.Mp, N}, x.options().dtype(at::kFloat))
                        : bias->to(at::kFloat).expand({k.Mp, N}).contiguous();
-  Desc2 d0 = describe(act), d1 = describe(packed), d2 = describe(scale), d3 = describe(zero),
+  Desc2 d0 = describe(act), d1 = describe(pk), d2 = describe(scale), d3 = describe(zero),
         d4 = describe(acc), result{};
   k.set_stream(c10::cuda::getCurrentCUDAStream(x.device().index()).stream());
   k.fn(&result, &d0, &d1, &d2, &d3, &d4);
@@ -135,6 +174,7 @@ void set_python_hooks(py::object builder, py::object fallback) {
 void clear_kernels() {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_kernels.clear();
+  g_scratch.clear();
 }
 
 } // namespace

@@ -107,6 +107,21 @@ Measured with `ncu` and a micro-kernel that only reads the packed weights (RTX 4
 Untried: stream-K / persistent scheduling for the tail wave; Marlin-style offline repacking (contiguous 16-byte-per-thread reads, dequantisation
 straight into the MMA fragment layout, no shared-memory round trip for B).
 
+## Small batch (16 < M ≤ 256)
+
+Measured with `compare_marlin.py --autotune` (RTX 4050, cold weights): M = 32 0.88x, 64 0.67x, 128 0.69x, 256 0.76x
+of Marlin at 4096 x 4096. A sweep over block tile M (16 / 32 / 64 / 128), warp tile M / N, K tile, stages and look-ahead
+found the best skinny schedules: 32 rows `block-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=128` (58.6 us, the
+earlier default 68.6 us), 64 rows `block-tile-m=64 warp-tile-m=32 warp-tile-n=64 block-tile-k=64 prefetch-distance=1`
+(87 us, was 97 us); they are the `torch_ops` defaults (a 32-row bucket was added) and the autotune candidates (the tune
+cache key now carries a candidates version). 16-row block tiles (more blocks, 4x the weight traffic) are 30 % slower,
+and more resident blocks do not help (64 x 1024 x 16384 with 256 blocks takes as long as 64 x 4096 x 4096 with 64): at
+M = 64 `ncu` shows the Tensor pipe 51 % active, issue slots 36 %, DRAM 52 %, stalls spread over `mio_throttle`,
+`math_pipe_throttle`, `wait`, `long_scoreboard`, `barrier` (1.0-1.4 each): the kernel is bound by the shared-memory /
+`ldmatrix` / MMA issue path, not by the weight stream -- Marlin keeps B in registers (dequantised straight into the MMA
+fragments), which is the repacking work listed under "Untried". M = 128 / 256 sweeps (64 / 128-row tiles, warp tiles up to
+64 x 64) improve only 3 %.
+
 ## Prefill (M ≥ 256)
 
 `ncu` on 512 × 4096 × 4096 (128 × 128 block tiles): Tensor Core pipe 70 % active, dominant stall
@@ -114,8 +129,37 @@ straight into the MMA fragment layout, no shared-memory round trip for B).
 registers and shared memory): 2.13 waves run as 3 (71 % at best), the same wave quantization as in
 decode. 64 × 128 block tiles with a 64-wide K tile double the block count: 491 → 457 µs
 (0.79× → 0.85× Marlin); at M = 2048 the 128 × 128 tile stays best. The autotuner tries both and its
-cache now keys M in finer buckets (≤ 16, 32, …, 4096). Remaining gap to cuBLAS / Marlin: MMA issue
+cache now keys M in finer buckets (≤ 16, 32, …, 4096). Large weights (K x N >= 2**25) at M >= 512 lose ~20 % throughput with the default
+128 x 128 x 32, 2-stage schedule (31 vs 38 TFLOP/s at 2048 x 4096 x 11008 / 4096 x 14336); a 3-stage pipeline
+(`block-tile-k=32 smem-stages=3`) is 8-12 % faster there (and 4 % slower at 4096 x 4096, 10 % slower at
+256 x 11008 x 4096): `torch_ops._prefill_opts` uses it for M >= 512 and K x N >= 2**25, the autotuner has
+it as a candidate. `prefetch-distance=1` does nothing for prefill (0.464 vs 0.467 ms at 512 x 4096 x 4096), and
+64 x 64 / 128 x 64 block tiles, 4 stages and 64-deep K tiles are all slower. The cause is L2 locality of the
+plain 2-D grid: `block-swizzle=16` gives the same gain on the large weights (2048 x 4096 x 11008: 5.80 -> 5.19 ms, vs
+5.14 with 3 stages; not additive) and costs 8-14 % at 4096 x 4096. Decode: wider block tiles to fit the grid in one
+wave (`block-tile-n=256`, 43 blocks for N = 11008) do not help (1 x 4096 x 11008: 149 -> 169 us; 1 x 11008 x 4096:
+132 -> 129 us, noise level), 192-wide tiles are 2-4x slower. ncu at 2048 x 4096 x 4096 (default schedule, block 32 x 16 threads = 16 warps): Tensor pipe 79 % of peak
+active, 16.8 M HMMA of 74 M warp instructions (23 %), issue slots 22 % busy, 1 resident block per SM (512 threads x
+<= 128 registers) -- the dequantisation is already the packed f16x2 form (no I2F), so the instruction count is
+not the problem; what is left is barrier-synchronised phases of a single block per SM (all 16 warps dequantise,
+then all multiply), i.e. at most ~1.2x of headroom (79 % -> ~95 % tensor activity), consistent with Marlin /
+cuBLAS at 0.89 / 0.84 of our time. Remaining gap to cuBLAS / Marlin: MMA issue
 gaps between the dequantisation and the HMMA stream (no software pipelining of the two).
+
+## FP8 (E4M3) weights
+
+`qf.dequant %w, %scale, %zp {fp8}` reads the i8 tensor as E4M3 bit patterns: the 7 magnitude bits shifted left
+by 7 are an f16 whose exponent / mantissa fields are the E4M3 ones, i.e. exactly 2^-8 times the FP8 value
+(subnormals too; LLVM 18's NVPTX has no e4m3 type or `cvt` and none is needed); the sign bit moves to bit 15;
+`x 256` is exact (|w| <= 448) and the group scale is the one rounding. `zero_point` is not read (its loads
+are dead). `W4A16Gemm.build(bits=8, fp8=True)`; the torch op selects it from a `float8_e4m3fn` weight.
+`quantforge-vectorize-dequant` recognises the tree and emits the packed form (bytes spread over the two halves of
+an i32, shifts / masks on both halves at once, two f16x2 multiplies; bit-identical to the scalar tree, guarded by
+`gpu_pipeline_fp8.mlir`: no `shl.b16` left, the scalar form has 128 of them in the decode kernel). Speed: decode
+1 x 4096 x 4096 99 vs 101 us for int8, 1 x 4096 x 11008 271 vs 272 us, prefill 512 x 4096 x 4096 4 % slower
+(584 vs 564 us); whole model (Qwen2.5-0.5B, RTN group 128, `hf_quantize_and_run.py --weights fp8`): ppl 20.10
+(int8 19.91, fp16 19.93), CUDA-graph decode 165.5 tok/s (int8 165, fp16 129; the scalar tree gave 155). FP8 and INT8
+cost the same; INT4 is still the speed format (~220 tok/s with an INT8 head).
 
 ## Group-wise quantization
 
@@ -170,3 +214,46 @@ stream is neither created nor synchronised per call, so a call is an ordinary as
 ordered after the caller's pending work. Per-call wall time of `run` (1 × 4096 × 4096, group-wise):
 211–272 µs before, ~45–50 µs now (kernel 38 µs). An M < 16 call only pads the activations and the
 output (the weights, scales and zero points are not copied).
+
+## Compile cache and row buckets
+
+`compile_ir` publishes `libqf_kernel.so` + `lowered.mlir` under `~/.cache/quantforge/kernels/<key>/`
+(atomic rename, safe for concurrent processes); the key hashes the IR, the target and pipeline
+options, the path / size / mtime of `quantforge-opt`, `mlir-translate` and `llc`, and the source of the
+CUDA shim, so a rebuilt compiler never serves a stale kernel. A compile takes ~0.3 s for a decode kernel
+(more for large prefill tiles); a hit costs a file read. `torch_ops` additionally maps the row count of
+a call to a bucket (`bucket_rows`) so that a server sees a handful of kernels per layer shape, not one
+per prompt length; rows above the real M are zero activations and are dropped.
+
+## Launches around the GEMM (torch op)
+
+A call with M < 16 rows used to launch: pad the activations (`at::constant_pad_nd` = allocate + fill +
+copy), the GEMM, the f32 -> f16 conversion of the result (and, before the overwrite kernel, a zeroing
+of the accumulator). The C++ hot path now copies the rows into a reusable zero-initialised
+`[Mp, K]` buffer (one launch; stale rows past M are harmless because a GEMM row only reads its own
+activation row, tested with NaN / inf poison), and the kernel overwrites its output. What remains is
+three launches per Linear. Removing the other two was measured to be worth little (a fused QKV and
+gate/up already cut the number of Linears per layer from 7 to 4) and costly: no pad needs the kernel
+to read only M activation rows (cp.async with a source size of 0 for the missing rows, one kernel per
+M; reading them unpadded faults with `illegal address`), and no convert needs an f16 output memref
+with an f32 accumulator, which the tensor-level IR cannot express without a temporary.
+
+## Profile of a 7B decode step (Mistral-7B-Instruct, RTX 4050)
+
+`torch.profiler` + the Chrome trace (kernel name, grid, duration) of one batch-1 decode step: grid 224
+= the fused gate/up GEMM (N = 28672, 32 calls), 32 = o_proj and down_proj (alternating 54 / 180 us), 48 =
+the fused q/k/v. Per call the kernels reach 165-175 GB/s when measured alone and ~150 GB/s in the model; the
+step is 22 ms of ideal weight traffic, 29 ms measured. The default K tile (64) was the main loss for the
+wide layers (gate/up 447 us vs 364 us with 128, via the torch op); `torch_ops._decode_opts` picks the
+tile by N. In the model the large kernel runs ~8 % slower than alone (385-395 us vs 353-364 us) and shows
+rare 0.5-1.4 ms outliers (another process using the GPU), not clock throttling (sm clock 2565 MHz, no
+throttle flags during the run). Remaining: fp16 `lm_head` (7 % of the step). `hf_quantize_and_run.py --quant-head GROUP`
+RTN-quantises it (Qwen2.5-0.5B-Instruct, RTN decoder, wikitext-2 8 x 512; fp16 head: ppl 24.09, CUDA-graph
+decode 184 tok/s): group 128 -> ppl 26.29, 223 tok/s; group 64 -> 25.91, 221; group 32 -> 25.19, 220. So
+the speed-up is +20 % for any group, and a smaller group only buys back part of the quality (the tied
+head is also the embedding table, which RTN handles badly); kernel == dequantised reference in every case
+(ppl within 0.002, 48/48 tokens). An INT8 head (`--quant-head 128 --head-bits 8`; the torch op takes a plain int8 [K, N]
+weight and picks the W8A16 kernel from `packed.shape[1] == scale.shape[1]`) is the lossless route:
+ppl 24.08 with group 128 (fp16 head 24.09), 214 tok/s (+16 %); group 32: 24.09, 209 tok/s, Mistral-7B-Instruct-v0.3 (NF4 -> INT4, `hf_bnb_to_quantforge.py --quant-head 128 --head-bits 8`, back to
+back runs): ppl 8.507 vs 8.506, 35.3 vs 34.4 tok/s (HF generate), 34.9 vs 34.2 (graph) = +2-3 %, as predicted
+by 134 MB / 160 GB/s ~ 0.8 ms of a 28 ms step, and 0.27 GB less VRAM (4.07 GB), the 1400 unfused HF kernels (10 %).

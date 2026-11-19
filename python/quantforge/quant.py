@@ -84,6 +84,21 @@ def quantize_groupwise_int8(w: torch.Tensor, group_size: int = 128):
     return q.reshape(K, N).to(torch.int8), scale, torch.zeros_like(scale, dtype=torch.int8)
 
 
+def quantize_fp8(w: torch.Tensor, group_size: int = 128):
+    """FP8 (E4M3) quantization of w[K, N] with one f16 scale per group of `group_size` rows of every
+    column: ``w ~ w8.float() * scale`` with the group's absolute maximum mapped to 448.
+
+    Returns (w8 ``torch.float8_e4m3fn`` [K, N], scale f16 [K/G, N], zero int8 [K/G, N] == 0). The zero
+    point is only there to keep the operand list of the GEMM; FP8 dequantisation ignores it."""
+    K, N = w.shape
+    if K % group_size:
+        raise ValueError(f"group_size {group_size} must divide K={K}")
+    g = w.float().reshape(K // group_size, group_size, N)
+    scale = (g.abs().amax(dim=1) / 448.0).clamp(min=1e-8).half()
+    w8 = (g / scale.float().unsqueeze(1)).clamp(-448, 448).reshape(K, N).to(torch.float8_e4m3fn)
+    return w8, scale, torch.zeros_like(scale, dtype=torch.int8)
+
+
 def _unpack_words_along_last(words: torch.Tensor, order=None) -> torch.Tensor:
     """int32 [A, B] -> int32 [A, 8*B]: nibble i of word b is logical column 8*b + order[i]^-1."""
     w = words.to(torch.int64) & 0xFFFFFFFF
@@ -115,13 +130,42 @@ def from_gptq(qweight, qzeros, scales, g_idx=None, zeros_offset: int = 1):
         expect = torch.arange(K, device=g_idx.device) // G
         if not torch.equal(g_idx.to(expect.dtype), expect):
             raise NotImplementedError(
-                "GPTQ act-order (permuted g_idx) checkpoints need a row permutation; "
-                "re-quantize without desc_act or permute the rows offline"
+                "GPTQ act-order (permuted g_idx) checkpoints need a row permutation: "
+                "use from_gptq_act_order() and pass perm= to w4a16_linear"
             )
     w = qweight.to(torch.int64) & 0xFFFFFFFF
     q = torch.stack([(w >> (4 * i)) & 0xF for i in range(8)], dim=1).reshape(K, N)  # k = 8*row + i
     zero = (_unpack_words_along_last(qzeros) + zeros_offset) & 0xF
     return pack_int4(q.to(torch.int8)), scales.half().contiguous(), zero.to(torch.int8)
+
+
+def act_order_permutation(g_idx, group_size: int):
+    """Row permutation that makes an act-order GPTQ checkpoint group-contiguous.
+
+    ``g_idx[k]`` is the quantisation group of input row k (``desc_act=True`` checkpoints
+    store the rows in the original order but the groups are scattered). Returns ``perm``
+    (int64 [K]) such that rows ``perm`` form groups of ``group_size`` consecutive rows:
+    ``W[perm]`` has the plain ``i // G`` group layout and ``x @ W == x[..., perm] @ W[perm]``.
+    Raises ValueError if the groups are not all exactly ``group_size`` rows."""
+    g = g_idx.to(torch.int64)
+    counts = torch.bincount(g)
+    if counts.numel() * group_size != g.numel() or not bool((counts == group_size).all()):
+        raise ValueError("g_idx must assign exactly group_size rows to every group")
+    return torch.argsort(g, stable=True)
+
+
+def from_gptq_act_order(qweight, qzeros, scales, g_idx, zeros_offset: int = 1):
+    """GPTQ checkpoint with ``desc_act=True`` -> (packed, scale, zero, perm).
+
+    packed / scale / zero are in QuantForge layout with the rows already permuted to be
+    group-contiguous; ``perm`` (int64 [K]) must be applied to the activations:
+    ``y = x[..., perm] @ W`` (``w4a16_linear(..., perm=perm)`` does it)."""
+    K = qweight.shape[0] * 8
+    G = K // scales.shape[0]
+    perm = act_order_permutation(g_idx, G)
+    packed, scale, zero = from_gptq(qweight, qzeros, scales, None, zeros_offset)
+    q = unpack_int4(packed)[perm.to(packed.device)]
+    return pack_int4(q.contiguous()), scale, zero, perm
 
 
 def from_awq(qweight, qzeros, scales):
@@ -162,3 +206,23 @@ def interleave_gate_up(gate, up):
     qg, qu = unpack_int4(pg), unpack_int4(pu)                       # [K, N]
     inter = lambda a, b: torch.stack((a, b), dim=-1).reshape(a.shape[0], -1)  # noqa: E731
     return pack_int4(inter(qg, qu)), inter(sg, su).contiguous(), inter(zg, zu).contiguous()
+
+
+def concat_columns(*parts):
+    """Fuse several projections of the SAME input into one GEMM (e.g. attention q / k / v): the
+    weights are concatenated along N (INT4, INT8 and FP8 alike). Each part is (packed [K, N_i/2] int8, scale f16 [K/G, N_i],
+    zero int8 [K/G, N_i]) in QuantForge layout with the same K and group size, N_i even. Returns
+    the same triple for N = sum(N_i); the output of the fused GEMM is the concatenation of the
+    outputs (split it with ``out.split([N_1, N_2, ...], -1)``; concatenate the biases the same way).
+    Quantisation groups run along K, so nothing about the values changes."""
+    if not parts:
+        raise ValueError("nothing to concatenate")
+    k, g = parts[0][0].shape[0], parts[0][1].shape[0]
+    for packed, scale, zero in parts:
+        # INT4 weights are packed two per byte ([K, N/2]); INT8 / FP8 weights are [K, N]
+        if packed.shape[0] != k or scale.shape[0] != g or zero.shape != scale.shape \
+                or packed.shape[1] * 2 != scale.shape[1] and packed.shape[1] != scale.shape[1]:
+            raise ValueError("parts must share K and the group size and have consistent shapes")
+    return (torch.cat([p[0] for p in parts], dim=1).contiguous(),
+            torch.cat([p[1] for p in parts], dim=1).contiguous(),
+            torch.cat([p[2] for p in parts], dim=1).contiguous())

@@ -213,6 +213,79 @@ def test_no_bias_uses_overwrite_kernel_and_matches_bias_path():
     assert torch.equal(a, b) and _close(a, ref)
 
 
+def test_row_buckets_share_kernels_and_stay_correct():
+    """Calls with different M run the kernel of their row bucket: no kernel (= no compile) per
+    length, results unchanged by the zero padding."""
+    _require_gpu()
+    import time
+    import quantforge.torch_ops as qt
+
+    assert [qt.bucket_rows(m) for m in (1, 16, 17, 32, 33, 64, 65, 128, 129, 300, 4096, 4097, 5000)] == \
+        [16, 16, 32, 32, 64, 64, 128, 128, 256, 384, 4096, 5120, 5120]
+    K, N, G = 256, 192, 64
+    _, packed, scale, zp, _ = _case(1, K, N, G)
+    qt.clear_cache()
+    for M in (1, 3, 7, 16):                                    # one decode kernel for all
+        act, _, _, _, ref = _case(M, K, N, G)
+        assert _close(qt.w4a16_linear(act, packed, scale, zp, G), ref), M
+    assert len(qt._kernels) == 1, list(qt._kernels)
+    for M in (17, 32):                                         # the 32-row bucket
+        act, _, _, _, ref = _case(M, K, N, G)
+        assert _close(qt.w4a16_linear(act, packed, scale, zp, G), ref), M
+    assert len(qt._kernels) == 2
+    for M in (33, 40, 64):                                     # the 64-row bucket
+        act, _, _, _, ref = _case(M, K, N, G)
+        assert _close(qt.w4a16_linear(act, packed, scale, zp, G), ref), M
+    assert len(qt._kernels) == 3
+    t = time.time()
+    for M in (65, 100, 128, 129, 200, 256):                    # 128- and 256-row buckets
+        act, _, _, _, ref = _case(M, K, N, G)
+        assert _close(qt.w4a16_linear(act, packed, scale, zp, G), ref), M
+    assert len(qt._kernels) == 5
+    # a length that falls in an already compiled bucket must not compile anything
+    act = _case(250, K, N, G)[0]
+    t = time.time()
+    qt.w4a16_linear(act, packed, scale, zp, G)
+    torch.cuda.synchronize()
+    assert time.time() - t < 0.5, "an already compiled bucket must not recompile"
+    assert len(qt._kernels) == 5
+
+
+def test_stale_padding_rows_do_not_leak_into_results():
+    """The C++ op reuses a padded activation buffer: rows past M keep what earlier calls left
+    there (here NaN / inf). A GEMM row depends only on its own activation row, so every result
+    must still be exact, whatever the call order."""
+    _require_gpu()
+    import quantforge.torch_ops as qt
+
+    K, N, G = 256, 128, 64
+    _, packed, scale, zp, _ = _case(1, K, N, G)
+    poison = torch.full((16, K), float("nan"), device="cuda", dtype=torch.float16)
+    poison[::2] = float("inf")
+    qt.w4a16_linear(poison, packed, scale, zp, G)            # fills the whole 16-row buffer
+    from quantforge import quant
+    W = dequant_reference(quant.unpack_int4(packed), scale, zp).float()     # the weights under test
+    for M in (1, 5, 16, 2, 9, 1):                            # descending / mixed order
+        act = _case(M, K, N, G, seed=M)[0]
+        ref = act.float() @ W
+        out = qt.w4a16_linear(act, packed, scale, zp, G)
+        assert torch.isfinite(out.float()).all(), M
+        assert _close(out, ref), M
+
+
+def test_default_decode_schedule_depends_on_width_and_is_correct():
+    """The default M <= 16 schedule uses a 128-wide K tile for wide outputs (N >= 8192) and 64 below;
+    both must be right on a real call."""
+    _require_gpu()
+    import quantforge.torch_ops as qt
+
+    assert "block-tile-k=128" in qt._decode_opts(28672) and "block-tile-k=128" in qt._decode_opts(8192)
+    assert "block-tile-k=64" in qt._decode_opts(6144) and "block-tile-k=64" in qt._decode_opts(896)
+    for (K, N, G) in [(256, 8192, 128), (256, 256, 128)]:
+        act, packed, scale, zp, ref = _case(3, K, N, G)
+        assert _close(qt.w4a16_linear(act, packed, scale, zp, G), ref), (K, N)
+
+
 def _unpack(packed):
     lo, hi = packed & 0xF, (packed >> 4) & 0xF
     q = torch.stack((lo, hi), dim=-1).reshape(packed.shape[0], -1)
@@ -221,3 +294,125 @@ def _unpack(packed):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_gptq_act_order_end_to_end():
+    """desc_act=True: scattered g_idx -> row permutation offline, activation gather in the op."""
+    _require_gpu()
+    import quantforge.torch_ops as qt
+    from quantforge import quant
+
+    M, K, N, G = 5, 512, 256, 128
+    g = torch.Generator().manual_seed(3)
+    q = torch.randint(0, 16, (K, N), dtype=torch.int8, generator=g)
+    scale = (torch.rand(K // G, N, generator=g) * 0.05 + 0.01).half()
+    zero = torch.randint(0, 16, (K // G, N), dtype=torch.int8, generator=g)
+    g_idx = (torch.randperm(K, generator=g) % (K // G)).to(torch.int32)
+    qw, qz, s = quant.to_gptq(q, scale, zero)
+    deq = (q.float() - zero.float()[g_idx.long()]) * scale.float()[g_idx.long()]   # act-order reference
+    x = torch.randn(M, K, generator=g).half().cuda()
+    ref = x.float() @ deq.cuda()
+    packed, sc, zp, perm = quant.from_gptq_act_order(qw.cuda(), qz.cuda(), s.cuda(), g_idx.cuda())
+    out = qt.w4a16_linear(x, packed, sc, zp, G, perm=perm)
+    assert _close(out, ref)
+
+
+def test_bad_option_combination_raises_instead_of_aborting():
+    import pytest
+    from quantforge.e2e import W4A16Gemm
+
+    with pytest.raises(ValueError, match="Tensor Core"):
+        W4A16Gemm.build(16, 256, 128, group_size=64, accumulate=False, pipeline_opts="hoist-acc=false")
+
+
+def test_int8_weights_through_the_op_eager_compile_graph():
+    """W8A16: a plain int8 [K, N] weight selects the 8-bit kernel (C++ runtime and Python fallback)."""
+    _require_gpu()
+    import quantforge.torch_ops as qt
+    from quantforge import quant
+
+    K, N, G = 512, 384, 128
+    g = torch.Generator().manual_seed(5)
+    w = torch.randn(K, N, generator=g) * 0.05
+    q8, scale, zero = quant.quantize_groupwise_int8(w, G)
+    q8, scale, zero = q8.cuda(), scale.cuda(), zero.cuda()
+    assert qt.weight_kind(q8, scale, G) == 8
+    deq = (q8.float() - zero.float().repeat_interleave(G, 0)) * scale.float().repeat_interleave(G, 0)
+    for M in (1, 7, 40):
+        x = torch.randn(M, K, generator=g).half().cuda()
+        ref = x.float() @ deq
+        out = qt.w4a16_linear(x, q8, scale, zero, G)
+        assert out.shape == (M, N) and _close(out, ref), M
+        bias = torch.randn(N, device="cuda", dtype=torch.float16)
+        assert _close(qt.w4a16_linear(x, q8, scale, zero, G, bias), ref + bias.float()), "bias"
+    # INT4 and INT8 weights of the same shape must not share a kernel
+    q4, s4, z4 = quant.quantize_groupwise(w, G)
+    x = torch.randn(3, K, generator=g).half().cuda()
+    p4 = quant.pack_int4(q4).cuda()
+    deq4 = (q4.float() - z4.float().repeat_interleave(G, 0)) * s4.float().repeat_interleave(G, 0)
+    assert _close(qt.w4a16_linear(x, p4, s4.cuda(), z4.cuda(), G), x.float() @ deq4.cuda())
+    assert _close(qt.w4a16_linear(x, q8, scale, zero, G), x.float() @ deq)
+    f = torch.compile(lambda a: qt.w4a16_linear(a, q8, scale, zero, G), fullgraph=True)
+    assert _close(f(x), x.float() @ deq)
+    graph = torch.cuda.CUDAGraph()
+    qt.w4a16_linear(x, q8, scale, zero, G)
+    with torch.cuda.graph(graph):
+        y = qt.w4a16_linear(x, q8, scale, zero, G)
+    graph.replay(); torch.cuda.synchronize()
+    assert _close(y, x.float() @ deq)
+    import pytest
+    with pytest.raises(Exception):
+        qt.w4a16_linear(x, q8, scale, zero, G, activation="swiglu")
+
+
+def test_prefill_default_schedule_for_large_weights_is_correct():
+    _require_gpu()
+    import quantforge.torch_ops as qt
+
+    assert qt._prefill_opts(512, 4096, 11008) == "block-tile-k=32 smem-stages=3"
+    assert qt._prefill_opts(512, 4096, 4096) == "" and qt._prefill_opts(256, 4096, 11008) == ""
+    act, packed, scale, zp, ref = _case(512, 4096, 11008, 128)
+    out = qt.w4a16_linear(act, packed, scale, zp, 128)
+    assert _close(out, ref)
+
+
+def test_fp8_weights_through_the_op_eager_compile_graph():
+    """FP8 E4M3 weights (torch.float8_e4m3fn [K, N]) select the FP8 kernel."""
+    _require_gpu()
+    import pytest
+    import quantforge.torch_ops as qt
+    from quantforge import quant
+
+    K, N, G = 512, 384, 128
+    g = torch.Generator().manual_seed(7)
+    w = torch.randn(K, N, generator=g) * 0.05
+    w8, scale, zero = quant.quantize_fp8(w, G)
+    # the quantiser is good: FP8 keeps ~2 significant digits (3 mantissa bits)
+    err = ((w8.float() * scale.float().repeat_interleave(G, 0)) - w).abs().max()
+    assert err < 0.07 * w.abs().max()
+    w8, scale, zero = w8.cuda(), scale.cuda(), zero.cuda()
+    assert qt.weight_kind(w8, scale, G) == 9
+    deq = w8.float() * scale.float().repeat_interleave(G, 0)
+    for M in (1, 7, 40, 512):
+        x = torch.randn(M, K, generator=g).half().cuda()
+        ref = x.float() @ deq
+        out = qt.w4a16_linear(x, w8, scale, zero, G)
+        assert out.shape == (M, N) and _close(out, ref), M
+    bias = torch.randn(N, device="cuda", dtype=torch.float16)
+    x = torch.randn(3, K, generator=g).half().cuda()
+    assert _close(qt.w4a16_linear(x, w8, scale, zero, G, bias), x.float() @ deq + bias.float()), "bias"
+    # FP8 and INT8 weights of the same shape must not share a kernel
+    q8, s8, z8 = quant.quantize_groupwise_int8(w, G)
+    deq8 = (q8.float() - z8.float().repeat_interleave(G, 0)) * s8.float().repeat_interleave(G, 0)
+    assert _close(qt.w4a16_linear(x, q8.cuda(), s8.cuda(), z8.cuda(), G), x.float() @ deq8.cuda())
+    assert _close(qt.w4a16_linear(x, w8, scale, zero, G), x.float() @ deq)
+    f = torch.compile(lambda a: qt.w4a16_linear(a, w8, scale, zero, G), fullgraph=True)
+    assert _close(f(x), x.float() @ deq)
+    graph = torch.cuda.CUDAGraph()
+    qt.w4a16_linear(x, w8, scale, zero, G)
+    with torch.cuda.graph(graph):
+        y = qt.w4a16_linear(x, w8, scale, zero, G)
+    graph.replay(); torch.cuda.synchronize()
+    assert _close(y, x.float() @ deq)
+    with pytest.raises(Exception):
+        qt.w4a16_linear(x, w8, scale, zero, G, activation="swiglu")

@@ -6,12 +6,19 @@
 
 * ``packed`` int8 ``[K, N/2]`` (two INT4 per byte, low nibble = even column), ``scale`` f16 and
   ``zero_point`` int8, either ``[K/G, N]`` (group-wise) or scalars (``group_size=0``, per tensor).
+  **W8A16**: a group-wise weight whose ``packed`` is a plain int8 ``[K, N]`` tensor (signed values,
+  same scale / zero point layout; ``quant.quantize_groupwise_int8``) selects the 8-bit kernel -- the
+  width is inferred from ``packed.shape[1] == scale.shape[1]``. A ``torch.float8_e4m3fn`` ``[K, N]``
+  weight (``quant.quantize_fp8``) selects the FP8 kernel: ``fp8_to_f16(w) * scale``, the
+  ``zero_point`` argument is ignored (pass zeros). No swiglu / per-tensor for 8 bit.
 * Returns ``act(x @ dequant(W) (+ bias))`` (``activation`` = none | relu | silu | gelu | swiglu, fused) with the dtype of ``x`` (f16); accumulation is f32.
 * Works under ``torch.compile`` (a fake implementation provides the output shape) and in CUDA
   graphs: the kernel is launched on the current stream with no synchronisation or allocation of
   its own. Compile / JIT-load happens on the first call of each shape, so **warm every shape up
   once before capturing a graph** (a module load is not allowed during capture).
-* Kernels are built per (M, K, N, group size) and cached; ``M <= 16`` uses the decode schedule.
+* Kernels are built per (row bucket, K, N, group size) and cached (``bucket_rows``: <= 16, 64, 128,
+  256, 384, 512, ... 4096, then multiples of 1024; the call's activations are zero-padded to the bucket);
+  ``M <= 16`` uses the decode schedule, ``M <= 32`` / ``M <= 64`` 32- / 64-row tiles.
   ``set_autotune(True)`` measures the tile options once per shape (``quantforge.autotune``, cached
   on disk) instead of using the default schedule.
 """
@@ -26,9 +33,24 @@ import torch
 
 from .e2e import W4A16Gemm
 
-__all__ = ["w4a16_linear", "set_autotune", "clear_cache", "CPP_RUNTIME"]
+__all__ = ["w4a16_linear", "set_autotune", "clear_cache", "bucket_rows", "CPP_RUNTIME"]
 
-_DECODE_OPTS = "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+def _decode_opts(N: int) -> str:
+    """Default schedule of an M <= 16 call. The K tile is the only knob that matters across LLM layer
+    shapes: 128 wins clearly for wide outputs (N = 14336: +18 %, the fused gate/up N = 28672: +28 %,
+    N = 8192..11008: +2..7 %), 64 for narrow ones (N = 2048: +15 %, N = 6144: +10 %); measured on the
+    RTX 4050 (benchmarks in the commit message). `set_autotune(True)` replaces the rule by a search."""
+    bk = 128 if N >= 8192 else 64
+    return f"decode=true block-tile-n=128 warp-tile-n=16 block-tile-k={bk} smem-stages=1 prefetch-distance=1"
+
+
+def _prefill_opts(M: int, K: int, N: int) -> str:
+    """Default schedule of an M > 64 call. Large weights (K * N >= 2**25: 4096 x 11008, 11008 x 4096, ...)
+    run 8-12 % faster with a 3-stage pipeline of 32-deep K tiles from 512 rows up (RTX 4050, cold
+    weights; the 4096 x 4096 class and M < 512 do not gain, 256 x 11008 x 4096 loses 10 %)."""
+    return "block-tile-k=32 smem-stages=3" if M >= 512 and K * N >= 1 << 25 else ""
+
+
 _lock = threading.Lock()
 _kernels: dict[tuple, W4A16Gemm] = {}
 _autotune = False
@@ -47,10 +69,49 @@ def clear_cache() -> None:
         _cpp.clear_kernels()
 
 
+# A kernel is compiled for a bucket of row counts, not for every M: a request with M rows runs the
+# kernel of its bucket (activations zero-padded, extra rows dropped), so a server that sees prompt
+# lengths 1..4096 compiles at most len(_BUCKETS) kernels per layer shape instead of one per length.
+# M <= 16 is one decode kernel; 32 and 64 are the skinny kernels (32 / 64-row block tiles); the buckets
+# above are multiples of the 64 / 128-row block tiles.
+_BUCKETS = (16, 32, 64, 128, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096)
+# Skinny schedules, the best of a sweep over tiles / K tile / stages / look-ahead (RTX 4050, cold weights,
+# 4096 x 4096): 32 rows 58.6 us (the old 64-row schedule: 68.6 us), 64 rows 87 us (97 us); the 11008 / 14336
+# wide shapes gain 3-10 % (64 rows) and 20-34 % (32 rows).
+_SKINNY_OPTS = {
+    32: ("block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 block-tile-k=128 "
+         "smem-stages=1"),
+    64: ("block-tile-m=64 warp-tile-m=32 warp-tile-n=64 block-tile-n=128 block-tile-k=64 "
+         "smem-stages=1 prefetch-distance=1"),
+}
+
+
+def bucket_rows(M: int) -> int:
+    """Row count of the kernel that serves a call with M activation rows."""
+    for b in _BUCKETS:
+        if M <= b:
+            return b
+    return -(-M // 1024) * 1024
+
+
+def weight_kind(packed: torch.Tensor, scale: torch.Tensor, group_size: int) -> int:
+    """Weight format: 4 = packed INT4 [K, N/2], 8 = plain int8 [K, N], 9 = FP8 E4M3 ``float8_e4m3fn``
+    [K, N] (the 8 / 9 formats are group-wise only)."""
+    if packed.dtype == torch.float8_e4m3fn:
+        return 9
+    return 8 if group_size and packed.shape[1] == scale.shape[1] else 4
+
+
+def _out_cols(packed: torch.Tensor, scale: torch.Tensor, group_size: int) -> int:
+    return scale.shape[1] if group_size else packed.shape[1] * 2
+
+
 def _kernel(M: int, K: int, N: int, group_size: int, device_index: int,
-            activation: str = "none", overwrite: bool = False) -> W4A16Gemm:
-    """`overwrite`: a kernel that writes C = A @ W without reading C (no bias; implied by swiglu)."""
-    key = (M, K, N, group_size, device_index, _autotune, activation, overwrite)
+            activation: str = "none", overwrite: bool = False, kind: int = 4) -> W4A16Gemm:
+    """The kernel serving M rows (see `bucket_rows`). `overwrite`: a kernel that writes
+    C = A @ W without reading C (no bias; implied by swiglu)."""
+    M = bucket_rows(M)
+    key = (M, K, N, group_size, device_index, _autotune, activation, overwrite, kind)
     k = _kernels.get(key)
     if k is not None:
         return k
@@ -61,11 +122,12 @@ def _kernel(M: int, K: int, N: int, group_size: int, device_index: int,
             if _autotune:
                 from .autotune import autotune
 
-                k = autotune(M, K, N, group_size=g, epilogue=activation, accumulate=not overwrite)
+                k = autotune(M, K, N, group_size=g, bits=4 if kind == 4 else 8, fp8=kind == 9,
+                              epilogue=activation, accumulate=not overwrite)
             else:
-                opts = _DECODE_OPTS if M <= 16 else ""
+                opts = _decode_opts(N) if M <= 16 else _SKINNY_OPTS[M] if M <= 64 else _prefill_opts(M, K, N)
                 k = W4A16Gemm.build(M, K, N, group_size=g, pad=True, pipeline_opts=opts,
-                                    epilogue=activation, accumulate=not overwrite)
+                                    bits=4 if kind == 4 else 8, fp8=kind == 9, epilogue=activation, accumulate=not overwrite)
             _kernels[key] = k
     return k
 
@@ -81,15 +143,20 @@ def _python_impl(
 ) -> torch.Tensor:
     """Reference / fallback implementation (also the hot path when the C++ runtime is unavailable)."""
     K = x.shape[-1]
-    N = packed.shape[1] * 2
+    kind = weight_kind(packed, scale, group_size)
+    if kind == 9:   # the kernels see FP8 as raw bytes
+        packed = packed.view(torch.int8)
+    N = _out_cols(packed, scale, group_size)
     swiglu = activation == "swiglu"
     cols = N // 2 if swiglu else N
     if swiglu and bias is not None:
         raise ValueError("activation='swiglu' does not take a bias")
+    if swiglu and kind != 4:
+        raise ValueError("activation='swiglu' needs an INT4 weight")
     overwrite = swiglu or bias is None
     x2 = x.reshape(-1, K).contiguous()
     M = x2.shape[0]
-    kern = _kernel(M, K, N, group_size, x.device.index or 0, activation, overwrite)
+    kern = _kernel(M, K, N, group_size, x.device.index or 0, activation, overwrite, kind)
     if group_size and (kern.Kp, kern.Np) == (K, N) and x2.is_cuda and not (
             x2.data_ptr() % 16 or packed.data_ptr() % 16 or scale.data_ptr() % 16
             or zero_point.data_ptr() % 16) and packed.is_contiguous() and scale.is_contiguous() \
@@ -103,12 +170,15 @@ def _python_impl(
             acc = bias.float().expand(kern.Mp, N).contiguous()
         kern.launch(act, packed, scale, zero_point, acc)
         return acc[:M, :cols].to(x.dtype).reshape(*x.shape[:-1], cols)
-    out = kern.run(x2, packed, scale, zero_point, bias=bias.float() if bias is not None else None)
+    xk = x2 if kern.M == M else torch.nn.functional.pad(x2, (0, 0, 0, kern.M - M))   # rows of its bucket
+    out = kern.run(xk, packed, scale, zero_point,
+                   bias=bias.float() if bias is not None else None)[:M]
     return out.to(x.dtype).reshape(*x.shape[:-1], cols)
 
 
 def _fake(x, packed, scale, zero_point, group_size, bias=None, activation="none"):
-    cols = packed.shape[1] if activation == "swiglu" else packed.shape[1] * 2
+    n = _out_cols(packed, scale, group_size)
+    cols = n // 2 if activation == "swiglu" else n
     return x.new_empty(*x.shape[:-1], cols)
 
 
@@ -125,8 +195,8 @@ def _load_cpp_runtime():
         ext = cpp_extension.load(name="quantforge_rt", sources=[str(src)], with_cuda=True,
                                  extra_include_paths=[f"{cuda}/include"], verbose=False)
 
-        def builder(M, K, N, group_size, device_index, activation, overwrite):
-            k = _kernel(M, K, N, group_size, device_index, activation, overwrite)
+        def builder(M, K, N, group_size, device_index, activation, overwrite, kind):
+            k = _kernel(M, K, N, group_size, device_index, activation, overwrite, kind)
             addr = lambda f: ctypes.cast(f, ctypes.c_void_p).value  # noqa: E731
             return addr(k._fn), addr(k._set_stream), k.Mp, k.Kp, k.Np
 
@@ -157,12 +227,17 @@ def w4a16_linear(
     group_size: int,
     bias: Optional[torch.Tensor] = None,
     activation: str = "none",
+    perm: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """``act(x @ dequant(W) + bias)`` for an f16 ``x`` of shape ``[..., K]`` (see the module
     docstring); ``activation``: none | relu | silu | gelu (tanh form) | swiglu, fused into the kernel.
     ``swiglu``: ``packed`` / ``scale`` / ``zero_point`` hold the gate and up projections interleaved
     by column (``quantforge.quant.interleave_gate_up``); the result is ``silu(x @ Wg) * (x @ Wu)``,
-    half as wide as the GEMM."""
+    half as wide as the GEMM.
+    ``perm``: row permutation of an act-order GPTQ weight (``quant.from_gptq_act_order``); the
+    activations are gathered with it first (one extra small kernel)."""
     if x.dtype != torch.float16:
         raise TypeError(f"x must be float16, got {x.dtype}")
+    if perm is not None:  # GPTQ act-order: the weight rows were permuted offline
+        x = x.index_select(-1, perm.to(x.device))
     return torch.ops.quantforge.w4a16_gemm(x, packed, scale, zero_point, group_size, bias, activation)
