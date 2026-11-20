@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What makes a decode kernel fast: an ablation, and an erratum about a too-good figure - QuantForge Notes</title>
+<meta name="description" content="Why the decode kernel was instruction-bound, what each pass is worth (measured cold, today), the benchmarking pitfalls of a laptop GPU, and the correction of an earlier claim of 1.30x over Marlin that did not reproduce.">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../index.html">QuantForge Notes</a>
+  <nav><a href="../index.html">Posts</a><a href="../about.html">About</a><a href="https://github.com/Hieu475">GitHub</a><a class="langsw" href="../vi/posts/02-decode-instruction-bound.html" hreflang="vi">Tiếng Việt</a></nav>
+</div></header>
+<main class="wrap">
+<article class="post"><p class="meta">2026-11-20 &middot; Hieu475</p><h1>What makes a decode kernel fast: an ablation, and an erratum about a too-good figure</h1><p class="lede">Why the decode kernel was instruction-bound, what each pass is worth (measured cold, today), the benchmarking pitfalls of a laptop GPU, and the correction of an earlier claim of 1.30x over Marlin that did not reproduce.</p><details class="toc"><summary>Contents</summary><div class="toc">
+<ul>
+<li><a href="#step-0-measure-the-right-thing-and-check-it">Step 0: measure the right thing, and check it</a></li>
+<li><a href="#step-1-count-instructions-not-bytes">Step 1: count instructions, not bytes</a></li>
+<li><a href="#step-2-the-scale-loads-that-were-loaded-eight-times-and-the-pass-that-stopped-matching">Step 2: the scale loads that were loaded eight times, and the pass that stopped matching</a></li>
+<li><a href="#step-3-dequantisation-in-two-instructions-per-two-weights">Step 3: dequantisation in two instructions per two weights</a></li>
+<li><a href="#step-4-an-ablation-measured-today-cold-l2-1-x-4096-x-4096">Step 4: an ablation, measured today (cold L2, 1 x 4096 x 4096)</a></li>
+<li><a href="#step-5-wave-quantisation-on-the-wide-shapes">Step 5: wave quantisation on the wide shapes</a><ul>
+<li><a href="#a-follow-up-a-k-tile-that-follows-the-wave-count-1-x-4096-x-11008-150-to-135-microseconds">A follow-up: a K tile that follows the wave count (1 x 4096 x 11008: 150 to 135 microseconds)</a></li>
+</ul>
+</li>
+<li><a href="#what-to-take-from-this">What to take from this</a></li>
+</ul>
+</div>
+</details><blockquote>
+<p><strong>Erratum (2026-11-20).</strong> An earlier version of this post, and of the project README, claimed that the generated decode kernel needed <strong>38 microseconds</strong> for a 4096 x 4096 layer, "1.30x faster than Marlin". <strong>That figure is wrong</strong>: it does not reproduce. Re-running the same benchmark harness on the very commit that recorded it gives 50.2 microseconds, and the harness today gives 50.0 microseconds against Marlin's 49.6, a ratio of <strong>0.99</strong>. The number was a measurement artefact of the development period that I cannot reconstruct exactly. Everything below has been re-measured today. The page you are reading replaces the old story ("from 53 to 38 microseconds") with the part that did survive: the diagnosis method and an ablation.</p>
+</blockquote>
+<p>A batch-1 decode GEMM reads each INT4 weight once, so it should run at the speed of the memory system. For a 4096 x 4096 layer that is 8.4 MB of weights plus 0.25 MB of scales and 0.25 MB of zero points: 8.65 MB, about 45 microseconds at the 192 GB/s the card's specification allows.</p>
+<h2 id="step-0-measure-the-right-thing-and-check-it">Step 0: measure the right thing, and check it<a class="headerlink" href="#step-0-measure-the-right-thing-and-check-it" title="Permanent link">#</a></h2>
+<p>These pitfalls apply to any kernel work on a laptop GPU, and the erratum above shows why they matter.</p>
+<ol>
+<li><strong>Wall-clock timing hides the kernel.</strong> Launching from Python costs 45 to 270 microseconds, more than the kernel. All numbers are device time from the CUPTI trace (the PyTorch profiler).</li>
+<li><strong>A warm L2 makes the kernel look faster than it is.</strong> The RTX 4050 has 24 MB of L2, so an 8 MB INT4 weight stays resident between benchmark iterations and the benchmark measures the cache. Before every call I flush L2.</li>
+<li><strong>How you flush matters.</strong> Writing a 256 MB buffer leaves dirty lines in L2 whose write-back slows the <em>next</em> kernel by 20 to 50 percent; reading the buffer evicts cleanly. The activations then have to be touched again, otherwise a harness that happens to copy them (to pad them) hands the kernel a hot A.</li>
+<li><strong>Clocks drift.</strong> The GPU shares a desktop and its clocks move by up to 30 percent between sessions. Compare kernels <em>interleaved in the same run</em>, never against a number from yesterday. (The erratum is a case in point.)</li>
+<li><strong>Verify that the bytes come from DRAM.</strong> <code>ncu --cache-control all --metrics dram__bytes_read.sum</code> on the decode kernel reports <strong>9.2 MB</strong> read from DRAM for the 8.65 MB of weights and scales; at 50 microseconds that is about <strong>184 GB/s</strong>, essentially the card's DRAM limit. Replacing the 256 MB flush with a 1 GB one changes neither kernel's time (50.3 microseconds for both). The script is <code>benchmarks/l2_residency_check.py</code>.</li>
+</ol>
+<p>So at 4096 x 4096 the generated kernel and Marlin are <strong>both at the DRAM limit</strong>, and a tie is exactly what one should expect.</p>
+<h2 id="step-1-count-instructions-not-bytes">Step 1: count instructions, not bytes<a class="headerlink" href="#step-1-count-instructions-not-bytes" title="Permanent link">#</a></h2>
+<p>While the kernel was being developed, <code>ncu</code> gave the instruction mix per opcode (<code>sass__inst_executed_per_opcode</code>): about <strong>7.7 thread-instructions per weight</strong>, including one <code>I2F</code> (integer-to-float conversion) per weight. A kernel that has to stream 16.7 million weights in 45 microseconds on 20 SMs has roughly 10 instruction slots per weight, so at 7.7 it is close to running out of issue slots before it runs out of bandwidth: the decode kernel is <em>instruction-bound before it is latency-bound</em>. (Instruction counts do not depend on cache state, so this observation is not affected by the erratum.)</p>
+<h2 id="step-2-the-scale-loads-that-were-loaded-eight-times-and-the-pass-that-stopped-matching">Step 2: the scale loads that were loaded eight times, and the pass that stopped matching<a class="headerlink" href="#step-2-the-scale-loads-that-were-loaded-eight-times-and-the-pass-that-stopped-matching" title="Permanent link">#</a></h2>
+<p>The dequantisation of one 16-byte work item (8 columns) needs eight scales and eight zero points. A pass (<code>vectorize-global-loads</code>) merges the eight scalar loads into one 16-byte load. Two bugs interacted:</p>
+<ul>
+<li>the index expression that maps a K row to its group (<code>k / 128</code>) was not folded to a constant for larger K tiles, because the bound analysis used launch block-size arguments instead of the tile sizes: <strong>eight duplicate scale and zero-point loads per iteration</strong>;</li>
+<li>after that was fixed, the loads of a thread's eight work items became <em>identical</em>, common-subexpression elimination merged them, and the vectoriser replaced only the <strong>first</strong> of them. The packed-dequantisation pass (next step) matches "eight consecutive lanes extracted from the same vector load", and for seven of the eight items it no longer saw that shape; they fell back to the scalar path with one <code>I2F</code> per weight.</li>
+</ul>
+<p>Replacing <em>all</em> the duplicates restored the packed form. The lesson is about compilers: a performance property that depends on a chain of pattern-matching passes is fragile, so the project has a FileCheck test whose only job is to assert that the PTX contains no <code>cvt.rn.f16</code>. (I no longer quote microsecond gains for these two fixes, because the original measurements are the ones that did not survive.)</p>
+<h2 id="step-3-dequantisation-in-two-instructions-per-two-weights">Step 3: dequantisation in two instructions per two weights<a class="headerlink" href="#step-3-dequantisation-in-two-instructions-per-two-weights" title="Permanent link">#</a></h2>
+<p>The packed form is the well-known trick that Marlin uses. A nibble <code>q</code> (0 to 15) placed in the low mantissa bits of the half-precision constant <code>1152 = 0x6480</code> gives <strong>exactly <code>1152 + q</code></strong>, with no conversion instruction. For two weights at once, in a 32-bit register with two half-precision lanes:</p>
+<pre><code class="language-text">packed  = (nibble_lo) | (nibble_hi &lt;&lt; 16) | 0x64806480        // one LOP3-style combination
+zero'   = (zero byte ^ 0x80) | 0x6400 per lane                  // 1152 + zero_point, built the same way
+diff    = packed - zero'          // sub.f16x2: exact, an integer in [-15, 15]
+weight  = diff * scale            // mul.f16x2: the only rounding
+</code></pre>
+<p>Both operands carry the same offset, the subtraction is exact (integers below 2048), and the single rounding happens in the multiplication, so the result is <strong>bit-identical</strong> to the textbook <code>(q - zero) * scale</code> computed in fp16.</p>
+<h2 id="step-4-an-ablation-measured-today-cold-l2-1-x-4096-x-4096">Step 4: an ablation, measured today (cold L2, 1 x 4096 x 4096)<a class="headerlink" href="#step-4-an-ablation-measured-today-cold-l2-1-x-4096-x-4096" title="Permanent link">#</a></h2>
+<p>The best way to say what each pass is worth is to switch it off. Same kernel, same shape, L2 flushed, device time:</p>
+<table>
+<thead>
+<tr>
+<th>configuration</th>
+<th style="text-align: right;">time</th>
+<th style="text-align: right;">relative</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>all passes (the autotuned decode kernel)</td>
+<td style="text-align: right;"><strong>50 us</strong></td>
+<td style="text-align: right;">1.00x</td>
+</tr>
+<tr>
+<td><code>vectorize-dequant=false</code> (scalar dequantisation, one <code>I2F</code> per weight)</td>
+<td style="text-align: right;">58 us</td>
+<td style="text-align: right;">1.16x slower</td>
+</tr>
+<tr>
+<td><code>prefetch-distance=0</code> (no look-ahead for the weight loads)</td>
+<td style="text-align: right;">61 us</td>
+<td style="text-align: right;">1.22x slower</td>
+</tr>
+<tr>
+<td><code>vectorize-loads=false</code> (scalar weight / scale / zero-point loads)</td>
+<td style="text-align: right;"><strong>156 us</strong></td>
+<td style="text-align: right;"><strong>3.1x slower</strong></td>
+</tr>
+<tr>
+<td>Marlin (reference)</td>
+<td style="text-align: right;">49.6 us</td>
+<td style="text-align: right;"></td>
+</tr>
+<tr>
+<td>cuBLAS fp16 on pre-dequantised weights (4x the bytes)</td>
+<td style="text-align: right;">181 us</td>
+<td style="text-align: right;"></td>
+</tr>
+</tbody>
+</table>
+<p>With the weights already in L2 (no flush) the full kernel takes 49 microseconds: at this size it is latency-bound (few warps, each with a long dependent chain), not bandwidth-bound, which is why cold and warm timings are so close.</p>
+<p>The ranking is informative. <strong>Vectorised loads are the big one</strong>: without 16-byte loads the kernel issues three times more load instructions and runs three times slower. The packed dequantisation and the one-tile look-ahead are each worth 16 to 22 percent. Passes that did <em>not</em> help at all in this regime: a second shared-memory stage for decode, sinking the dequantisation stores, look-ahead of two tiles or more (the loads are already early enough), and split-K.</p>
+<h2 id="step-5-wave-quantisation-on-the-wide-shapes">Step 5: wave quantisation on the wide shapes<a class="headerlink" href="#step-5-wave-quantisation-on-the-wide-shapes" title="Permanent link">#</a></h2>
+<p>The wide shapes behave differently. During development a sweep of the grid size against the achieved bandwidth showed about 183 GB/s while the grid fits in the resident blocks of the GPU (80 blocks of 128 columns at K tile 128 on this card), and about 151 GB/s as soon as a partial second wave exists: a 4096 x 11008 layer has 86 column blocks for 80 slots. A smaller K tile (64 instead of 128, which lowers the shared memory per block) with the one-tile look-ahead recovers part of the loss. These are development-time measurements; the cold results on the wide shapes are in the overview: 0.93 of Marlin for 1 x 4096 x 11008 after the follow-up below, and 0.97 for 1 x 11008 x 4096.</p>
+<h3 id="a-follow-up-a-k-tile-that-follows-the-wave-count-1-x-4096-x-11008-150-to-135-microseconds">A follow-up: a K tile that follows the wave count (1 x 4096 x 11008: 150 to 135 microseconds)<a class="headerlink" href="#a-follow-up-a-k-tile-that-follows-the-wave-count-1-x-4096-x-11008-150-to-135-microseconds" title="Permanent link">#</a></h3>
+<p>The wide shape was the one place where the decode kernel lost clearly (0.85 of Marlin, and 8 percent behind gemlite). A sweep of the output width N at K = 4096 with the two K tiles that matter showed why (cold L2, microseconds, <code>block-tile-n=128</code>, one-tile look-ahead):</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: right;">N</th>
+<th style="text-align: right;">column blocks</th>
+<th style="text-align: right;">K tile 32</th>
+<th style="text-align: right;">K tile 128</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">9216</td>
+<td style="text-align: right;">72</td>
+<td style="text-align: right;">114</td>
+<td style="text-align: right;">115</td>
+</tr>
+<tr>
+<td style="text-align: right;">10240</td>
+<td style="text-align: right;">80</td>
+<td style="text-align: right;"><strong>124</strong></td>
+<td style="text-align: right;">137</td>
+</tr>
+<tr>
+<td style="text-align: right;">10752</td>
+<td style="text-align: right;">84</td>
+<td style="text-align: right;"><strong>132</strong></td>
+<td style="text-align: right;">148</td>
+</tr>
+<tr>
+<td style="text-align: right;">11008</td>
+<td style="text-align: right;">86</td>
+<td style="text-align: right;"><strong>136</strong></td>
+<td style="text-align: right;">150</td>
+</tr>
+<tr>
+<td style="text-align: right;">11520</td>
+<td style="text-align: right;">90</td>
+<td style="text-align: right;">161</td>
+<td style="text-align: right;">165</td>
+</tr>
+<tr>
+<td style="text-align: right;">12288</td>
+<td style="text-align: right;">96</td>
+<td style="text-align: right;"><strong>153</strong></td>
+<td style="text-align: right;">174</td>
+</tr>
+<tr>
+<td style="text-align: right;">13312</td>
+<td style="text-align: right;">104</td>
+<td style="text-align: right;">207</td>
+<td style="text-align: right;"><strong>166</strong></td>
+</tr>
+<tr>
+<td style="text-align: right;">14336</td>
+<td style="text-align: right;">112</td>
+<td style="text-align: right;">211</td>
+<td style="text-align: right;"><strong>176</strong></td>
+</tr>
+<tr>
+<td style="text-align: right;">16384</td>
+<td style="text-align: right;">128</td>
+<td style="text-align: right;">228</td>
+<td style="text-align: right;"><strong>219</strong></td>
+</tr>
+</tbody>
+</table>
+<p>With 128-deep K tiles the card holds 80 blocks at a time (4 per SM): 81 to 96 column blocks are just over one wave and the stragglers run alone. A 32-deep tile needs less shared memory per block, so all the blocks are resident and the layer runs in one wave, 8 to 12 percent faster. From about 104 blocks the second wave exists either way and the deeper tile's better efficiency wins again. The default schedule now uses the 32-deep tile for N between 10240 and 12288 (Llama-7B's 11008-wide MLP is the obvious case), the autotuner got the candidate, and the result is <strong>1 x 4096 x 11008: 150 to 135.7 microseconds (0.93 of Marlin, 5 percent behind gemlite), 16 x 4096 x 11008: 149 to 135.5 (0.94)</strong>. It is a rule fitted to this GPU's SM count and shared-memory size: on another card the window moves, which is what the autotuner is for.</p>
+<h2 id="what-to-take-from-this">What to take from this<a class="headerlink" href="#what-to-take-from-this" title="Permanent link">#</a></h2>
+<ol>
+<li>At the DRAM limit a tie with a hand-written kernel is the right result, and a claim of beating it by 30 percent on a memory-bound kernel should be checked with <code>dram__bytes_read</code> before it is believed.</li>
+<li>Count instructions first: the bandwidth arithmetic said the kernel should be at 45 microseconds, only the opcode histogram explained why early versions were not.</li>
+<li>Ablate, do not narrate: the table above is more informative than any story about steps.</li>
+<li>Keep a regression test for every performance property that depends on pass interplay.</li>
+</ol></article>
+</main>
+<footer><div class="wrap">QuantForge is open source under the Apache License 2.0 with LLVM Exceptions. Measurements: one RTX 4050 Laptop GPU (sm_89, 6 GB).</div></footer>
+</body>
+</html>

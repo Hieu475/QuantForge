@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuantForge: generating INT4 / INT8 / FP8 GEMM kernels with MLIR - QuantForge Notes</title>
+<meta name="description" content="What the project is, how the compiler pipeline is organised, and the full set of results: kernel time against Marlin, end-to-end decode speed on real models, and correctness evidence.">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="../index.html">QuantForge Notes</a>
+  <nav><a href="../index.html">Posts</a><a href="../about.html">About</a><a href="https://github.com/Hieu475">GitHub</a><a class="langsw" href="../vi/posts/01-overview.html" hreflang="vi">Tiếng Việt</a></nav>
+</div></header>
+<main class="wrap">
+<article class="post"><p class="meta">2026-11-20 &middot; Hieu475</p><h1>QuantForge: generating INT4 / INT8 / FP8 GEMM kernels with MLIR</h1><p class="lede">What the project is, how the compiler pipeline is organised, and the full set of results: kernel time against Marlin, end-to-end decode speed on real models, and correctness evidence.</p><details class="toc"><summary>Contents</summary><div class="toc">
+<ul>
+<li><a href="#why-weight-only-quantisation-and-why-a-compiler">Why weight-only quantisation, and why a compiler</a></li>
+<li><a href="#the-pipeline">The pipeline</a><ul>
+<li><a href="#runtime">Runtime</a></li>
+</ul>
+</li>
+<li><a href="#results-kernels-against-marlin">Results: kernels against Marlin</a><ul>
+<li><a href="#against-other-kernels">Against other kernels</a></li>
+</ul>
+</li>
+<li><a href="#results-whole-models">Results: whole models</a><ul>
+<li><a href="#run-to-run-spread">Run-to-run spread</a></li>
+<li><a href="#end-to-end-against-vllm">End to end against vLLM</a></li>
+</ul>
+</li>
+<li><a href="#correctness-evidence">Correctness evidence</a></li>
+<li><a href="#using-it">Using it</a></li>
+<li><a href="#limitations-stated-plainly">Limitations, stated plainly</a></li>
+</ul>
+</div>
+</details><h2 id="why-weight-only-quantisation-and-why-a-compiler">Why weight-only quantisation, and why a compiler<a class="headerlink" href="#why-weight-only-quantisation-and-why-a-compiler" title="Permanent link">#</a></h2>
+<p>During autoregressive decoding an LLM reads <strong>every weight once per generated token</strong> and does very little arithmetic with it: at batch size 1 each weight takes part in a single multiply-add. The step is limited by memory bandwidth, not by compute. Storing weights as 4-bit integers instead of 16-bit floats therefore makes a decode step up to four times cheaper in bytes, as long as the dequantisation is cheap enough to hide behind the memory traffic. This is the idea behind GPTQ, AWQ and kernels such as Marlin.</p>
+<p>Hand-written kernels like Marlin reach the memory bandwidth limit, but they are written for specific shapes and bit-widths. The question behind QuantForge is: <strong>how close can a compiler get, when it generates the kernel from a high-level description and a set of composable passes, without per-shape hand tuning?</strong> The pipeline starts from a tensor-level description of</p>
+<pre><code>C = A @ dequant(unpack(W_packed))        # A: fp16 activations, dequant(q) = (q - zero) * scale per group of 128 rows
+</code></pre>
+<p>and ends at PTX that is launched from PyTorch.</p>
+<h2 id="the-pipeline">The pipeline<a class="headerlink" href="#the-pipeline" title="Permanent link">#</a></h2>
+<p>The input is a function in the <code>qf</code> dialect:</p>
+<pre><code class="language-mlir">func.func @w4a16_gemm(%act: tensor&lt;MxKxf16&gt;, %wp: tensor&lt;Kx(N/2)xi8&gt;,
+                      %scale: tensor&lt;(K/G)xNxf16&gt;, %zp: tensor&lt;(K/G)xNxi8&gt;,
+                      %c: tensor&lt;MxNxf32&gt;) -&gt; tensor&lt;MxNxf32&gt; {
+  %w  = qf.unpack %wp : tensor&lt;Kx(N/2)xi8&gt; -&gt; tensor&lt;KxNxi8&gt;      // two INT4 per byte
+  %wf = qf.dequant %w, %scale, %zp : ... -&gt; tensor&lt;KxNxf16&gt;        // (q - zero) * scale, group-wise
+  %r  = linalg.matmul ins(%act, %wf) outs(%c)
+  return %r
+}
+</code></pre>
+<p><code>quantforge-opt --quantforge-gpu-pipeline</code> lowers it in four stages. The names below are the actual pass names:</p>
+<table>
+<thead>
+<tr>
+<th>stage</th>
+<th>what happens</th>
+<th>passes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>tensor level</td>
+<td>the dequantisation becomes element-wise <code>linalg.generic</code>, unpack and dequant are fused</td>
+<td><code>fuse-unpack-dequant</code>, <code>lower-dequant-to-arith</code></td>
+</tr>
+<tr>
+<td>tiling and mapping</td>
+<td>block / warp tiling, mapping to the GPU grid, optional L2-friendly tile swizzle</td>
+<td><code>tiling</code>, <code>forall-to-gpu</code> (<code>block-swizzle</code>), <code>thread-distribute</code></td>
+</tr>
+<tr>
+<td>memory hierarchy</td>
+<td>A tile through shared memory with a multi-stage <code>cp.async</code> pipeline; <strong>the dequantisation is recomputed while the weight tile is staged</strong>, so only the packed INT4 bytes ever travel from DRAM</td>
+<td><code>smem-promotion</code>, <code>fuse-producer-into-loads</code></td>
+</tr>
+<tr>
+<td>instruction level</td>
+<td>vectorised 16-byte loads, packed <code>f16x2</code> dequantisation, accumulators in registers, <code>mma.sync.m16n8k16</code>, weight-load look-ahead, fused epilogues</td>
+<td><code>simplify-index-math</code>, <code>vectorize-global-loads</code>, <code>vectorize-dequant</code>, <code>hoist-vector-transfers</code>, <code>convert-vector-to-gpu</code>, <code>prefetch-weight-loads</code>, <code>fuse-epilogue</code>, <code>overwrite-output</code></td>
+</tr>
+</tbody>
+</table>
+<p>The result is a single kernel per GEMM. The dequantised f16 weights are never materialised in memory; that is what makes the INT4 kernels 3.2 to 3.7 times faster than a cuBLAS fp16 GEMM at decode.</p>
+<h3 id="runtime">Runtime<a class="headerlink" href="#runtime" title="Permanent link">#</a></h3>
+<p>The generated PTX is wrapped in a shared library and loaded through a small CUDA driver shim. On top of it:</p>
+<ul>
+<li>a PyTorch custom op <code>torch.ops.quantforge.w4a16_gemm</code> registered in the dispatcher from C++ (about 45 microseconds of host time per call from Python, instead of 210 to 270 with the first, pure-Python launcher), working in eager mode, under <code>torch.compile</code> and inside CUDA graphs;</li>
+<li>a persistent on-disk cache of compiled kernels and <strong>row buckets</strong> (M up to 16, 32, 64, 128, 256, ... are served by one kernel each) so that a server seeing prompt lengths from 1 to 4096 compiles about a dozen kernels per layer shape instead of one per length;</li>
+<li>an autotuner that measures tile options once per shape and caches the winner.</li>
+</ul>
+<p>Four kernel schedules are used, chosen from the number of activation rows M:</p>
+<table>
+<thead>
+<tr>
+<th>M</th>
+<th>schedule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 to 16</td>
+<td><em>decode</em>: one 16-row Tensor Core tile per block, N spread over blocks, weights read exactly once</td>
+</tr>
+<tr>
+<td>17 to 32 / 33 to 64</td>
+<td><em>skinny</em>: 32- or 64-row block tiles</td>
+</tr>
+<tr>
+<td>65 to 256</td>
+<td>64- or 128-row tiles</td>
+</tr>
+<tr>
+<td>above 256</td>
+<td><em>prefill</em>: 128 x 128 tiles, a 3-stage pipeline for large weights</td>
+</tr>
+</tbody>
+</table>
+<h2 id="results-kernels-against-marlin">Results: kernels against Marlin<a class="headerlink" href="#results-kernels-against-marlin" title="Permanent link">#</a></h2>
+<p>All kernel numbers are <strong>device time from the CUPTI trace</strong>, best of many runs, with the weights read from DRAM: the L2 cache is flushed before every call by <em>reading</em> a 256 MB buffer (writing it leaves dirty lines that slow the next kernel by 20 to 50 percent), and the activations are touched again afterwards because in a real model the previous layer has just written them. Marlin is vLLM 0.25.1's <code>marlin_gemm</code> on the same INT4 values and scales. Group size 128.</p>
+<figure class="viz"><div class="viz-title">QuantForge speed relative to Marlin (higher is better)</div><svg class="chart" viewBox="0 0 760 402" role="img" aria-label="QuantForge speed relative to Marlin (higher is better)"><line class="grid" x1="150.0" y1="12" x2="150.0" y2="380"/><text class="tick" x="150.0" y="396" text-anchor="middle">0x</text><line class="grid" x1="258.0" y1="12" x2="258.0" y2="380"/><text class="tick" x="258.0" y="396" text-anchor="middle">0.25x</text><line class="grid" x1="366.0" y1="12" x2="366.0" y2="380"/><text class="tick" x="366.0" y="396" text-anchor="middle">0.5x</text><line class="grid" x1="474.0" y1="12" x2="474.0" y2="380"/><text class="tick" x="474.0" y="396" text-anchor="middle">0.75x</text><line class="grid" x1="582.0" y1="12" x2="582.0" y2="380"/><text class="tick" x="582.0" y="396" text-anchor="middle">1x</text><line class="grid" x1="690.0" y1="12" x2="690.0" y2="380"/><text class="tick" x="690.0" y="396" text-anchor="middle">1.25x</text><text class="lab" x="140" y="32.4" text-anchor="end">16 x 4096 x 4096</text><path class="s1" d="M150 18 H582.3 a4 4 0 0 1 4 4 V34 a4 4 0 0 1 -4 4 H150 Z"><title>16 x 4096 x 4096: 1.01x</title></path><text class="val" x="594.3" y="32.4">1.01x</text><text class="lab" x="140" y="62.4" text-anchor="end">1 x 4096 x 4096</text><path class="s1" d="M150 48 H573.7 a4 4 0 0 1 4 4 V64 a4 4 0 0 1 -4 4 H150 Z"><title>1 x 4096 x 4096: 0.99x</title></path><text class="val" x="585.7" y="62.4">0.99x</text><text class="lab" x="140" y="92.4" text-anchor="end">4 x 4096 x 4096</text><path class="s1" d="M150 78 H573.7 a4 4 0 0 1 4 4 V94 a4 4 0 0 1 -4 4 H150 Z"><title>4 x 4096 x 4096: 0.99x</title></path><text class="val" x="585.7" y="92.4">0.99x</text><text class="lab" x="140" y="122.4" text-anchor="end">1 x 11008 x 4096</text><path class="s1" d="M150 108 H565.0 a4 4 0 0 1 4 4 V124 a4 4 0 0 1 -4 4 H150 Z"><title>1 x 11008 x 4096: 0.97x</title></path><text class="val" x="577.0" y="122.4">0.97x</text><text class="lab" x="140" y="152.4" text-anchor="end">16 x 4096 x 11008</text><path class="s1" d="M150 138 H552.1 a4 4 0 0 1 4 4 V154 a4 4 0 0 1 -4 4 H150 Z"><title>16 x 4096 x 11008: 0.94x</title></path><text class="val" x="564.1" y="152.4">0.94x</text><text class="lab" x="140" y="182.4" text-anchor="end">1 x 4096 x 11008</text><path class="s1" d="M150 168 H547.8 a4 4 0 0 1 4 4 V184 a4 4 0 0 1 -4 4 H150 Z"><title>1 x 4096 x 11008: 0.93x</title></path><text class="val" x="559.8" y="182.4">0.93x</text><text class="lab" x="140" y="212.4" text-anchor="end">32 x 4096 x 4096</text><path class="s1" d="M150 198 H521.8 a4 4 0 0 1 4 4 V214 a4 4 0 0 1 -4 4 H150 Z"><title>32 x 4096 x 4096: 0.87x</title></path><text class="val" x="533.8" y="212.4">0.87x</text><text class="lab" x="140" y="242.4" text-anchor="end">2048 x 4096 x 4096</text><path class="s1" d="M150 228 H517.5 a4 4 0 0 1 4 4 V244 a4 4 0 0 1 -4 4 H150 Z"><title>2048 x 4096 x 4096: 0.86x</title></path><text class="val" x="529.5" y="242.4">0.86x</text><text class="lab" x="140" y="272.4" text-anchor="end">512 x 4096 x 4096</text><path class="s1" d="M150 258 H513.2 a4 4 0 0 1 4 4 V274 a4 4 0 0 1 -4 4 H150 Z"><title>512 x 4096 x 4096: 0.85x</title></path><text class="val" x="525.2" y="272.4">0.85x</text><text class="lab" x="140" y="302.4" text-anchor="end">256 x 4096 x 4096</text><path class="s1" d="M150 288 H474.3 a4 4 0 0 1 4 4 V304 a4 4 0 0 1 -4 4 H150 Z"><title>256 x 4096 x 4096: 0.76x</title></path><text class="val" x="486.3" y="302.4">0.76x</text><text class="lab" x="140" y="332.4" text-anchor="end">128 x 4096 x 4096</text><path class="s1" d="M150 318 H444.1 a4 4 0 0 1 4 4 V334 a4 4 0 0 1 -4 4 H150 Z"><title>128 x 4096 x 4096: 0.69x</title></path><text class="val" x="456.1" y="332.4">0.69x</text><text class="lab" x="140" y="362.4" text-anchor="end">64 x 4096 x 4096</text><path class="s1" d="M150 348 H435.4 a4 4 0 0 1 4 4 V364 a4 4 0 0 1 -4 4 H150 Z"><title>64 x 4096 x 4096: 0.67x</title></path><text class="val" x="447.4" y="362.4">0.67x</text><line class="ref" x1="582.0" y1="10" x2="582.0" y2="380"/><text class="reflab" x="587.0" y="10">Marlin = 1.0</text></svg><figcaption>M x K x N, group size 128, weights read from DRAM (L2 flushed), device kernel time, RTX 4050 Laptop. The line is Marlin (vLLM 0.25.1) on the same INT4 weights.</figcaption></figure>
+<table>
+<thead>
+<tr>
+<th>M x K x N</th>
+<th style="text-align: right;">Marlin (us)</th>
+<th style="text-align: right;">QuantForge (us)</th>
+<th style="text-align: right;">cuBLAS fp16 (us)</th>
+<th style="text-align: right;">QuantForge / Marlin</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 x 4096 x 4096</td>
+<td style="text-align: right;">49.6</td>
+<td style="text-align: right;">50.0</td>
+<td style="text-align: right;">180.9</td>
+<td style="text-align: right;">0.99x</td>
+</tr>
+<tr>
+<td>4 x 4096 x 4096</td>
+<td style="text-align: right;">49.4</td>
+<td style="text-align: right;">49.8</td>
+<td style="text-align: right;">181.5</td>
+<td style="text-align: right;">0.99x</td>
+</tr>
+<tr>
+<td>16 x 4096 x 4096</td>
+<td style="text-align: right;">50.0</td>
+<td style="text-align: right;">49.8</td>
+<td style="text-align: right;">182.3</td>
+<td style="text-align: right;">1.01x</td>
+</tr>
+<tr>
+<td>1 x 4096 x 11008</td>
+<td style="text-align: right;">126.8</td>
+<td style="text-align: right;">135.7</td>
+<td style="text-align: right;">482.4</td>
+<td style="text-align: right;">0.93x</td>
+</tr>
+<tr>
+<td>1 x 11008 x 4096</td>
+<td style="text-align: right;">127.2</td>
+<td style="text-align: right;">131.1</td>
+<td style="text-align: right;">484.0</td>
+<td style="text-align: right;">0.97x</td>
+</tr>
+<tr>
+<td>16 x 4096 x 11008</td>
+<td style="text-align: right;">127.7</td>
+<td style="text-align: right;">135.5</td>
+<td style="text-align: right;">499.9</td>
+<td style="text-align: right;">0.94x</td>
+</tr>
+<tr>
+<td>32 x 4096 x 4096</td>
+<td style="text-align: right;">50.9</td>
+<td style="text-align: right;">58.8</td>
+<td style="text-align: right;">181.0</td>
+<td style="text-align: right;">0.87x</td>
+</tr>
+<tr>
+<td>32 x 4096 x 11008</td>
+<td style="text-align: right;">130.3</td>
+<td style="text-align: right;">149.3</td>
+<td style="text-align: right;">497.3</td>
+<td style="text-align: right;">0.87x</td>
+</tr>
+<tr>
+<td>64 x 4096 x 4096</td>
+<td style="text-align: right;">58.3</td>
+<td style="text-align: right;">87.4</td>
+<td style="text-align: right;">181.4</td>
+<td style="text-align: right;">0.67x</td>
+</tr>
+<tr>
+<td>64 x 4096 x 11008</td>
+<td style="text-align: right;">139.9</td>
+<td style="text-align: right;">200.0</td>
+<td style="text-align: right;">506.9</td>
+<td style="text-align: right;">0.70x</td>
+</tr>
+<tr>
+<td>128 x 4096 x 4096</td>
+<td style="text-align: right;">105.1</td>
+<td style="text-align: right;">152.2</td>
+<td style="text-align: right;">188.7</td>
+<td style="text-align: right;">0.69x</td>
+</tr>
+<tr>
+<td>256 x 4096 x 4096</td>
+<td style="text-align: right;">201.0</td>
+<td style="text-align: right;">263.0</td>
+<td style="text-align: right;">208.2</td>
+<td style="text-align: right;">0.76x</td>
+</tr>
+<tr>
+<td>512 x 4096 x 4096</td>
+<td style="text-align: right;">391.5</td>
+<td style="text-align: right;">461.6</td>
+<td style="text-align: right;">373.4</td>
+<td style="text-align: right;">0.85x</td>
+</tr>
+<tr>
+<td>2048 x 4096 x 4096</td>
+<td style="text-align: right;">1532.1</td>
+<td style="text-align: right;">1775.8</td>
+<td style="text-align: right;">1453.0</td>
+<td style="text-align: right;">0.86x</td>
+</tr>
+</tbody>
+</table>
+<figure class="viz"><div class="viz-title">Kernel time at small and medium batch (microseconds, lower is better)</div><div class="legend"><span class="lg"><i class="sw s1"></i>Marlin</span><span class="lg"><i class="sw s2"></i>QuantForge</span></div><svg class="chart" viewBox="0 0 760 330" role="img" aria-label="Kernel time at small and medium batch (microseconds, lower is better)"><line class="grid" x1="52" y1="268.0" x2="750" y2="268.0"/><text class="tick" x="44" y="272.0" text-anchor="end">0</text><line class="grid" x1="52" y1="218.4" x2="750" y2="218.4"/><text class="tick" x="44" y="222.4" text-anchor="end">60</text><line class="grid" x1="52" y1="168.8" x2="750" y2="168.8"/><text class="tick" x="44" y="172.8" text-anchor="end">120</text><line class="grid" x1="52" y1="119.2" x2="750" y2="119.2"/><text class="tick" x="44" y="123.2" text-anchor="end">180</text><line class="grid" x1="52" y1="69.6" x2="750" y2="69.6"/><text class="tick" x="44" y="73.6" text-anchor="end">240</text><line class="grid" x1="52" y1="20.0" x2="750" y2="20.0"/><text class="tick" x="44" y="24.0" text-anchor="end">300</text><path class="s1" d="M75.2 268 V231.0 a4 4 0 0 1 4 -4 H105.2 a4 4 0 0 1 4 4 V268 Z"><title>M=1 - Marlin: 50 us</title></path><text class="val" x="92.2" y="222.0" text-anchor="middle">50</text><path class="s2" d="M111.2 268 V230.7 a4 4 0 0 1 4 -4 H141.2 a4 4 0 0 1 4 4 V268 Z"><title>M=1 - QuantForge: 50 us</title></path><text class="val" x="128.2" y="221.7" text-anchor="middle">50</text><text class="lab" x="110.2" y="286" text-anchor="middle">M=1</text><path class="s1" d="M191.5 268 V230.7 a4 4 0 0 1 4 -4 H221.5 a4 4 0 0 1 4 4 V268 Z"><title>M=16 - Marlin: 50 us</title></path><text class="val" x="208.5" y="221.7" text-anchor="middle">50</text><path class="s2" d="M227.5 268 V230.8 a4 4 0 0 1 4 -4 H257.5 a4 4 0 0 1 4 4 V268 Z"><title>M=16 - QuantForge: 50 us</title></path><text class="val" x="244.5" y="221.8" text-anchor="middle">50</text><text class="lab" x="226.5" y="286" text-anchor="middle">M=16</text><path class="s1" d="M307.8 268 V229.9 a4 4 0 0 1 4 -4 H337.8 a4 4 0 0 1 4 4 V268 Z"><title>M=32 - Marlin: 51 us</title></path><text class="val" x="324.8" y="220.9" text-anchor="middle">51</text><path class="s2" d="M343.8 268 V223.4 a4 4 0 0 1 4 -4 H373.8 a4 4 0 0 1 4 4 V268 Z"><title>M=32 - QuantForge: 59 us</title></path><text class="val" x="360.8" y="214.4" text-anchor="middle">59</text><text class="lab" x="342.8" y="286" text-anchor="middle">M=32</text><path class="s1" d="M424.2 268 V223.8 a4 4 0 0 1 4 -4 H454.2 a4 4 0 0 1 4 4 V268 Z"><title>M=64 - Marlin: 58 us</title></path><text class="val" x="441.2" y="214.8" text-anchor="middle">58</text><path class="s2" d="M460.2 268 V199.7 a4 4 0 0 1 4 -4 H490.2 a4 4 0 0 1 4 4 V268 Z"><title>M=64 - QuantForge: 87 us</title></path><text class="val" x="477.2" y="190.7" text-anchor="middle">87</text><text class="lab" x="459.2" y="286" text-anchor="middle">M=64</text><path class="s1" d="M540.5 268 V185.1 a4 4 0 0 1 4 -4 H570.5 a4 4 0 0 1 4 4 V268 Z"><title>M=128 - Marlin: 105 us</title></path><text class="val" x="557.5" y="176.1" text-anchor="middle">105</text><path class="s2" d="M576.5 268 V146.2 a4 4 0 0 1 4 -4 H606.5 a4 4 0 0 1 4 4 V268 Z"><title>M=128 - QuantForge: 152 us</title></path><text class="val" x="593.5" y="137.2" text-anchor="middle">152</text><text class="lab" x="575.5" y="286" text-anchor="middle">M=128</text><path class="s1" d="M656.8 268 V105.8 a4 4 0 0 1 4 -4 H686.8 a4 4 0 0 1 4 4 V268 Z"><title>M=256 - Marlin: 201 us</title></path><text class="val" x="673.8" y="96.8" text-anchor="middle">201</text><path class="s2" d="M692.8 268 V54.6 a4 4 0 0 1 4 -4 H722.8 a4 4 0 0 1 4 4 V268 Z"><title>M=256 - QuantForge: 263 us</title></path><text class="val" x="709.8" y="45.6" text-anchor="middle">263</text><text class="lab" x="691.8" y="286" text-anchor="middle">M=256</text></svg><figcaption>K = N = 4096, group size 128. Same method as above.</figcaption><details class='tv'><summary>Table view</summary><table><thead><tr><th></th><th>Marlin</th><th>QuantForge</th></tr></thead><tbody><tr><th>M=1</th><td>50</td><td>50</td></tr><tr><th>M=16</th><td>50</td><td>50</td></tr><tr><th>M=32</th><td>51</td><td>59</td></tr><tr><th>M=64</th><td>58</td><td>87</td></tr><tr><th>M=128</th><td>105</td><td>152</td></tr><tr><th>M=256</th><td>201</td><td>263</td></tr></tbody></table></details></figure>
+<p>What the table says:</p>
+<ul>
+<li><strong>Decode (M up to 16)</strong>: at 4096 x 4096 the generated kernel is <strong>on par with Marlin</strong> (0.99 to 1.01x, about 50 microseconds, which is the DRAM limit: <code>ncu</code> measures 9.2 MB read for 8.65 MB of weights and scales, about 184 GB/s); on the wide 4096 x 11008 shapes it reaches 93 to 94 percent (it was 85 percent until a wave-aware K tile was added, see <a href="02-decode-instruction-bound.html">the decode post</a>), on 1 x 11008 x 4096 97 percent. (An earlier version of this post reported 1.30x at 4096 x 4096; that figure did not survive re-measurement, see <a href="02-decode-instruction-bound.html">the decode post</a>.)</li>
+<li><strong>Prefill (M of 512 and more)</strong>: 85 to 86 percent of Marlin, about 20 to 25 percent slower than cuBLAS fp16, which reads four times the bytes but has no dequantisation to do: the kernel is compute-bound there and the dequantisation competes with the Tensor Cores for issue slots.</li>
+<li><strong>M between 32 and 256</strong> is the weak spot, 13 to 33 percent behind. <a href="04-mid-batch-postmortem.html">A separate post</a> investigates it in detail.</li>
+</ul>
+<h3 id="against-other-kernels">Against other kernels<a class="headerlink" href="#against-other-kernels" title="Permanent link">#</a></h3>
+<p>Is Marlin the only fair yardstick? The same method (L2 flushed, device time, interleaved rounds) was applied to <strong>gemlite</strong>, a Triton W4A16 kernel with its own autotuner (version 0.6.0, the same INT4 weights and scales), to <strong>bitsandbytes NF4</strong> (its own 4-bit code book on the same fp16 matrix, so a different quantiser: speed only) and to cuBLAS fp16. Kernel time in microseconds, the fastest INT4 kernel in bold:</p>
+<table>
+<thead>
+<tr>
+<th>M x K x N</th>
+<th style="text-align: right;">QuantForge</th>
+<th style="text-align: right;">Marlin</th>
+<th style="text-align: right;">gemlite (Triton)</th>
+<th style="text-align: right;">bitsandbytes NF4</th>
+<th style="text-align: right;">cuBLAS fp16</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 x 4096 x 4096</td>
+<td style="text-align: right;">50.0</td>
+<td style="text-align: right;">49.3</td>
+<td style="text-align: right;"><strong>49.3</strong></td>
+<td style="text-align: right;">55.9</td>
+<td style="text-align: right;">180.8</td>
+</tr>
+<tr>
+<td>4 x 4096 x 4096</td>
+<td style="text-align: right;">49.8</td>
+<td style="text-align: right;"><strong>49.3</strong></td>
+<td style="text-align: right;">100.0</td>
+<td style="text-align: right;">155.1</td>
+<td style="text-align: right;">181.7</td>
+</tr>
+<tr>
+<td>16 x 4096 x 4096</td>
+<td style="text-align: right;"><strong>49.8</strong></td>
+<td style="text-align: right;">50.0</td>
+<td style="text-align: right;">61.4</td>
+<td style="text-align: right;">156.8</td>
+<td style="text-align: right;">182.6</td>
+</tr>
+<tr>
+<td>32 x 4096 x 4096</td>
+<td style="text-align: right;">58.8</td>
+<td style="text-align: right;"><strong>50.9</strong></td>
+<td style="text-align: right;">71.0</td>
+<td style="text-align: right;">160.0</td>
+<td style="text-align: right;">180.9</td>
+</tr>
+<tr>
+<td>64 x 4096 x 4096</td>
+<td style="text-align: right;">87.4</td>
+<td style="text-align: right;"><strong>57.8</strong></td>
+<td style="text-align: right;">89.8</td>
+<td style="text-align: right;">194.3</td>
+<td style="text-align: right;">181.5</td>
+</tr>
+<tr>
+<td>128 x 4096 x 4096</td>
+<td style="text-align: right;">152.2</td>
+<td style="text-align: right;"><strong>104.4</strong></td>
+<td style="text-align: right;">159.2</td>
+<td style="text-align: right;">241.0</td>
+<td style="text-align: right;">188.3</td>
+</tr>
+<tr>
+<td>256 x 4096 x 4096</td>
+<td style="text-align: right;">263.0</td>
+<td style="text-align: right;"><strong>199.6</strong></td>
+<td style="text-align: right;">300.3</td>
+<td style="text-align: right;">457.6</td>
+<td style="text-align: right;">207.6</td>
+</tr>
+<tr>
+<td>512 x 4096 x 4096</td>
+<td style="text-align: right;">461.6</td>
+<td style="text-align: right;"><strong>388.9</strong></td>
+<td style="text-align: right;">529.9</td>
+<td style="text-align: right;">600.9</td>
+<td style="text-align: right;">371.1</td>
+</tr>
+<tr>
+<td>2048 x 4096 x 4096</td>
+<td style="text-align: right;">1775.8</td>
+<td style="text-align: right;"><strong>1527.5</strong></td>
+<td style="text-align: right;">2002.7</td>
+<td style="text-align: right;">1711.1</td>
+<td style="text-align: right;">1457.4</td>
+</tr>
+<tr>
+<td>1 x 4096 x 11008</td>
+<td style="text-align: right;">135.7</td>
+<td style="text-align: right;"><strong>126.8</strong></td>
+<td style="text-align: right;">129.3</td>
+<td style="text-align: right;">139.6</td>
+<td style="text-align: right;">482.4</td>
+</tr>
+<tr>
+<td>1 x 11008 x 4096</td>
+<td style="text-align: right;">131.1</td>
+<td style="text-align: right;"><strong>127.1</strong></td>
+<td style="text-align: right;">129.2</td>
+<td style="text-align: right;">146.4</td>
+<td style="text-align: right;">484.2</td>
+</tr>
+</tbody>
+</table>
+<p>Reading it:</p>
+<ul>
+<li><strong>QuantForge is on par with gemlite at batch 1</strong> (49.9 against 49.3 microseconds) and <strong>clearly ahead from batch 4 up</strong>: gemlite needs 100 microseconds at M = 4 and 61 at M = 16, where QuantForge needs 50. Its prefill kernel is about 15 percent slower than QuantForge's.</li>
+<li>gemlite is still <strong>5 percent faster on the wide decode shape</strong> 1 x 4096 x 11008 (129 against 136 microseconds, after the improvement; it was 150): the weak point of QuantForge's decode kernel is the grid / wave behaviour on wide layers, not the 4096 x 4096 case.</li>
+<li>Marlin is the fastest kernel from M = 32 up, as before; bitsandbytes' NF4 path is slower everywhere except the wide decode shapes, where it is within 8 to 15 percent.</li>
+<li>All three INT4 kernels hit the same ~50 microsecond DRAM limit at 4096 x 4096 batch 1, which is the correct outcome for a memory-bound kernel.</li>
+</ul>
+<h2 id="results-whole-models">Results: whole models<a class="headerlink" href="#results-whole-models" title="Permanent link">#</a></h2>
+<p>The kernels are only useful if a real model runs correctly and faster. <code>quantforge.nn.quantize_model</code> replaces the <code>nn.Linear</code> layers of any Hugging Face causal LM, fuses the q/k/v projections into one GEMM and the gate/up projections of a SiLU-gated MLP into one GEMM with a fused <code>silu(gate) * up</code> epilogue. The table is batch-1 decode with a CUDA graph, perplexity on the whole Wikitext-2 test split (the Phi row: first 8 windows only), simple round-to-nearest INT4 (group 128) with an INT8 head.</p>
+<figure class="viz"><div class="viz-title">Batch-1 decode speed with CUDA graphs (tokens per second, higher is better)</div><div class="legend"><span class="lg"><i class="sw s1"></i>fp16 (Hugging Face)</span><span class="lg"><i class="sw s2"></i>QuantForge INT4 + INT8 head</span></div><svg class="chart" viewBox="0 0 760 330" role="img" aria-label="Batch-1 decode speed with CUDA graphs (tokens per second, higher is better)"><line class="grid" x1="52" y1="268.0" x2="750" y2="268.0"/><text class="tick" x="44" y="272.0" text-anchor="end">0</text><line class="grid" x1="52" y1="218.4" x2="750" y2="218.4"/><text class="tick" x="44" y="222.4" text-anchor="end">48</text><line class="grid" x1="52" y1="168.8" x2="750" y2="168.8"/><text class="tick" x="44" y="172.8" text-anchor="end">96</text><line class="grid" x1="52" y1="119.2" x2="750" y2="119.2"/><text class="tick" x="44" y="123.2" text-anchor="end">144</text><line class="grid" x1="52" y1="69.6" x2="750" y2="69.6"/><text class="tick" x="44" y="73.6" text-anchor="end">192</text><line class="grid" x1="52" y1="20.0" x2="750" y2="20.0"/><text class="tick" x="44" y="24.0" text-anchor="end">240</text><path class="s1" d="M104.2 268 V148.0 a4 4 0 0 1 4 -4 H134.2 a4 4 0 0 1 4 4 V268 Z"><title>Qwen2.5
+0.5B - fp16 (Hugging Face): 120</title></path><text class="val" x="121.2" y="139.0" text-anchor="middle">120</text><path class="s2" d="M140.2 268 V68.4 a4 4 0 0 1 4 -4 H170.2 a4 4 0 0 1 4 4 V268 Z"><title>Qwen2.5
+0.5B - QuantForge INT4 + INT8 head: 197</title></path><text class="val" x="157.2" y="59.4" text-anchor="middle">197</text><text class="lab" x="139.2" y="286" text-anchor="middle">Qwen2.5</text><text class="lab" x="139.2" y="300" text-anchor="middle">0.5B</text><path class="s1" d="M278.8 268 V222.4 a4 4 0 0 1 4 -4 H308.8 a4 4 0 0 1 4 4 V268 Z"><title>Qwen2.5
+1.5B - fp16 (Hugging Face): 48</title></path><text class="val" x="295.8" y="213.4" text-anchor="middle">48</text><path class="s2" d="M314.8 268 V178.0 a4 4 0 0 1 4 -4 H344.8 a4 4 0 0 1 4 4 V268 Z"><title>Qwen2.5
+1.5B - QuantForge INT4 + INT8 head: 91</title></path><text class="val" x="331.8" y="169.0" text-anchor="middle">91</text><text class="lab" x="313.8" y="286" text-anchor="middle">Qwen2.5</text><text class="lab" x="313.8" y="300" text-anchor="middle">1.5B</text><path class="s1" d="M453.2 268 V206.9 a4 4 0 0 1 4 -4 H483.2 a4 4 0 0 1 4 4 V268 Z"><title>Llama-3.2
+1B - fp16 (Hugging Face): 63</title></path><text class="val" x="470.2" y="197.9" text-anchor="middle">63</text><path class="s2" d="M489.2 268 V135.6 a4 4 0 0 1 4 -4 H519.2 a4 4 0 0 1 4 4 V268 Z"><title>Llama-3.2
+1B - QuantForge INT4 + INT8 head: 132</title></path><text class="val" x="506.2" y="126.6" text-anchor="middle">132</text><text class="lab" x="488.2" y="286" text-anchor="middle">Llama-3.2</text><text class="lab" x="488.2" y="300" text-anchor="middle">1B</text><path class="s1" d="M627.8 268 V213.1 a4 4 0 0 1 4 -4 H657.8 a4 4 0 0 1 4 4 V268 Z"><title>OLMo-2
+1B - fp16 (Hugging Face): 57</title></path><text class="val" x="644.8" y="204.1" text-anchor="middle">57</text><path class="s2" d="M663.8 268 V138.7 a4 4 0 0 1 4 -4 H693.8 a4 4 0 0 1 4 4 V268 Z"><title>OLMo-2
+1B - QuantForge INT4 + INT8 head: 129</title></path><text class="val" x="680.8" y="129.7" text-anchor="middle">129</text><text class="lab" x="662.8" y="286" text-anchor="middle">OLMo-2</text><text class="lab" x="662.8" y="300" text-anchor="middle">1B</text></svg><figcaption>RTX 4050 Laptop, 6 GB; mean of 7 interleaved runs of one session (spread in the table below). Round-to-nearest INT4, group size 128. Qwen2.5-3B and Phi-3.5 do not fit in fp16 on this card.</figcaption><details class='tv'><summary>Table view</summary><table><thead><tr><th></th><th>fp16 (Hugging Face)</th><th>QuantForge INT4 + INT8 head</th></tr></thead><tbody><tr><th>Qwen2.5 0.5B</th><td>120</td><td>197</td></tr><tr><th>Qwen2.5 1.5B</th><td>48</td><td>91</td></tr><tr><th>Llama-3.2 1B</th><td>63</td><td>132</td></tr><tr><th>OLMo-2 1B</th><td>57</td><td>129</td></tr></tbody></table></details></figure>
+<table>
+<thead>
+<tr>
+<th>model</th>
+<th style="text-align: right;">fp16 ppl</th>
+<th style="text-align: right;">fp16 tok/s</th>
+<th style="text-align: right;">INT4 ppl</th>
+<th style="text-align: right;">INT4 tok/s</th>
+<th style="text-align: right;">weights fp16 -&gt; INT4</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Qwen2.5-0.5B-Instruct</td>
+<td style="text-align: right;">18.79</td>
+<td style="text-align: right;">120</td>
+<td style="text-align: right;">22.91</td>
+<td style="text-align: right;">197</td>
+<td style="text-align: right;">0.72 -&gt; 0.19 GB</td>
+</tr>
+<tr>
+<td>Qwen2.5-1.5B-Instruct</td>
+<td style="text-align: right;">12.66</td>
+<td style="text-align: right;">48</td>
+<td style="text-align: right;">14.30</td>
+<td style="text-align: right;">91</td>
+<td style="text-align: right;">2.62 -&gt; 0.69 GB</td>
+</tr>
+<tr>
+<td>Qwen2.5-3B-Instruct</td>
+<td style="text-align: right;">does not fit in 6 GB</td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;">13.13</td>
+<td style="text-align: right;">~61</td>
+<td style="text-align: right;">5.55 -&gt; 1.45 GB</td>
+</tr>
+<tr>
+<td>Llama-3.2-1B-Instruct</td>
+<td style="text-align: right;">17.91</td>
+<td style="text-align: right;">63</td>
+<td style="text-align: right;">22.28</td>
+<td style="text-align: right;">132</td>
+<td style="text-align: right;">1.95 -&gt; 0.51 GB</td>
+</tr>
+<tr>
+<td>OLMo-2-0425-1B-Instruct</td>
+<td style="text-align: right;">17.24</td>
+<td style="text-align: right;">57</td>
+<td style="text-align: right;">19.02</td>
+<td style="text-align: right;">129</td>
+<td style="text-align: right;">2.15 -&gt; 0.56 GB</td>
+</tr>
+<tr>
+<td>Phi-3.5-mini-instruct (3.8B)</td>
+<td style="text-align: right;">does not fit</td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;">9.62 (8 windows)</td>
+<td style="text-align: right;">not measured</td>
+<td style="text-align: right;">7.25 -&gt; 1.90 GB</td>
+</tr>
+<tr>
+<td>Mistral-7B-Instruct-v0.3 (from an NF4 checkpoint)</td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;">8.51 (bitsandbytes NF4: 8.37)</td>
+<td style="text-align: right;">35.3 (bitsandbytes: 36.0)</td>
+<td style="text-align: right;">4.65 GB peak</td>
+</tr>
+</tbody>
+</table>
+<p>A 3B and a 7B model run on a 6 GB card that cannot even hold them in fp16. The perplexity cost of round-to-nearest 4-bit is real (1 to 4 points); <a href="05-gptq-and-checkpoints.html">the GPTQ post</a> shows how much of it a smarter quantiser recovers. The speed-up shrinks as the model grows because the lm_head, attention and the roughly 1400 small kernels of the Hugging Face graph take a larger share of each step.</p>
+<h3 id="run-to-run-spread">Run-to-run spread<a class="headerlink" href="#run-to-run-spread" title="Permanent link">#</a></h3>
+<p>The single numbers above are the best of their session, so here is how much they move. Batch-1 decode with a CUDA graph, 7 repetitions with fp16 and INT4 (plus an INT8 head) interleaved so that clock drift hits both equally, mean and standard deviation of one session:</p>
+<table>
+<thead>
+<tr>
+<th>model</th>
+<th style="text-align: right;">fp16 (tokens/s)</th>
+<th style="text-align: right;">INT4 + INT8 head (tokens/s)</th>
+<th style="text-align: right;">speed-up</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Qwen2.5-0.5B</td>
+<td style="text-align: right;">120.2 +- 0.6</td>
+<td style="text-align: right;">197.1 +- 1.6</td>
+<td style="text-align: right;">1.64x +- 0.02</td>
+</tr>
+<tr>
+<td>Qwen2.5-1.5B</td>
+<td style="text-align: right;">47.9 +- 2.1</td>
+<td style="text-align: right;">91.3 +- 5.4</td>
+<td style="text-align: right;">1.91x +- 0.07</td>
+</tr>
+<tr>
+<td>Llama-3.2-1B</td>
+<td style="text-align: right;">62.5 +- 3.3</td>
+<td style="text-align: right;">132.0 +- 7.3</td>
+<td style="text-align: right;">2.11x +- 0.12</td>
+</tr>
+<tr>
+<td>OLMo-2-1B</td>
+<td style="text-align: right;">57.2 +- 2.6</td>
+<td style="text-align: right;">128.9 +- 7.7</td>
+<td style="text-align: right;">2.26x +- 0.16</td>
+</tr>
+</tbody>
+</table>
+<p>Absolute speeds move by 5 to 10 percent inside a session and by up to 15 percent between sessions (the GPU also drives a desktop), so the table further up, whose numbers come from the faster sessions, should be read as "about 200" and not "209". The <strong>speed-up</strong> against fp16 is far more stable (a few percent). The kernel times against Marlin were repeated in 5 independent invocations: 1 x 4096 x 4096 gives a ratio of 0.990 +- 0.000 (Marlin 49.7 +- 0.1 microseconds, QuantForge 50.2 +- 0.1), 1 x 4096 x 11008 gives 0.930 +- 0.000, 64 x 4096 x 4096 gives 0.676 +- 0.005 and 2048 x 4096 x 4096 gives 0.842 +- 0.011; only the long prefill kernels drift (about 1.5 percent, with the GPU temperature, both kernels together). The ratios in the kernel table are therefore reproducible to the digits shown.</p>
+<h3 id="end-to-end-against-vllm">End to end against vLLM<a class="headerlink" href="#end-to-end-against-vllm" title="Permanent link">#</a></h3>
+<p>vLLM 0.25.1 (offline engine, CUDA graphs, one request, 256 new tokens, best of 3) on Qwen2.5-0.5B-Instruct: fp16 <strong>165 tokens/s</strong>, the official GPTQ-Int4 checkpoint with Marlin kernels <strong>310 tokens/s</strong> (1.88x faster than its own fp16). QuantForge inside a plain Hugging Face model with a static cache and a CUDA graph: fp16 129, INT4 with an INT8 head 209 tokens/s (1.62x), 226 with <code>torch.compile</code> (1.75x).</p>
+<p><strong>In absolute terms vLLM is clearly faster</strong>, and the reason is not the GEMM kernels (the table above shows QuantForge on par with Marlin at batch 1) but the rest of the model: vLLM's implementation fuses norms, rotary embeddings, residual adds and sampling, while the Hugging Face graph launches about 1400 small kernels per decode step. For a 0.5B model those dominate. The fair end-to-end comparison would run the QuantForge kernels <em>inside</em> vLLM (a quantisation plugin); that is future work.</p>
+<h2 id="correctness-evidence">Correctness evidence<a class="headerlink" href="#correctness-evidence" title="Permanent link">#</a></h2>
+<p>Speed numbers are worthless if the kernel is subtly wrong, so the project leans heavily on checking:</p>
+<ul>
+<li>every end-to-end run is compared against a <strong>dense twin</strong>: the same model with the INT4 weights dequantised into ordinary fp16 <code>nn.Linear</code> layers. Perplexity agrees to within 0.002 and greedy decoding produces identical tokens (48/48 or 59/59) on every model tried;</li>
+<li>real AWQ and GPTQ-Int4 checkpoints of Qwen2.5-0.5B run through the library match their dense twins: GPTQ 26.336 against 26.335 perplexity, AWQ 26.689 against 26.689;</li>
+<li><code>compute-sanitizer</code> (memcheck and racecheck) is clean for 54 pipeline variants, including the prefetch pipelines, fused epilogues and every schedule above;</li>
+<li>37 FileCheck tests guard the structure of the generated code (for example "no scalar int-to-float conversion per weight", the regression that once cost 40 percent).</li>
+</ul>
+<h2 id="using-it">Using it<a class="headerlink" href="#using-it" title="Permanent link">#</a></h2>
+<pre><code class="language-python">import torch, quantforge.nn as qnn
+from transformers import AutoModelForCausalLM
+
+model = AutoModelForCausalLM.from_pretrained(&quot;Qwen/Qwen2.5-1.5B-Instruct&quot;, dtype=torch.float16)
+qnn.quantize_model(model, fmt=&quot;int4&quot;, group_size=128)          # int4 | int8 | fp8
+qnn.quantize_model(model, &quot;int8&quot;, only=(&quot;lm_head&quot;,), fuse=False)  # a lossless INT8 head
+out = model.generate(ids.cuda(), max_new_tokens=64)            # runs on the generated kernels
+</code></pre>
+<h2 id="limitations-stated-plainly">Limitations, stated plainly<a class="headerlink" href="#limitations-stated-plainly" title="Permanent link">#</a></h2>
+<ul>
+<li>All measurements come from <strong>one laptop GPU</strong> with drifting clocks; there is no data-centre GPU result yet.</li>
+<li>Baselines: Marlin, gemlite (Triton), bitsandbytes and cuBLAS at the kernel level, and vLLM end to end on one model. Machete and torchao are not compared, and QuantForge has not been run <em>inside</em> vLLM.</li>
+<li>Kernels are PTX built with LLVM 18's NVPTX backend: no Hopper <code>wgmma</code> or TMA, no FP8 <em>activations</em>.</li>
+<li>M between 32 and 256 and prefill stay behind Marlin; the next posts explain what was tried.</li>
+</ul></article>
+</main>
+<footer><div class="wrap">QuantForge is open source under the Apache License 2.0 with LLVM Exceptions. Measurements: one RTX 4050 Laptop GPU (sm_89, 6 GB).</div></footer>
+</body>
+</html>

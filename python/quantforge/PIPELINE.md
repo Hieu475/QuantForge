@@ -89,9 +89,15 @@ Measured with `ncu` and a micro-kernel that only reads the packed weights (RTX 4
 * Regression found by that analysis: after `GroupRowOfTile` started folding the group row of a
   K tile (tile-k > 64 previously never matched), the 8 per-item scale / zero-point scalar loads
   became identical and only the first was vectorised, so `quantforge-vectorize-dequant` stopped
-  matching 7 of 8 items. Fixing it (all duplicate loads are replaced) took 1 × 4096 × 4096 from
-  53 µs to 38 µs (Marlin: 49.6 µs). `test/Transforms/gpu_pipeline_groupwise.mlir` now checks that
-  no `cvt.rn.f16` is left in the PTX.
+  matching 7 of 8 items. Fixing it (all duplicate loads are replaced) restored the packed dequantisation.
+  `test/Transforms/gpu_pipeline_groupwise.mlir` now checks that no `cvt.rn.f16` is left in the PTX.
+  (An earlier version of this note quoted 53 → 38 µs for that fix and "faster than Marlin"; those timings came from
+  development runs that are not reproducible: the same kernels measure 50 µs cold, on par with Marlin's 49.6 µs, see
+  the ablation below.)
+* **Ablation of the decode kernel, cold L2, 1 × 4096 × 4096 (2026-11-20):** all passes 50 µs; scalar dequantisation
+  (`vectorize-dequant=false`) 58 µs (+16 %); no look-ahead (`prefetch-distance=0`) 61 µs (+22 %); scalar scale / zero-point /
+  weight loads (`vectorize-loads=false`) 156 µs (3.1×). With the weights L2-resident (no flush) the full kernel is 49 µs:
+  it is latency-bound, not bandwidth-bound, at this size.
 
 * **Wave quantization.** Effective bandwidth by N (K = 4096, `block-tile-n=128`): 183.6 GB/s at
   N = 8192 (64 blocks), 169 at N = 10240 (80 blocks = 4 resident blocks × 20 SMs), ~151 for every
@@ -100,12 +106,13 @@ Measured with `ncu` and a micro-kernel that only reads the packed weights (RTX 4
   with `prefetch-distance=1` (which keeps the bytes in flight) moved 1 × 4096 × 11008 from
   153 to 140 µs; the autotuner now tries it.
 * Benchmark pitfall: with the L2 flushed, a harness that happens to copy the activations (the
-  padding path for M < 16) hands the kernel hot A while M = 16 gets cold A (63 vs 38 µs on the
-  same kernel). `compare_marlin.py` now re-touches the activations after the flush for every
+  padding path for M < 16) hands the kernel hot A while M = 16 gets cold A (an earlier note quoted 63 vs 38 µs on the
+  same kernel; with the current harness M = 1, 4 and 16 all measure 50 µs). `compare_marlin.py` now re-touches the activations after the flush for every
   kernel.
 
-Untried: stream-K / persistent scheduling for the tail wave; Marlin-style offline repacking (contiguous 16-byte-per-thread reads, dequantisation
-straight into the MMA fragment layout, no shared-memory round trip for B).
+Untried: stream-K / persistent scheduling for the tail wave. Marlin-style offline repacking (contiguous 16-byte-per-thread
+reads, dequantisation straight into the MMA fragment layout, no shared-memory round trip for B) was only prototyped by
+hand in CUDA, see "Small batch" below.
 
 ## Small batch (16 < M ≤ 256)
 
@@ -118,8 +125,21 @@ cache key now carries a candidates version). 16-row block tiles (more blocks, 4x
 and more resident blocks do not help (64 x 1024 x 16384 with 256 blocks takes as long as 64 x 4096 x 4096 with 64): at
 M = 64 `ncu` shows the Tensor pipe 51 % active, issue slots 36 %, DRAM 52 %, stalls spread over `mio_throttle`,
 `math_pipe_throttle`, `wait`, `long_scoreboard`, `barrier` (1.0-1.4 each): the kernel is bound by the shared-memory /
-`ldmatrix` / MMA issue path, not by the weight stream -- Marlin keeps B in registers (dequantised straight into the MMA
-fragments), which is the repacking work listed under "Untried". M = 128 / 256 sweeps (64 / 128-row tiles, warp tiles up to
+`ldmatrix` / MMA issue path, not by the weight stream -- A Marlin-style nibble layout (pair nibble p with p + 4 so that one SHF + one LOP3 unpacks a pair, ~7 instead of ~16
+integer ops per 8 weights; dequantisation is ~60 % of the executed instructions at M = 64) was ablated by emitting
+it with the wrong (but timed) layout: only 3 % at M = 64, 2.6 % at 512 and 1.2 % at 2048 x 4096 x 4096, so the
+integer work of the dequantisation is not what limits these kernels. Marlin keeps B in registers (dequantised straight into the MMA
+fragments), which is the repacking work listed under "Untried".
+
+**Prototype of that design** (`benchmarks/proto/bir_w4a16.cu`, hand-written CUDA, verified against an f32
+reference, RTX 4050, cold weights, 4096 x 4096, group 128): offline repack so that each thread loads 16 B = its
+B fragments of a 64-column strip per k16 step, dequantisation (lop3 + sub.f16x2 + mul.f16x2) straight into the
+`mma.m16n8k16` operands, A through cp.async + ldmatrix, K slices accumulated with atomics. Best of a sweep over
+warps per block (2 / 4 / 8), K slices (1-8), A stages (2-4) and B prefetch distance (2-8): **M = 32: 57.3 us, M = 64:
+75.8 us** -- against the compiler's 58 / 87 us and Marlin's 51 / 59 us. So keeping B in registers is worth ~13 % at
+M = 64 and nothing at M = 32 in a straightforward implementation (254 registers, one warp per scheduler, Tensor-pipe
+bound at ~60 % of its 47 us floor); closing the rest of the gap to Marlin is occupancy / scheduling tuning of a
+hand-written kernel, not something a rewrite of the MLIR smem path would deliver by itself. Not pursued.. M = 128 / 256 sweeps (64 / 128-row tiles, warp tiles up to
 64 x 64) improve only 3 %.
 
 ## Prefill (M ≥ 256)
@@ -169,7 +189,7 @@ staging the B tile, so the scale / zero point of a thread's 8 columns are one
 16-byte + one 8-byte load per work item (`vectorize-loads`). Cost relative to
 per-tensor parameters at 4096³: ~12 % (2048³: ~10 %), decode ~15–20 %.
 Checkpoints in AWQ / GPTQ layout are repacked by `quantforge.quant.from_awq` /
-`from_gptq` (act-order GPTQ is rejected).
+`from_gptq`; act-order (`desc_act`) GPTQ goes through `quant.from_gptq_act_order`, which permutes the rows offline and returns the activation permutation (`perm=` in the torch op).
 
 ## Decode (M ≤ 16)
 
@@ -212,7 +232,7 @@ host code on the CUDA driver API. The PTX module is JIT-compiled once and cached
 of its embedded image; `W4A16Gemm.run` hands it PyTorch's current stream (`mgpuSetStream`), the
 stream is neither created nor synchronised per call, so a call is an ordinary asynchronous op
 ordered after the caller's pending work. Per-call wall time of `run` (1 × 4096 × 4096, group-wise):
-211–272 µs before, ~45–50 µs now (kernel 38 µs). An M < 16 call only pads the activations and the
+211–272 µs before, ~45–50 µs now (kernel ~50 µs). An M < 16 call only pads the activations and the
 output (the weights, scales and zero points are not copied).
 
 ## Compile cache and row buckets
@@ -257,3 +277,11 @@ weight and picks the W8A16 kernel from `packed.shape[1] == scale.shape[1]`) is t
 ppl 24.08 with group 128 (fp16 head 24.09), 214 tok/s (+16 %); group 32: 24.09, 209 tok/s, Mistral-7B-Instruct-v0.3 (NF4 -> INT4, `hf_bnb_to_quantforge.py --quant-head 128 --head-bits 8`, back to
 back runs): ppl 8.507 vs 8.506, 35.3 vs 34.4 tok/s (HF generate), 34.9 vs 34.2 (graph) = +2-3 %, as predicted
 by 134 MB / 160 GB/s ~ 0.8 ms of a 28 ms step, and 0.27 GB less VRAM (4.07 GB), the 1400 unfused HF kernels (10 %).
+
+## Wave-aware K tile for wide decode layers (2026-11-20)
+
+Sweep of N at K = 4096 (cold L2, `block-tile-n=128`, `prefetch-distance=1`): the 128-deep K tile holds 80 resident blocks on the
+RTX 4050, and for 81 to 96 column blocks (N = 10240 .. 12288) the 32-deep tile (all blocks resident, one wave) is 8-12 % faster
+(N = 11008: 136 against 150 us); at 104 blocks and more the deep tile wins again. `_decode_opts` uses bk = 32 for
+10240 <= N <= 12288, 128 for N >= 8192 otherwise, 64 below; the autotuner has bk = 32 candidates (candidates version 3).
+1 x 4096 x 11008: 149.5 -> 135.7 us (0.93 of Marlin), 16 x 4096 x 11008: 149.2 -> 135.5 us (0.94).
