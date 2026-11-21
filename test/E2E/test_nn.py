@@ -261,3 +261,71 @@ def test_kfold_matches_the_plain_layer_for_every_row_count_and_under_torch_compi
     assert wide.enable_kfold() == 1 and not hasattr(wide, "packed_f")
     with pytest.raises(ValueError):
         kf.fold_k(ql.packed, ql.scale, ql.zero, 5)
+
+
+def test_kfold_op_with_bias_matches_the_plain_op_and_uses_the_fused_epilogue():
+    """quantforge::w4a16_gemm_kfold = plain op for every row count, with and without a bias (C++ runtime: one epilogue kernel)."""
+    _require_gpu()
+    import quantforge.kfold as kf
+    import quantforge.nn as qnn
+    import quantforge.torch_ops as ops
+
+    g = torch.Generator(device="cuda").manual_seed(5)
+    lin = torch.nn.Linear(1536, 1152, bias=True).half().cuda()
+    ql = qnn.QuantLinear.from_linear(lin, "int4", 128)
+    S = 3
+    folded = kf.fold_k(ql.packed, ql.scale, ql.zero, S)
+    for M in (1, 4, 5, 6, 17):
+        x = torch.randn(M, 1536, device="cuda", dtype=torch.float16, generator=g)
+        for bias in (ql.bias, None):
+            y = kf.linear(x, ql.packed, ql.scale, ql.zero, folded, 128, bias)
+            ref = ops.w4a16_linear(x, ql.packed, ql.scale, ql.zero, 128, bias)
+            assert y.shape == ref.shape and (y.float() - ref.float()).abs().max().item() < 0.05, (M, bias is None)
+    if getattr(ops._cpp, "HAS_KFOLD", False):                  # the placeholder (no fold) goes through the plain kernel
+        x = torch.randn(2, 1536, device="cuda", dtype=torch.float16, generator=g)
+        y = kf.linear(x, ql.packed, ql.scale, ql.zero, kf.no_fold(x.device), 128, ql.bias)
+        assert (y.float() - ops.w4a16_linear(x, ql.packed, ql.scale, ql.zero, 128, ql.bias).float()).abs().max().item() < 1e-3
+
+
+def test_int8_w8a8_linear_matches_the_quantised_reference_and_handles_few_rows():
+    """INT8 weights + per-token INT8 activations through torch._int_mm (column-major B); fewer than 17 rows use the dequantised path."""
+    _require_gpu()
+    import quantforge.nn as qnn
+
+    g = torch.Generator(device="cuda").manual_seed(7)
+    lin = torch.nn.Linear(512, 384, bias=True).half().cuda()
+    q = qnn.INT8W8A8Linear.from_linear(lin)
+    assert q.weight.dtype == torch.int8 and q.weight.shape == (384, 512)
+    for M in (4, 17, 200):
+        x = torch.randn(M, 512, device="cuda", dtype=torch.float16, generator=g)
+        ref = (x.float() @ q.dequantized_weight().float().t() + lin.bias.float())
+        y = q(x)
+        assert y.dtype == torch.float16 and y.shape == (M, 384)
+        assert (y.float() - ref).norm() / ref.norm() < 0.03, M          # the activation rounding, nothing else
+        dense = lin(x).float()
+        assert (y.float() - dense).norm() / dense.norm() < 0.05, M
+    assert q(torch.randn(2, 3, 512, device="cuda", dtype=torch.float16)).shape == (2, 3, 384)
+    with pytest.raises(ValueError):
+        qnn.INT8W8A8Linear.from_linear(torch.nn.Linear(500, 384).half().cuda())
+
+
+def test_int8_w8a8_shared_input_fusion_gives_the_same_model_output():
+    """q/k/v and gate/up of a block share one activation quantisation and one GEMM: the output equals the unfused model's."""
+    _require_gpu()
+    transformers = pytest.importorskip("transformers")
+    import quantforge.nn as qnn
+
+    cfg = transformers.LlamaConfig(hidden_size=256, intermediate_size=512, num_hidden_layers=2, num_attention_heads=4,
+                                   num_key_value_heads=2, vocab_size=512, max_position_embeddings=64)
+    torch.manual_seed(0)
+    base = transformers.LlamaForCausalLM(cfg).half().eval()
+    ids = torch.randint(0, 512, (1, 64), device="cuda")
+    outs = {}
+    for fuse in (False, True):
+        m = copy.deepcopy(base)
+        st = qnn.quantize_model(m, "int8_w8a8", fuse=fuse)
+        assert (st["fused_qkv"], st["fused_mlp"]) == ((2, 2) if fuse else (0, 0))
+        with torch.no_grad():
+            outs[fuse] = m(ids).logits.float()
+    assert torch.isfinite(outs[True]).all()
+    assert (outs[True] - outs[False]).abs().max() < 1e-2 * outs[False].abs().max()

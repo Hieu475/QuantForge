@@ -586,3 +586,123 @@ def dequant_reference(q, scale, zero_point):
 def reference_gemm(act, q, scale, zero_point):
     """fp32 reference of act @ ((q - zp) * scale), q holds the *unpacked* 0..15 values."""
     return act.float() @ dequant_reference(q, scale, zero_point).float()
+
+
+# --------------------------------------------------------------------------- #
+# Plain INT8 GEMM (experimental): C[M, N] (int32) = A[M, K] (int8) @ Bt[N, K]^T (int8)
+# --------------------------------------------------------------------------- #
+INT8_GEMM_OPTS = ("block-tile-m=128 block-tile-n=128 block-tile-k=64 warp-tile-m=64 warp-tile-n=64 smem-stages=1 "
+                  "thread-tile-k=32 smem-pad=16 accumulate=false")
+"""The best schedule of a sweep of 129 block / warp / K-tile / stage combinations, every one bit-exact against cuBLASLt (``thread-tile-k=32``:
+``mma.m16n8k32`` s8; ``smem-pad=16``: a row of an int8 tile must stay 16-byte aligned for ``ldmatrix``). Block rastering is a separate decision (``int8_gemm_swizzle``): ``block-swizzle=8`` is 2.3x faster for a weight larger than the L2
+(2048 x 2048 x 16384: 5.8 -> 2.5 ms) and 12 to 14 percent SLOWER for one that fits (2048 x 4096 x 4096, 2048 x 1536 x 8960). (Before the shared-memory promotion pass learned about a transposed B, the combinations with block N different
+from block M gave wrong results; they are covered by ``test/E2E/test_int8_gemm.py`` now.)"""
+
+
+def int8_gemm_swizzle(K: int, N: int) -> int:
+    """``block-swizzle`` for an int8 weight ``[N, K]``: 8 when it is larger than the L2 cache (24 MB on the RTX 4050; 22 MB here), else 0.
+    (A first sweep that timed each variant at a different moment said swizzle helped every shape; interleaved rounds in one session showed it
+    costs 12-14 percent on the shapes that fit. The clocks of a laptop drift by 10 percent between measurements.)"""
+    return 8 if N * K > 22_000_000 else 0
+
+
+class Int8Gemm:
+    """Compiled ``C = A @ Bt^T`` on the INT8 Tensor Cores (``mma.sync.m16n8k32.s8``). ``Bt`` is the weight as ``[N, K]`` (K contiguous: ldmatrix
+    cannot transpose 8-bit data). Raw int32 result: no scales, no epilogue, no activation quantisation (an experiment, see the blog)."""
+
+    NAME = "i8_gemm"
+
+    def __init__(self, M: int, K: int, N: int, compiled: Compiled):
+        self.M, self.K, self.N = M, K, N
+        self.compiled = compiled
+        self._lib = ctypes.CDLL(str(compiled.lib_path))
+        self._fn = getattr(self._lib, f"_mlir_ciface_{self.NAME}")
+        self._fn.argtypes = [ctypes.c_void_p] * 4
+        self._fn.restype = None
+        self._set_stream = self._lib.mgpuSetStream
+        self._set_stream.argtypes = [ctypes.c_void_p]
+        self._result = _descriptor_type(2)()
+
+    @classmethod
+    def build(cls, M: int, K: int, N: int, workdir=None, chip: str = "sm_80", pipeline_opts: str = INT8_GEMM_OPTS) -> "Int8Gemm":
+        ir = (f"func.func @{cls.NAME}(%a: tensor<{M}x{K}xi8>, %bt: tensor<{N}x{K}xi8>, %c: tensor<{M}x{N}xi32>) -> tensor<{M}x{N}xi32> {{\n"
+              f"  %r = linalg.matmul_transpose_b ins(%a, %bt : tensor<{M}x{K}xi8>, tensor<{N}x{K}xi8>) outs(%c : tensor<{M}x{N}xi32>) "
+              f"-> tensor<{M}x{N}xi32>\n  return %r : tensor<{M}x{N}xi32>\n}}\n")
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            return cls(M, K, N, compile_ir(ir, workdir or tmp, chip=chip, pipeline_opts=pipeline_opts))
+
+    def launch(self, a, bt, c) -> None:
+        """``c`` is written (overwrite schedule); all three are contiguous CUDA tensors of the right shapes."""
+        import torch
+
+        d = [_descriptor(t) for t in (a, bt, c)]
+        self._set_stream(_current_raw_stream(torch, a.device.index or 0))
+        self._fn(ctypes.byref(self._result), *(ctypes.byref(x) for x in d))
+
+
+class Int8GemmDq:
+    """INT8 GEMM with the dequantisation fused into the store: ``y[f16] = (A @ Bt^T)[i32] * sx[m] * sw[n] + bias[n]`` (``epilogue=int8-dequant``).
+
+    ``a`` int8 ``[M, K]`` (activations, quantised per token with scale ``sx`` f32 ``[M]``), ``bt`` int8 ``[N, K]`` (weights, per output channel
+    scale ``sw`` f32 ``[N]``), ``bias`` f32 ``[N]`` or ``None``, ``y`` f16 ``[M, N]``. One kernel: no int32 intermediate. Experimental."""
+
+    NAME = "i8_gemm_dq"
+
+    def __init__(self, M: int, K: int, N: int, compiled: Compiled, has_bias: bool):
+        self.M, self.K, self.N, self.has_bias = M, K, N, has_bias
+        self.compiled = compiled
+        self._lib = ctypes.CDLL(str(compiled.lib_path))
+        self._fn = getattr(self._lib, f"_mlir_ciface_{self.NAME}")
+        self._nargs = 1 + (6 if has_bias else 5)
+        self._fn.argtypes = [ctypes.c_void_p] * self._nargs
+        self._fn.restype = None
+        self._set_stream = self._lib.mgpuSetStream
+        self._set_stream.argtypes = [ctypes.c_void_p]
+        self._result = _descriptor_type(2)()
+
+    @classmethod
+    def build(cls, M: int, K: int, N: int, bias: bool = True, workdir=None, chip: str = "sm_80",
+              pipeline_opts: str = INT8_GEMM_OPTS) -> "Int8GemmDq":
+        b_arg = f"%bias: tensor<{N}xf32> {{quantforge.int8_bias}}, " if bias else ""
+        b_in = ", %bias" if bias else ""
+        b_ty = f", tensor<{N}xf32>" if bias else ""
+        b_map = ", #mn" if bias else ""
+        b_blk = ", %b: f32" if bias else ""
+        b_add = ("%v = arith.addf %u, %b : f32" if bias else "%v = arith.addf %u, %u : f32")  # replaced below when there is no bias
+        body_v = "%v = arith.addf %u, %b : f32" if bias else "%v = arith.mulf %u, %one : f32"
+        one = "" if bias else "%one = arith.constant 1.0 : f32\n      "
+        ir = f"""#mmn = affine_map<(m, n) -> (m, n)>
+#mm = affine_map<(m, n) -> (m)>
+#mn = affine_map<(m, n) -> (n)>
+func.func @{cls.NAME}(%a: tensor<{M}x{K}xi8>, %bt: tensor<{N}x{K}xi8>, %sx: tensor<{M}xf32> {{quantforge.int8_row_scale}},
+                      %sw: tensor<{N}xf32> {{quantforge.int8_col_scale}}, {b_arg}%y: tensor<{M}x{N}xf16> {{quantforge.int8_out}}) -> tensor<{M}x{N}xf16> {{
+  %e = tensor.empty() : tensor<{M}x{N}xi32>
+  %c = linalg.matmul_transpose_b ins(%a, %bt : tensor<{M}x{K}xi8>, tensor<{N}x{K}xi8>) outs(%e : tensor<{M}x{N}xi32>) -> tensor<{M}x{N}xi32>
+  %r = linalg.generic {{indexing_maps = [#mmn, #mm, #mn{b_map}, #mmn], iterator_types = ["parallel", "parallel"], quantforge.no_tile, quantforge.no_vectorize}}
+      ins(%c, %sx, %sw{b_in} : tensor<{M}x{N}xi32>, tensor<{M}xf32>, tensor<{N}xf32>{b_ty}) outs(%y : tensor<{M}x{N}xf16>) {{
+    ^bb0(%ci: i32, %s: f32, %w: f32{b_blk}, %o: f16):
+      {one}%f = arith.sitofp %ci : i32 to f32
+      %t = arith.mulf %f, %s : f32
+      %u = arith.mulf %t, %w : f32
+      {body_v}
+      %h = arith.truncf %v : f32 to f16
+      linalg.yield %h : f16
+  }} -> tensor<{M}x{N}xf16>
+  return %r : tensor<{M}x{N}xf16>
+}}
+"""
+        import tempfile
+
+        opts = f"{pipeline_opts} epilogue=int8-dequant"
+        with tempfile.TemporaryDirectory() as tmp:
+            return cls(M, K, N, compile_ir(ir, workdir or tmp, chip=chip, pipeline_opts=opts), bias)
+
+    def launch(self, a, bt, sx, sw, bias, y) -> None:
+        import torch
+
+        tensors = [a, bt, sx, sw] + ([bias] if self.has_bias else []) + [y]
+        d = [_descriptor(t) for t in tensors]
+        self._set_stream(_current_raw_stream(torch, a.device.index or 0))
+        self._fn(ctypes.byref(self._result), *(ctypes.byref(x) for x in d))

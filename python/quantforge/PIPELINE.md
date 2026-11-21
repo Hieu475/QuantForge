@@ -285,3 +285,37 @@ RTX 4050, and for 81 to 96 column blocks (N = 10240 .. 12288) the 32-deep tile (
 (N = 11008: 136 against 150 us); at 104 blocks and more the deep tile wins again. `_decode_opts` uses bk = 32 for
 10240 <= N <= 12288, 128 for N >= 8192 otherwise, 64 below; the autotuner has bk = 32 candidates (candidates version 3).
 1 x 4096 x 11008: 149.5 -> 135.7 us (0.93 of Marlin), 16 x 4096 x 11008: 149.2 -> 135.5 us (0.94).
+
+## Split-K (`split-k=S`, experimental, off by default)
+
+`quantforge-tiling{split-k=S}` first cuts the K reduction with `linalg::tileReductionUsingForall` (`numThreads = [0, 0, S]`): a
+`scf.forall (z)` whose body is an ordinary `[M, K/S] x [K/S, N]` GEMM, writing into a partial-result tensor, and a `linalg.generic` that sums
+the S partial results. The block tiling then runs inside it. `mergeSplitKForall` (TilingPass.cpp) folds the nested foralls into one
+`scf.forall (m, n, z)` so that `quantforge-forall-to-gpu` sees a 3-D grid (`quantforge-gpu-mapping` gives it `[y, x, z]`), and changes three things:
+
+* the partial buffer is `P[S, M, N]`, not `[M, N, S]`: the tile of a block must be contiguous, otherwise `convert-vector-to-gpu` does not recognise the accumulator
+  load and the contraction stays a `vector.contract` that cannot be lowered;
+* blocks read and write their own tile `P[z, m, n]` directly (a whole-slice view `P[z]` makes bufferization copy the full `[M, N]` slice per block, with a device `malloc`);
+* the zero fill of `P` is dropped when the kernel overwrites its output (`split-k-init=false`, set by the pipeline for `accumulate=false`): a fill is vectorised into a
+  host-side `vector<M x N x S x f32>` otherwise. The reduce `linalg.generic` is excluded from vectorisation (`quantforge.no_vectorize`) and becomes a second kernel.
+
+Constraints: `K / S` must be a multiple of `block-tile-k` and of the group size. Result: correct (`test/Transforms/gpu_pipeline_split_k.mlir`, `test/E2E/test_split_k.py`)
+but 14-23 % faster only for long-K, narrow-N layers at 32 rows, and slower for most shapes at 64 rows (second kernel, `S x M x N` extra floats, a device allocation per call that
+would break CUDA-graph capture). A useful version would reduce inside the kernel (atomics / semaphore) and take the scratch as an argument; see the blog post for the numbers.
+
+## INT8 GEMM (experimental)
+
+`i8 x i8 -> i32` goes through the same pipeline as the W4A16 kernels (`linalg.matmul_transpose_b`, B as `[N, K]`: `ldmatrix` cannot transpose 8-bit data). What it needed:
+`FoldExtSIIntoContract` in `quantforge-vectorization` (the vectorised matmul is `contract(extsi a, extsi b, acc)`; LLVM 18 folds only `extf`), the pipeline option `thread-tile-k` (32 selects
+`mma.m16n8k32`; 16 would give `m16n8k16`, which is no faster than f16), `smem-pad=16` (a row of an int8 tile must stay 16-byte aligned for `ldmatrix`) and i32 support in `quantforge-overwrite-output`.
+Schedule: `quantforge.e2e.INT8_GEMM_OPTS` (best of 129 exact combinations). `SharedMemoryPromotionPass::isTileSizedSubview` recognises operand tiles by shape (`[M-tile x K]`, `[K x N-tile]`); a transposed B is
+`[N-tile x K]` and used to be found only when block N happened to equal block M / warp M, otherwise the *warp* tile was promoted into a buffer shared by all warps (wrong results for 48 of 180 combinations);
+`[N-tile x K]` is accepted now, and `test/E2E/test_int8_gemm.py` covers the combinations that failed.
+
+### `epilogue=int8-dequant`
+
+The program is `matmul_transpose_b (i8 -> i32)` followed by a `linalg.generic` (`quantforge.no_tile`, `quantforge.no_vectorize`) computing `y = f16(c * sx[m] * sw[n] + bias[n])`; the function arguments are tagged
+`quantforge.int8_row_scale / int8_col_scale / int8_bias / int8_out`. `quantforge-fuse-epilogue{kind=int8-dequant}` (after the overwrite pass) rewrites every `vector<2xi32>` accumulator store of the GEMM kernel: the pair is converted
+(`sitofp`, two multiplies, bias, `truncf`) and stored to the f16 output at absolute coordinates with ONE 4-byte `st.global.b32` (inline asm; the generic lowering of a `vector<2xf16>` store gave two 2-byte stores). The elementwise
+kernel (every other `gpu.launch` that touches the int32 buffer), the dead subviews and the buffer's `gpu.alloc` / `gpu.dealloc` are erased: **the device allocation matters**, a first version left it and every call did a `cudaMalloc` of
+`M x N x 4` bytes (device time 1.1 ms, wall time 2.1 ms; ncu said the kernel was fine, the profiler's device time versus the wall time per launch said where the second millisecond was).

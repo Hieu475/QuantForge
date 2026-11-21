@@ -20,6 +20,10 @@
 <li><a href="#chat-luong-on">Chất lượng ổn</a></li>
 <li><a href="#toc-o-thi-khong">Tốc độ thì không</a></li>
 <li><a href="#can-gi-e-lam-uoc">Cần gì để làm được</a></li>
+<li><a href="#cap-nhat-tensor-core-int8-cho-uoc-gi-2026-11-21">Cập nhật: tensor core INT8 cho được gì (2026-11-21)</a></li>
+<li><a href="#cap-nhat-2-kernel-int8-cua-chinh-compiler-2026-11-21">Cập nhật 2: kernel INT8 của chính compiler (2026-11-21)</a></li>
+<li><a href="#cap-nhat-3-gop-dequantisation-va-ca-model-2026-11-21">Cập nhật 3: gộp dequantisation, và cả model (2026-11-21)</a></li>
+<li><a href="#cap-nhat-4-dung-chung-luong-tu-hoa-mot-ban-profile-va-hai-cai-bay-o-luong-2026-11-21">Cập nhật 4: dùng chung lượng tử hóa, một bản profile, và hai cái bẫy đo lường (2026-11-21)</a></li>
 </ul>
 </div>
 </details><p><a href="03-fp8-without-hardware.html">Bài về FP8</a> lưu <em>weight</em> ở FP8 và vẫn nhân bằng fp16. Dòng GeForce RTX 40 có tensor core nhân trực tiếp các toán hạng FP8, nên bước tự nhiên tiếp theo là <strong>W8A8</strong>: lượng tử hóa cả activation sang FP8 và chạy GEMM trên các core đó. Bài này là nghiên cứu khả thi và kết quả (âm) của nó.</p>
@@ -37,30 +41,25 @@
 <tbody>
 <tr>
 <td>512 x 4096 x 4096</td>
-<td style="text-align: right;">27.8 TFLOP/s</td>
-<td style="text-align: right;">73.3</td>
-<td style="text-align: right;">2.64x</td>
+<td style="text-align: right;">37.0 TFLOP/s</td>
+<td style="text-align: right;">77.4</td>
+<td style="text-align: right;">2.09x</td>
 </tr>
 <tr>
 <td>2048 x 4096 x 4096</td>
-<td style="text-align: right;">29.0</td>
-<td style="text-align: right;">56.8</td>
-<td style="text-align: right;">1.96x</td>
+<td style="text-align: right;">38.0</td>
+<td style="text-align: right;">72.6</td>
+<td style="text-align: right;">1.91x</td>
 </tr>
 <tr>
 <td>4096 x 4096 x 4096</td>
-<td style="text-align: right;">28.7</td>
-<td style="text-align: right;">52.9</td>
-<td style="text-align: right;">1.84x</td>
-</tr>
-<tr>
-<td>2048 x 11008 x 4096</td>
-<td style="text-align: right;">28.7</td>
-<td style="text-align: right;">55.7</td>
-<td style="text-align: right;">1.94x</td>
+<td style="text-align: right;">37.8</td>
+<td style="text-align: right;">72.7</td>
+<td style="text-align: right;">1.92x</td>
 </tr>
 </tbody>
 </table>
+<p>Đính chính (2026-11-21): phiên bản đầu của bảng này có mốc fp16 là 28 TFLOP/s, đo trước khi GPU laptop đạt xung ổn định, làm tỷ lệ bị thổi phồng (2.64x ở 512 hàng). Đo lại khi GPU đã được làm nóng và hai kernel chạy xen kẽ qua ba vòng: fp16 37 đến 38 TFLOP/s, FP8 72 đến 77, tức <strong>1.9 đến 2.1 lần</strong>. Dòng 2048 x 11008 x 4096 chưa được đo lại nên bị bỏ. Các kết luận bên dưới không đổi.</p>
 <p>Vậy các core FP8 nhanh gấp khoảng hai lần: có thật, và nhiều hơn những gì kernel W4A16 đạt được ở cỡ prefill (khoảng 0.85 của Marlin, tức khoảng tốc độ fp16).</p>
 <h2 id="layer">Layer<a class="headerlink" href="#layer" title="Permanent link">#</a></h2>
 <p><code>FP8W8A8Linear</code> (<code>quantize_model(model, "fp8_w8a8")</code>) lưu weight FP8 E4M3 với scale theo kênh đầu ra và lượng tử hóa activation tức thời với scale theo token. Hai chi tiết mỗi cái tốn của tôi một giờ:</p>
@@ -116,7 +115,267 @@
 <li>Biến thể một scale để cuBLASLt áp scale ngay trong GEMM, bỏ được lượt rescale, nhưng tốc độ của nó phụ thuộc vào shape theo cách tôi không dự đoán được (4864 x 896 chậm gấp ba so với biến thể theo token).</li>
 </ol>
 <h2 id="can-gi-e-lam-uoc">Cần gì để làm được<a class="headerlink" href="#can-gi-e-lam-uoc" title="Permanent link">#</a></h2>
-<p>Một mức tăng tốc thật cần gộp việc lượng tử hóa activation vào nơi sinh ra activation (hoặc vào phần mở đầu của GEMM) và gộp epilogue scale vào lệnh store của GEMM, đúng loại gộp mà compiler này làm cho dequantisation và hàm kích hoạt. Nó cần lệnh <code>mma</code> FP8, mảnh còn thiếu trong toolchain này. Cho đến lúc đó layer này hữu ích vì <strong>bộ nhớ</strong> (một nửa số byte weight của fp16) và chất lượng, và làm baseline cho một đường compiler tương lai, không phải vì tốc độ. Với decode batch 1, kernel INT4 vẫn tốt hơn nhiều: weight FP8 gấp đôi số byte của INT4.</p></article>
+<p>Một mức tăng tốc thật cần gộp việc lượng tử hóa activation vào nơi sinh ra activation (hoặc vào phần mở đầu của GEMM) và gộp epilogue scale vào lệnh store của GEMM, đúng loại gộp mà compiler này làm cho dequantisation và hàm kích hoạt. Nó cần lệnh <code>mma</code> FP8, mảnh còn thiếu trong toolchain này. Cho đến lúc đó layer này hữu ích vì <strong>bộ nhớ</strong> (một nửa số byte weight của fp16) và chất lượng, và làm baseline cho một đường compiler tương lai, không phải vì tốc độ. Với decode batch 1, kernel INT4 vẫn tốt hơn nhiều: weight FP8 gấp đôi số byte của INT4.</p>
+<h2 id="cap-nhat-tensor-core-int8-cho-uoc-gi-2026-11-21">Cập nhật: tensor core INT8 cho được gì (2026-11-21)<a class="headerlink" href="#cap-nhat-tensor-core-int8-cho-uoc-gi-2026-11-21" title="Permanent link">#</a></h2>
+<p>Câu hỏi tự nhiên sau kết quả FP8 là liệu compiler, vốn <em>có thể</em> phát lệnh <code>mma</code> INT8 (LLVM 18 có lệnh này, chỉ thiếu lệnh FP8), có làm tốt hơn không. Ba phép đo.</p>
+<p><strong>1. Phần cứng.</strong> Một microbenchmark chỉ dùng thanh ghi cho các lệnh <code>mma.sync</code> (<code>benchmarks/mma_peak.cu</code>, 16 warp mỗi SM, không có lưu lượng bộ nhớ), RTX 4050:</p>
+<table>
+<thead>
+<tr>
+<th>lệnh</th>
+<th style="text-align: right;">đỉnh</th>
+<th style="text-align: right;">so với fp16 / tích lũy fp32</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>vào fp16, tích lũy fp32 (<code>m16n8k16</code>)</td>
+<td style="text-align: right;">44.1 TFLOP/s</td>
+<td style="text-align: right;">1.00x</td>
+</tr>
+<tr>
+<td>vào fp16, tích lũy fp16</td>
+<td style="text-align: right;">48.1</td>
+<td style="text-align: right;">1.09x</td>
+</tr>
+<tr>
+<td><strong>vào int8, tích lũy int32 (<code>m16n8k32</code>)</strong></td>
+<td style="text-align: right;"><strong>88.2 TOPS</strong></td>
+<td style="text-align: right;"><strong>2.00x</strong></td>
+</tr>
+<tr>
+<td>vào fp8 e4m3, tích lũy fp32</td>
+<td style="text-align: right;">96.2</td>
+<td style="text-align: right;">2.18x</td>
+</tr>
+</tbody>
+</table>
+<p>cuBLAS fp16 đạt 37 đến 38 trên 44 (85 phần trăm). INT8 là đúng gấp đôi, và là một lệnh mà compiler này đã có thể nhắm tới.</p>
+<p><strong>2. Thư viện.</strong> <code>torch._int_mm</code> ban đầu cho 22 đến 24 TOPS, <em>chậm hơn</em> fp16, trông như ngõ cụt. Đó là hiệu ứng bố cục: với B theo cột (<code>weight.t()</code> của weight <code>[out, in]</code> theo hàng đúng là như vậy) cuBLASLt đạt <strong>80 đến 83 TOPS, gấp 2.1 đến 2.2 lần fp16</strong>; với B theo hàng nó âm thầm đi vào đường chậm. Một lời nhắc rằng con số của thư viện là nói về một đường đi, không phải về phần cứng.</p>
+<p><strong>3. Layer và cả model.</strong> <code>INT8W8A8Linear</code> (scale theo kênh cho weight, scale động theo token cho activation, cuBLASLt cho phép nhân) cư xử y như layer FP8: 1.44x fp16 với layer 2048 x 4096 x 4096, 0.74 đến 0.96x với các layer nhỏ của model 0.5B, vì lượng tử hóa activation và epilogue scale tốn khoảng 0.4 ms quanh một GEMM 0.86 ms. Prefill cả model 2048 token: Qwen2.5-0.5B 95.8 ms so với 86.3 ms ở fp16 (0.90x), Llama-3.2-1B 166.6 so với 178.5 ms (1.07x). Chất lượng chấp nhận được và ngang FP8: perplexity wikitext-2 19.20 so với 18.79 (+0.41) và 18.23 so với 17.91 (+0.33).</p>
+<p>Vậy mức gấp đôi tồn tại trong lệnh và trong GEMM của thư viện, và bị mất ở các bước quanh nó. Đó là lý lẽ cho một kernel INT8 <strong>do compiler sinh</strong> với epilogue (scale hàng, scale cột, bias, lưu f16) gộp vào lệnh store, và lượng tử hóa activation gộp vào nơi sinh ra activation; khi gộp cả hai, phép tính ở trên gợi ý khoảng 1.0 ms thay vì 1.29 ms cho layer rộng 4096, tức 1.8x fp16, và một biến thể W4A8 (weight int4 nới sang int8, scale nhóm áp lên tổng riêng int32) cũng sẽ giảm một nửa công việc dequantisation của kernel W4A16 hiện tại. Chưa cái nào được xây; đó là cách hứa hẹn nhất để thắng cuBLAS ở chế độ bị giới hạn bởi tính toán, với độ chính xác (smoothing / xoay cho W4A8) là rủi ro chính.</p>
+<h2 id="cap-nhat-2-kernel-int8-cua-chinh-compiler-2026-11-21">Cập nhật 2: kernel INT8 của chính compiler (2026-11-21)<a class="headerlink" href="#cap-nhat-2-kernel-int8-cua-chinh-compiler-2026-11-21" title="Permanent link">#</a></h2>
+<p>Phép tính của lần cập nhật trước nói rằng mức 2x bị mất quanh GEMM, nên điều đầu tiên cần biết là đường Tensor Core của compiler có tiến gần đỉnh của lệnh không. Tôi đẩy một GEMM <code>i8 x i8 -&gt; i32</code> thuần (<code>linalg.matmul_transpose_b</code>, B dạng <code>[N, K]</code> vì <code>ldmatrix</code> không chuyển vị được dữ liệu 8-bit) qua pipeline hiện có. Nó cần ba thay đổi nhỏ, một phát hiện về cấu hình và một sửa lỗi:</p>
+<ul>
+<li>matmul đã vector hóa là <code>contract(extsi a, extsi b, acc)</code>, và phần hạ xuống nvgpu từ chối <code>extsi</code>: <code>populateFoldArithExtensionPatterns</code> của LLVM 18 chỉ gộp <code>extf</code>, nên pass vector hóa có thêm một mẫu gộp các phép mở rộng số nguyên vào contraction (khoảng 20 dòng);</li>
+<li>lệnh là <code>m16n8k16</code> s8 (không nhanh hơn fp16); một tùy chọn pipeline mới <code>thread-tile-k=32</code> chọn <code>m16n8k32</code>;</li>
+<li>lần chạy đầu chết vì <code>misaligned address</code>: padding shared memory 8 phần tử là 16 byte với f16 nhưng 8 byte với int8, nên một hàng của tile không còn căn 16 byte cho <code>ldmatrix</code>; <code>smem-pad=16</code> sửa nó;</li>
+<li>pass ghi đè (<code>accumulate=false</code>) chỉ biết accumulator f32 và âm thầm vẫn cộng dồn vào C với i32; giờ nó xử lý cả hai. Tôi phát hiện ra vì chính test của tôi điền sẵn giá trị vào đầu ra.</li>
+<li><strong>sweep tìm ra một lỗi thật</strong>: 48 trên 180 tổ hợp block / warp / tile K cho kết quả sai (75, 50 hoặc 100 phần trăm đầu ra), kể cả những cái trông nhanh nhất ở 60 TOPS. Bản đồ đầu ra theo từng fragment cho thấy các tile n8 xen kẽ bị sai; IR nvgpu của một cấu hình tốt và một cấu hình xấu giống hệt nhau về cấu trúc, nhưng ở cấu hình xấu tile B trong shared memory là <code>memref&lt;64x64xi8&gt;</code> với block N bằng 128. Pass đưa lên shared memory nhận diện tile toán hạng theo hình dạng, <code>[M-tile x K]</code> cho A và <code>[K x N-tile]</code> cho B, còn B chuyển vị là <code>[N-tile x K]</code>: nó chỉ được nhận ra khi block N tình cờ bằng block M hoặc warp M, nếu không thì pass đưa tile <em>warp</em> vào một buffer dùng chung cho mọi warp. Mở rộng phép kiểm tra hình dạng một dòng là sửa được; cùng sweep đó giờ cho 174 đúng tuyệt đối và 6 lỗi biên dịch rõ ràng (vượt ngân sách shared memory), không còn kết quả sai, và một test hồi quy phủ các tổ hợp từng sai.</li>
+</ul>
+<p>Kết quả, mọi đầu ra <strong>khớp từng bit</strong> với cuBLASLt (RTX 4050, GPU được làm nóng, chế độ ghi đè, <code>benchmarks/int8_gemm_probe.py</code>):</p>
+<table>
+<thead>
+<tr>
+<th>shape (M x K x N)</th>
+<th style="text-align: right;">INT8 do compiler sinh</th>
+<th style="text-align: right;">cuBLASLt INT8</th>
+<th style="text-align: right;">cuBLAS fp16</th>
+<th style="text-align: right;">so với fp16</th>
+<th style="text-align: right;">so với cuBLASLt</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2048 x 4096 x 4096</td>
+<td style="text-align: right;">61.7 TOPS</td>
+<td style="text-align: right;">69.9</td>
+<td style="text-align: right;">38.5</td>
+<td style="text-align: right;"><strong>1.60x</strong></td>
+<td style="text-align: right;">0.88x</td>
+</tr>
+<tr>
+<td>4096 x 4096 x 4096</td>
+<td style="text-align: right;">64.8</td>
+<td style="text-align: right;">77.0</td>
+<td style="text-align: right;">38.0</td>
+<td style="text-align: right;"><strong>1.70x</strong></td>
+<td style="text-align: right;">0.84x</td>
+</tr>
+<tr>
+<td>512 x 4096 x 4096</td>
+<td style="text-align: right;">50.0</td>
+<td style="text-align: right;">58.5</td>
+<td style="text-align: right;">36.4</td>
+<td style="text-align: right;">1.37x</td>
+<td style="text-align: right;">0.85x</td>
+</tr>
+<tr>
+<td>2048 x 4096 x 11008 (swizzle 16)</td>
+<td style="text-align: right;">59.6</td>
+<td style="text-align: right;">77.5</td>
+<td style="text-align: right;">38.3</td>
+<td style="text-align: right;"><strong>1.56x</strong></td>
+<td style="text-align: right;">0.77x</td>
+</tr>
+<tr>
+<td>2048 x 4864 x 896</td>
+<td style="text-align: right;">54.5</td>
+<td style="text-align: right;">52.5</td>
+<td style="text-align: right;">35.3</td>
+<td style="text-align: right;">1.54x</td>
+<td style="text-align: right;"><strong>1.04x</strong></td>
+</tr>
+<tr>
+<td>2048 x 896 x 4864</td>
+<td style="text-align: right;">38.6</td>
+<td style="text-align: right;">56.1</td>
+<td style="text-align: right;">35.1</td>
+<td style="text-align: right;">1.10x</td>
+<td style="text-align: right;">0.69x</td>
+</tr>
+<tr>
+<td>2048 x 1536 x 8960</td>
+<td style="text-align: right;">51.2</td>
+<td style="text-align: right;">64.1</td>
+<td style="text-align: right;">36.6</td>
+<td style="text-align: right;">1.40x</td>
+<td style="text-align: right;">0.80x</td>
+</tr>
+</tbody>
+</table>
+<p>Biên dịch từ cùng bộ máy với kernel W4A16, với schedule chọn từ sweep 129 tổ hợp đều đúng tuyệt đối, nó đạt 59 đến 65 TOPS ở các shape lớn (ba phần tư đỉnh 88 TOPS của lệnh, 77 đến 88 phần trăm cuBLASLt, và vượt nó ở một shape) và <strong>nhanh hơn cuBLAS fp16 từ 1.1 đến 1.7 lần ở mọi shape đã thử</strong>. Weight lớn hơn L2 cần <code>block-swizzle=16</code> (2048 x 4096 x 11008: từ 21.7 lên 59.6 TOPS), một lời nhắc rằng thứ tự block quan trọng ngang tile.</p>
+<p>Cái nó không phải là: một GEMM int32 thô, không có scale, không có epilogue và không có lượng tử hóa activation, nên chưa phải một layer và chưa phải mức tăng tốc nào người dùng thấy được. Hai lưu ý: các shape K nhỏ bị kìm bởi đầu ra int32 (4 byte mỗi phần tử), thứ mà một epilogue lưu f16 gộp sẽ giảm một nửa; và chỉ có một GPU, sm_89. Các bước tiếp theo là những bước phép tính đã nêu: gộp scale hàng / cột và bias vào lệnh store, và lượng tử hóa activation trong kernel sinh ra nó; rồi W4A8.</p>
+<h2 id="cap-nhat-3-gop-dequantisation-va-ca-model-2026-11-21">Cập nhật 3: gộp dequantisation, và cả model (2026-11-21)<a class="headerlink" href="#cap-nhat-3-gop-dequantisation-va-ca-model-2026-11-21" title="Permanent link">#</a></h2>
+<p>Một GEMM int32 thô chưa phải một layer: đầu ra phải thành f16 với scale hàng (của activation), scale cột (của weight) và bias. Là một kernel riêng thì nó tốn vòng đi về của int32: với layer 2048 x 4096 x 4096 là 33 MB ghi rồi đọc lại, tốn thời gian bằng khoảng một phần tư GEMM. Compiler đã gộp một activation (relu, silu, swiglu) vào lệnh store cuối cùng của các accumulator; một loại epilogue mới, <code>int8-dequant</code>, làm điều tương tự cho <code>y = f16(c * sx[m] * sw[n] + bias[n])</code>. Chương trình vẫn bình thường về mặt ngữ nghĩa, một <code>matmul</code> rồi một <code>linalg.generic</code> theo phần tử; pass viết lại mọi lệnh store accumulator <code>vector&lt;2xi32&gt;</code> thành cặp đã chuyển đổi, ghi bằng một lệnh store 4 byte, và xóa kernel theo phần tử cùng buffer int32. Khớp từng bit với tham chiếu f32, có và không có bias, và là một kernel trong test FileCheck.</p>
+<p><strong>Một bài học về đo lường.</strong> Benchmark đầu tiên nói kernel hợp nhất <em>chậm hơn</em> GEMM thô (1.93 ms so với 1.13 ms cho 2048 x 4096 x 4096). <code>ncu</code> nói không phải vậy (1.21 so với 1.25 ms, và DRAM ghi giảm một nửa). Thời gian thiết bị của profiler (1.09 ms) so với thời gian wall mỗi lần gọi (2.05 ms) chỉ ra mili giây còn thiếu nằm ở phía host: phần cấp phát của buffer int32 vẫn còn sau phép viết lại vì các <code>subview</code> chết còn trỏ vào nó, nên mỗi lần gọi đều <code>cudaMalloc</code> rồi <code>cudaFree</code> 33 MB. Xóa các subview chết là hết. Chỉ việc so thời gian thiết bị với thời gian wall mới cho thấy kernel chưa bao giờ là vấn đề.</p>
+<p>GEMM cộng dequantisation, một lần launch, ra f16 (RTX 4050, GPU được làm nóng; cột fp16 là GEMM thường không có scale):</p>
+<table>
+<thead>
+<tr>
+<th>shape (M x K x N)</th>
+<th style="text-align: right;">cuBLAS fp16</th>
+<th style="text-align: right;">chỉ GEMM int32</th>
+<th style="text-align: right;">GEMM + dequant hợp nhất</th>
+<th style="text-align: right;">so với fp16</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2048 x 4096 x 4096</td>
+<td style="text-align: right;">1.70 ms</td>
+<td style="text-align: right;">1.05</td>
+<td style="text-align: right;">1.10</td>
+<td style="text-align: right;"><strong>1.54x</strong></td>
+</tr>
+<tr>
+<td>4096 x 4096 x 4096</td>
+<td style="text-align: right;">3.66</td>
+<td style="text-align: right;">2.18</td>
+<td style="text-align: right;">2.02</td>
+<td style="text-align: right;"><strong>1.81x</strong></td>
+</tr>
+<tr>
+<td>2048 x 4096 x 11008</td>
+<td style="text-align: right;">4.92</td>
+<td style="text-align: right;">3.12</td>
+<td style="text-align: right;">3.00</td>
+<td style="text-align: right;">1.64x</td>
+</tr>
+<tr>
+<td>2048 x 4864 x 896</td>
+<td style="text-align: right;">0.51</td>
+<td style="text-align: right;">0.34</td>
+<td style="text-align: right;">0.31</td>
+<td style="text-align: right;">1.61x</td>
+</tr>
+<tr>
+<td>2048 x 1536 x 8960</td>
+<td style="text-align: right;">1.55</td>
+<td style="text-align: right;">1.07</td>
+<td style="text-align: right;">0.96</td>
+<td style="text-align: right;">1.62x</td>
+</tr>
+<tr>
+<td>2048 x 896 x 4864</td>
+<td style="text-align: right;">0.51</td>
+<td style="text-align: right;">0.45</td>
+<td style="text-align: right;">0.40</td>
+<td style="text-align: right;">1.29x</td>
+</tr>
+<tr>
+<td>512 x 4096 x 4096</td>
+<td style="text-align: right;">0.47</td>
+<td style="text-align: right;">0.36</td>
+<td style="text-align: right;">0.33</td>
+<td style="text-align: right;">1.43x</td>
+</tr>
+</tbody>
+</table>
+<p>Kernel hợp nhất còn nhanh hơn GEMM int32 thô, vì nó ghi một nửa số byte, và các shape K nhỏ vốn yếu nhất khi là GEMM thô giờ được lợi nhiều nhất từ epilogue.</p>
+<p><strong>Cả model.</strong> <code>quantize_model(model, "int8_w8a8")</code> giờ dùng kernel này: activation được lượng tử hóa theo token (một lượt elementwise đã biên dịch), weight theo kênh đầu ra, GEMM và dequantisation là kernel đã biên dịch; các layer có N hoặc K không khớp tile của nó quay về cuBLASLt. Prefill 2048 token, cùng một lần chạy, fp16 so với INT8 đã biên dịch (và so với đường cuBLASLt trước đó):</p>
+<table>
+<thead>
+<tr>
+<th>model</th>
+<th style="text-align: right;">fp16</th>
+<th style="text-align: right;">INT8, đường cuBLASLt</th>
+<th style="text-align: right;">INT8, kernel hợp nhất đã biên dịch</th>
+<th style="text-align: right;">perplexity (fp16 -&gt; INT8)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Qwen2.5-0.5B</td>
+<td style="text-align: right;">87.0 ms</td>
+<td style="text-align: right;">95.5 (0.91x)</td>
+<td style="text-align: right;">79.3 (<strong>1.10x</strong>)</td>
+<td style="text-align: right;">18.79 -&gt; 19.20</td>
+</tr>
+<tr>
+<td>Llama-3.2-1B</td>
+<td style="text-align: right;">178.5</td>
+<td style="text-align: right;">166.5 (1.07x)</td>
+<td style="text-align: right;">151.7 (<strong>1.18x</strong>)</td>
+<td style="text-align: right;">17.91 -&gt; 18.23</td>
+</tr>
+<tr>
+<td>Qwen2.5-1.5B</td>
+<td style="text-align: right;">236.1</td>
+<td style="text-align: right;">218.8 (1.08x)</td>
+<td style="text-align: right;">196.7 (<strong>1.20x</strong>)</td>
+<td style="text-align: right;">12.66 -&gt; 13.06</td>
+</tr>
+</tbody>
+</table>
+<p>Vậy cùng phép tính mà cuBLASLt không biến được thành mức tăng cả model lại là mức tăng tốc prefill 10 đến 20 phần trăm khi epilogue được gộp trong compiler. Nó thấp xa hơn mức 1.5 đến 1.7x của GEMM, và phép tính nói vì sao: attention, các norm, head (giữ ở fp16: với model 0.5B nó khoảng một phần sáu thời gian fp16), lượt lượng tử hóa activation và overhead host của một layer Python đều không được đụng tới. Các bước tiếp theo hiển nhiên là gộp lượng tử hóa activation vào nơi sinh ra activation, lượng tử hóa luôn head, và một biến thể W4A8 giảm một nửa số byte weight; cái giá về chất lượng (0.3 đến 0.4 điểm perplexity cho INT8 thuần theo token / theo kênh) là thứ cần theo dõi.</p>
+<h2 id="cap-nhat-4-dung-chung-luong-tu-hoa-mot-ban-profile-va-hai-cai-bay-o-luong-2026-11-21">Cập nhật 4: dùng chung lượng tử hóa, một bản profile, và hai cái bẫy đo lường (2026-11-21)<a class="headerlink" href="#cap-nhat-4-dung-chung-luong-tu-hoa-mot-ban-profile-va-hai-cai-bay-o-luong-2026-11-21" title="Permanent link">#</a></h2>
+<p><strong>Dùng chung lượng tử hóa activation.</strong> q, k và v đọc cùng một activation, gate và up cũng vậy; mỗi layer đều lượng tử hóa lại chúng. <code>quantize_model(..., "int8_w8a8")</code> giờ gộp chúng (một layer dùng chung đầu vào: một lượt lượng tử hóa, một GEMM rộng hơn, mỗi layer gốc lấy phần của mình). Nó chỉ tăng 1 đến 3 phần trăm prefill (0.5B: 80.6 lên 81.1 ms, trong sai số; Llama-3.2-1B 155.2 xuống 151.8; Qwen2.5-1.5B 203.5 xuống 201.3), nên việc lượng tử hóa lặp lại không phải là chỗ mất thời gian. Một lỗi của tôi trên đường đi: layer dùng chung giữ đầu ra của lần gọi cuối, khoảng 80 MB mỗi layer với gate / up ở 4096 hàng, làm model hết bộ nhớ; chúng được giải phóng ngay khi mọi phần đã được lấy, và một test so sánh đầu ra của model gộp và không gộp.</p>
+<p><strong>Thời gian đi đâu</strong> (Qwen2.5-0.5B, một lượt prefill 2048 token, thời gian thiết bị của kernel):</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th style="text-align: right;">fp16</th>
+<th style="text-align: right;">INT8</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GEMM của các layer</td>
+<td style="text-align: right;">41.4 ms</td>
+<td style="text-align: right;"><strong>28.3</strong> (1.46x)</td>
+</tr>
+<tr>
+<td><code>lm_head</code> (giữ ở fp16)</td>
+<td style="text-align: right;">14.3</td>
+<td style="text-align: right;">14.3</td>
+</tr>
+<tr>
+<td>norm, rotary, silu x up, residual, lượng tử hóa...</td>
+<td style="text-align: right;">24.1</td>
+<td style="text-align: right;">31.7 (+7.6 cho lượng tử hóa)</td>
+</tr>
+<tr>
+<td>attention</td>
+<td style="text-align: right;">6.0</td>
+<td style="text-align: right;">5.7</td>
+</tr>
+</tbody>
+</table>
+<p>GEMM thật sự nhanh hơn 1.46x; điều ngăn cả model theo kịp là 24 ms, 28 phần trăm prefill fp16, là các phép theo phần tử của một model Hugging Face chạy eager, thứ không kernel GEMM nào đụng tới (engine suy luận gộp chúng), cộng một head mà prefill thật còn không tính cho mọi vị trí. Bản thân lượt lượng tử hóa tốn 7.6 ms; <code>torch.compile</code> đã làm nó thành một kernel ở mức 1.1 lần lý tưởng của một lượt bộ nhớ, nên một kernel viết tay không giúp được gì; chỉ việc gộp nó vào nơi sinh ra activation mới giúp (một kernel <code>silu(gate) * up</code> rồi lượng tử hóa, cho đầu vào của <code>down_proj</code>, là mảnh đơn lẻ lớn nhất: khoảng 5 ms ở đây).</p>
+<p><strong>Hai cái bẫy đo lường.</strong> (1) Một sweep <code>block-swizzle</code> đo từng biến thể ở một thời điểm khác nhau nói rằng swizzle giúp mọi shape layer từ 3 đến 28 phần trăm. Các vòng xen kẽ của mọi biến thể trong một phiên nói điều khác: nó nhanh hơn 2.3x với weight lớn hơn L2 (2048 x 2048 x 16384: 5.8 xuống 2.5 ms) và chậm hơn 12 đến 14 phần trăm với weight vừa trong L2 (2048 x 4096 x 4096), nên quy tắc giờ dựa trên kích thước. Xung nhịp của GPU laptop trôi 10 phần trăm giữa các lần đo, nhiều hơn phần lớn các khác biệt tôi đang cố đo. Phép gộp đầu vào dùng chung trước đó đã làm lộ ra điều này theo chiều ngược lại: với ngưỡng cũ, weight gate / up được nới rộng của Llama-3.2-1B (33.6 MB, ngay dưới ngưỡng) chạy không swizzle với thời gian gấp 2.9 lần và làm model chậm đi 32 phần trăm, cho đến khi tôi đo riêng shape đó. (2) Các bảng trong bài này đến từ các phiên khác nhau; hãy so sánh các cột trong cùng một hàng, đừng bao giờ so giữa các bảng.</p>
+<p>Chưa làm, và vì sao: lượng tử hóa head (prefill thật chỉ cần vị trí cuối), W4A8 (giảm một nửa số byte weight nhưng cần phép đổi tỷ lệ int32 sang float theo từng nhóm ngay trong vòng K, một cách tích lũy mới trong compiler), và lượng tử hóa <code>silu * up</code> gộp, vốn là một kernel cho một họ model.</p></article>
 </main>
 <footer><div class="wrap">QuantForge là mã nguồn mở theo Apache License 2.0 với LLVM Exceptions. Mọi số đo: một GPU RTX 4050 Laptop (sm_89, 6 GB).</div></footer>
 </body>
