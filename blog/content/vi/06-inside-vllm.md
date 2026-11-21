@@ -2,7 +2,7 @@
 title: QuantForge bên trong vLLM: một phép so sánh đầu-cuối công bằng, và 20 đến 30 phần trăm còn thiếu đi đâu
 date: 2026-11-20
 order: 6
-summary: Một plugin lượng tử hóa của vLLM chạy các kernel đã sinh trong một engine phục vụ thật, throughput so với Marlin ở 1 đến 64 request đồng thời, và một chẩn đoán theo từng layer chỉ ra một điểm yếu của kernel (K dài, N hẹp).
+summary: Một plugin lượng tử hóa của vLLM chạy các kernel đã sinh trong một engine phục vụ thật, throughput so với Marlin ở 1 đến 64 request đồng thời, và cách một chẩn đoán theo từng layer dẫn tới K-folding và các schedule mặc định theo shape (từ 70-80 phần trăm Marlin lên 73-88 phần trăm).
 ---
 
 Các benchmark kernel trong [bài tổng quan](01-overview.html) so sánh GEMM tách rời, và các số đầu-cuối so sánh một model Hugging Face với một model khác. Không cái nào trả lời câu hỏi thực tế: **nếu tôi thay Marlin bằng các kernel đã sinh trong cùng một engine, với cùng một checkpoint, tôi mất hay được bao nhiêu throughput?** Một plugin vLLM cho phép làm thí nghiệm đó.
@@ -35,7 +35,7 @@ Throughput là số token sinh ra mỗi giây cộng trên các request đồng 
 | | 16 | 2012 | 1542 | 0.77 |
 | | 64 | 4929 | 3528 | 0.72 |
 
-Kết quả đầu ra khớp nhau: trên năm prompt, bốn prompt sinh cùng 64 token greedy với cả hai kernel và prompt thứ năm khớp 34 token trước khi một thế gần hòa đổi chỗ (làm tròn fp16 khác nhau); chênh lệch tuyệt đối trung bình của log-xác suất các token sinh ra là 0.002 (tối đa 0.014). Vậy **plugin chạy đúng, và bên trong một engine phục vụ thật QuantForge đạt 70 đến 80 phần trăm throughput của Marlin**, không phải 100 phần trăm mà bảng kernel batch 1 cho layer 4096 x 4096 có thể gợi ý.
+Kết quả đầu ra khớp nhau: trên năm prompt, bốn prompt sinh cùng 64 token greedy với cả hai kernel và prompt thứ năm khớp 34 token trước khi một thế gần hòa đổi chỗ (làm tròn fp16 khác nhau); chênh lệch tuyệt đối trung bình của log-xác suất các token sinh ra là 0.002 (tối đa 0.017). Vậy **plugin chạy đúng, và bên trong một engine phục vụ thật bản đầu của plugin đạt 70 đến 80 phần trăm throughput của Marlin** (bên dưới: những gì thu hẹp một phần khoảng cách), không phải 100 phần trăm mà bảng kernel batch 1 cho layer 4096 x 4096 có thể gợi ý.
 
 ## 20 đến 30 phần trăm còn thiếu đi đâu
 
@@ -52,8 +52,73 @@ Phỏng đoán đầu của tôi là chi phí phụ: op phát ba kernel mỗi GE
 
 Các layer rộng ổn. Các layer **K dài và N hẹp**, mà trong mọi transformer là `down_proj` của MLP, chậm hơn Marlin 40 đến 45 phần trăm. Với 128 hoặc 64 cột đầu ra mỗi block, N = 1536 cho 12 đến 24 block trên 20 SM: không đủ warp đang bay để stream weight ở tốc độ tối đa. Marlin chia chiều K giữa các block; kernel đã sinh thì không.
 
-Điều này lật ngược một kết luận tôi đã viết trước đó ("split-K không phải đòn bẩy"): nó được đo ở 1 x 11008 x 4096, nơi N = 4096 đã cho 64 block. Các shape quan trọng cho decode trong một engine phục vụ thì khác, và phép so sánh engine tìm ra chúng ở nơi benchmark tách rời không tìm ra. Việc kernel tiếp theo là một schedule split-K cho các layer này (một dải K cho mỗi `blockIdx.z`, cộng dồn bằng atomic hoặc một bước rút gọn thứ hai), cộng với gộp phép pad và phép đổi f16 vào kernel.
+Điều này lật ngược một kết luận tôi đã viết trước đó ("split-K không phải đòn bẩy"): nó được đo ở 1 x 11008 x 4096, nơi N = 4096 đã cho 64 block. Các shape quan trọng cho decode trong một engine phục vụ thì khác, và phép so sánh engine tìm ra chúng ở nơi benchmark tách rời không tìm ra. Cách chữa chuẩn là split-K trong kernel, mà trong compiler này nghĩa là đụng vào sáu pass (tiling, mapping, shared-memory promotion, prefetch, hoist accumulator, store). Trước đó tôi thử những gì làm được mà không đụng compiler.
+
+## Chữa mà không đụng compiler: K-folding
+
+Ba thứ không có tác dụng: quét các tùy chọn tile và prefetch (không cấu hình nào dưới 67 micro giây cho layer 8960 x 1536, cao hơn 22 phần trăm so với 41 của Marlin), split-K nhiều stream (nhiều lần phát đồng thời vào các accumulator riêng, cộng sau: 72 xuống 56 micro giây cho layer đó, không có lợi cho 4864 x 896), và pipeline sâu hơn.
+
+Cái hiệu quả là một cách sắp lại layout. Cắt K thành S lát và xếp cạnh nhau thành *cột* của một GEMM rộng hơn, với S lát của activation thành S *hàng*:
+
+```
+W' = [W_0 | W_1 | ... | W_{S-1}]   shape [K/S, S*N]        A' = x reshape thành [M*S, K/S]  (miễn phí)
+C' = A' @ W'   ->   y[m] = sum_s C'[m*S + s, s*N:(s+1)*N]    (S khối chéo)
+```
+
+Kernel tính mọi cặp (lát, lát), nhiều hơn cần thiết S lần phép tính, nhưng một tile tensor-core vốn đã có 16 hàng, nên chừng nào `M * S <= 16` thì phần tính thừa là miễn phí: weight vẫn được đọc đúng một lần, bởi số block nhiều gấp S lần và với vòng K ngắn đi S lần. Hệ số được chọn theo từng shape layer bằng cách đo op thật một lần (có cache): S = 2 cho layer 4864 x 896, 7 cho 8960 x 1536. Layer có N >= 4096 đã đủ block và được để nguyên. Cái giá là một bản weight thứ hai cho các layer được fold (layout thường phục vụ các lần gọi nhiều hàng hơn), chỉ đáng kể với model nhỏ vì chỉ N <= 2048 mới được fold.
+
+Mức kernel, một hàng, cả op trong một CUDA graph (micro giây): 4864 x 896 từ 37.7 xuống 23.3, 8960 x 1536 từ 68.5 xuống 43.0, 1536 x 1536 từ 14.4 xuống 12.6. Trong vLLM, cùng checkpoint, các lần chạy xen kẽ khớp nhau trong 1 phần trăm:
+
+| model | request | Marlin (tok/s) | QuantForge (tok/s) | tỷ lệ: bản đầu | + K-fold | + schedule (hiện tại) |
+|---|--:|--:|--:|--:|--:|--:|
+| Qwen2.5-0.5B | 1 | 295 | 258 | 0.78 | 0.85 | 0.87 |
+|  | 4 | 1129 | 995 | 0.77 | 0.86 | 0.88 |
+|  | 16 | 4221 | 3650 | 0.81 | 0.84 | 0.86 |
+|  | 64 | 11306 | 9100 | 0.74 | 0.70 | 0.80 |
+| Qwen2.5-1.5B | 1 | 137 | 115 | 0.72 | 0.85 | 0.84 |
+|  | 4 | 531 | 427 | n/a | 0.74 | 0.80 |
+|  | 16 | 2008 | 1646 | 0.77 | 0.80 | 0.82 |
+|  | 64 | 5614 | 4090 | 0.72 | 0.68 | 0.73 |
+
+Fold tăng 9 phần trăm (0.5B) và 15 phần trăm (1.5B) với một đến bốn request và không đổi từ 16 request trở lên, nơi `M * S` vượt 16 và kernel thường chạy. Cột cuối thêm các schedule mặc định theo độ rộng: các tùy chọn tile cố định của kernel 17 đến 64 hàng và của kernel decode đầu ra hẹp được chỉnh trên 4096 x 4096 và chậm hơn 1.5 đến 3 lần với các shape nhỏ của những model này (autotune chọn khối 32 / 64 cột và look-ahead ở đó; tôi biến các kết quả thắng thành quy tắc, `benchmarks/sweep_skinny.py`). Cùng với fold, 1 đến 16 request đạt 0.80 đến 0.88 của Marlin và 64 request đạt 0.73 đến 0.80 (+16 % và +10 % so với chỉ fold). Tỷ lệ lấy từ một lần chạy Marlin và QuantForge liên tiếp; bản thân Marlin dao động khoảng 4 % giữa các lần chạy theo xung nhịp của laptop.
+
+### Một cái bẫy khi đo
+
+A/B đầu tiên của tôi không cho thấy khác biệt nào (241 so với 240 token mỗi giây, bốn lần chạy xen kẽ mỗi bên), và một profile của cùng lượt decode với cache biên dịch tắt cho 4.16 so với 3.81 mili giây mỗi token. Lý do: vLLM cache các graph đã biên dịch trên đĩa dưới một hash của cấu hình mà không biết gì về plugin, nên một graph biên dịch trước đó, với đường thường, bị dùng lại âm thầm, và đường fold không bao giờ chạy. Cùng cơ chế đó có thể đã cho kết quả sai (một graph cache có hệ số fold đóng cứng thành hằng số, dùng với weight fold khác). Plugin giờ cho mọi layer gọi cùng một op và đọc hệ số từ shape tensor lúc chạy, nên một graph cũ chỉ chậm, không bao giờ sai; sau khi nâng cấp plugin hãy xóa `~/.cache/vllm/torch_compile_cache` một lần.
+
+## Các định dạng checkpoint khác
+
+Plugin cũng đọc checkpoint AWQ 4-bit và GPTQ 8-bit (Qwen2.5-0.5B, cùng engine, token/s cộng trên các request, hai lần chạy khớp nhau trong 1 %; mỗi định dạng so với phương pháp Marlin của nó):
+
+| định dạng | request | Marlin | QuantForge | QuantForge / Marlin | đầu ra so với Marlin |
+|---|--:|--:|--:|--:|---|
+| AWQ 4-bit (`awq_marlin`) | 1 | 307 | 270 | 0.88 | 287 trên 320 token greedy trùng, chênh log-xác suất tuyệt đối trung bình 0.0020 |
+| | 4 | 1168 | 1040 | 0.89 | |
+| | 16 | 4357 | 3811 | 0.87 | |
+| | 64 | 11715 | 9509 | 0.81 | |
+| GPTQ 8-bit (`gptq_marlin`) | 1 | 239 | 222 | 0.93 | 320 trên 320 trùng, chênh trung bình 0.0018 |
+| | 4 | 919 | 856 | 0.93 | |
+| | 16 | 3482 | 3235 | 0.93 | |
+| | 64 | 10157 | 8600 | 0.85 | |
+
+Đường GPTQ 8-bit cần một chi tiết chuyển đổi: GPTQ lưu byte không dấu, kernel nhận int8, nên cả weight lẫn zero point đều được dịch đi 128, giữ nguyên `q - zero`. AWQ khác GPTQ ở cách đóng gói (theo chiều đầu ra, với thứ tự nibble hoán vị), bộ chuyển đổi đảo ngược nó.
+
+Các model khác (cùng engine, GPTQ 4-bit; token/s cộng trên các request, hai lần chạy khớp nhau trong 1 %):
+
+| model | request | Marlin | QuantForge | QuantForge / Marlin | đầu ra so với Marlin |
+|---|--:|--:|--:|--:|---|
+| TinyLlama-1.1B (kiến trúc Llama, `desc_act=true`: act-order thật) | 1 | 232 | 209 | 0.90 | 320 trên 320 token greedy trùng, chênh log-xác suất tuyệt đối trung bình 0.0012 |
+| | 4 | 904 | 804 | 0.89 | |
+| | 16 | 3288 | 3003 | 0.91 | |
+| | 64 | 8604 | 6547 | 0.76 | |
+| Qwen2.5-3B | 1 | 81.5 | 71 | 0.87 | 320 trên 320 trùng, chênh trung bình 0.0019 |
+| | 4 | 320 | 280 | 0.88 | |
+| | 16 | 1215 | 1073 | 0.88 | |
+
+K-folding không thay đổi gì cho model 3B (71 token/s có và không có): các layer hẹp của nó (2048 đầu ra) không lợi đủ để được fold. **Bộ nhớ:** lần chạy đầu của model 3B không khởi động được
+trên card 6 GB (vLLM báo -0.32 GiB cho KV cache): op cấp một accumulator f32 cho toàn bộ số hàng của một lần gọi, và lượt profile của vLLM gửi 8192 token, tức 720 MB cho layer gate/up rộng 22016.
+Op giờ xử lý đầu vào dài theo khối 2048 hàng ghi thẳng vào kết quả f16 (bộ nhớ tạm bị chặn, KV cache +0.1 GiB so với +0.24 của Marlin).
 
 ## Hạn chế của plugin
 
-Chỉ GPTQ 4-bit: không AWQ, không 8-bit, không layer MoE. Lần khởi động đầu của một model biên dịch một kernel cho mỗi shape layer và row bucket (khoảng 0.3 giây mỗi cái, sau đó được cache trên đĩa). Chỉ một kiến trúc GPU (sm_89) và hai model nhỏ được thử.
+GPTQ 4-bit và 8-bit và AWQ 4-bit có zero point; không có layer MoE; AWQ không có zero point bị từ chối. Lần khởi động đầu của một model biên dịch một kernel cho mỗi shape layer và row bucket (khoảng 0.3 giây mỗi cái, sau đó được cache trên đĩa). Chỉ một kiến trúc GPU (sm_89) và hai model nhỏ được thử.

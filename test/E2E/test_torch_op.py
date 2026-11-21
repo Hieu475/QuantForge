@@ -274,17 +274,22 @@ def test_stale_padding_rows_do_not_leak_into_results():
 
 
 def test_default_decode_schedule_depends_on_width_and_is_correct():
-    """The default M <= 16 schedule uses a 128-wide K tile for wide outputs (N >= 8192) and 64 below;
-    both must be right on a real call."""
+    """The default M <= 16 schedule: 128-wide K tile for wide outputs (N >= 8192), 64 for the middle, 32 / 64 column blocks
+    for narrow outputs (N <= 2048); and the 17..64-row schedules depend on the shape. All must be right on a real call."""
     _require_gpu()
     import quantforge.torch_ops as qt
 
     assert "block-tile-k=128" in qt._decode_opts(28672) and "block-tile-k=128" in qt._decode_opts(8192)
-    assert "block-tile-k=64" in qt._decode_opts(6144) and "block-tile-k=64" in qt._decode_opts(896)
+    assert "block-tile-k=64" in qt._decode_opts(6144) and "block-tile-n=32" in qt._decode_opts(896)
+    assert "block-tile-n=64" in qt._decode_opts(1536) and "block-tile-n=128" in qt._decode_opts(4096)
+    assert "block-tile-n=128" in qt._decode_opts(1000)                    # not a multiple of 32: the standard block
+    assert "block-tile-m=32" in qt._skinny_opts(64, 4864, 896) and "block-tile-m=64" in qt._skinny_opts(64, 4096, 4096)
+    assert "block-tile-k=64" in qt._skinny_opts(32, 1536, 17920) and "block-tile-k=128" in qt._skinny_opts(32, 4096, 4096)
     assert "block-tile-k=32" in qt._decode_opts(11008) and "block-tile-k=128" in qt._decode_opts(14336)
-    for (K, N, G) in [(256, 8192, 128), (256, 256, 128), (256, 10240, 128)]:
-        act, packed, scale, zp, ref = _case(3, K, N, G)
-        assert _close(qt.w4a16_linear(act, packed, scale, zp, G), ref), (K, N)
+    for (K, N, G) in [(256, 8192, 128), (256, 256, 128), (256, 10240, 128), (512, 896, 128), (512, 1536, 128), (256, 2048, 128)]:
+        for M in (3, 24, 50):                                          # decode, 32-row and 64-row buckets
+            act, packed, scale, zp, ref = _case(M, K, N, G)
+            assert _close(qt.w4a16_linear(act, packed, scale, zp, G), ref), (M, K, N)
 
 
 def _unpack(packed):
@@ -417,3 +422,57 @@ def test_fp8_weights_through_the_op_eager_compile_graph():
     assert _close(y, x.float() @ deq)
     with pytest.raises(Exception):
         qt.w4a16_linear(x, w8, scale, zero, G, activation="swiglu")
+
+
+def test_gptq_8bit_conversion_matches_the_dense_reference_including_act_order():
+    """8-bit GPTQ words -> int8 kernel layout (weights and zero points shifted by 128); the op equals x @ dequant(W)."""
+    _require_gpu()
+    import quantforge.torch_ops as qt
+    from quantforge import quant
+
+    torch.manual_seed(0)
+    K, N, G = 512, 384, 128
+    q = torch.randint(0, 256, (K, N), dtype=torch.int64, device="cuda")
+    zero = torch.randint(100, 156, (K // G, N), dtype=torch.int64, device="cuda")
+    scale = (torch.rand(K // G, N, device="cuda") * 0.01 + 0.001).half()
+
+    def words(v, axis):                                    # four bytes per int32 along `axis` (0: K, 1: N)
+        v = v.reshape(-1, 4, v.shape[1]) if axis == 0 else v.reshape(v.shape[0], -1, 4).transpose(1, 2)
+        w = sum(v[:, i].to(torch.int64) << (8 * i) for i in range(4)) if axis == 0 else \
+            sum(v[:, i, :].to(torch.int64) << (8 * i) for i in range(4))
+        return torch.where(w >= 2 ** 31, w - 2 ** 32, w).to(torch.int32)
+
+    qweight, qzeros = words(q, 0), words(zero - 1, 1)      # GPTQ stores zero - 1
+    ref_w = (q.float() - zero.float().repeat_interleave(G, 0)) * scale.float().repeat_interleave(G, 0)
+    p, sc, zz = quant.from_gptq8(qweight, qzeros, scale)
+    assert p.dtype == torch.int8 and p.shape == (K, N) and zz.shape == (K // G, N)
+    x = torch.randn(5, K, device="cuda", dtype=torch.float16)
+    ref = x.float() @ ref_w
+    assert (qt.w4a16_linear(x, p, sc, zz, G).float() - ref).abs().max() < 2e-3 * ref.abs().max()
+    # act-order: scattered groups -> rows permuted, activations gathered
+    g_idx = torch.randperm(K, device="cuda") // G
+    p2, sc2, zz2, perm = quant.from_gptq8_act_order(qweight, qzeros, scale, g_idx)
+    group_of_row = g_idx.long()
+    ref_w2 = (q.float() - zero.float()[group_of_row]) * scale.float()[group_of_row]
+    ref2 = x.float() @ ref_w2
+    assert (qt.w4a16_linear(x, p2, sc2, zz2, G, perm=perm).float() - ref2).abs().max() < 2e-3 * ref2.abs().max()
+
+
+def test_long_inputs_are_processed_in_chunks_with_a_bounded_temporary():
+    """More than 2048 rows: the op works in chunks of 2048 rows (same result; the f32 accumulator is not M x N x 4 bytes)."""
+    _require_gpu()
+    import quantforge.torch_ops as qt
+
+    M, K, N, G = 6000, 256, 4096, 128
+    act, packed, scale, zp, ref = _case(M, K, N, G)
+    torch.cuda.synchronize()
+    out_bytes = M * N * 2
+    base = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    y = qt.w4a16_linear(act, packed, scale, zp, G)
+    torch.cuda.synchronize()
+    peak_extra = torch.cuda.max_memory_allocated() - base
+    assert y.shape == (M, N) and _close(y, ref)
+    assert peak_extra < 0.8 * M * N * 6, (peak_extra, out_bytes)     # unchunked: f32 accumulator + its f16 cast = M*N*6 (147 MB here, chunked ~100)
+    y3 = qt.w4a16_linear(act.reshape(2, 3000, K), packed, scale, zp, G)             # leading dims are kept
+    assert y3.shape == (2, 3000, N) and _close(y3.reshape(M, N), ref)

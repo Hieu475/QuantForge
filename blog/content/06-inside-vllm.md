@@ -1,8 +1,8 @@
 ---
-title: QuantForge inside vLLM: a fair end-to-end comparison, and where the 20 to 30 percent go
+title: QuantForge inside vLLM: a fair end-to-end comparison, and where the 20 to 30 percent went
 date: 2026-11-20
 order: 6
-summary: A vLLM quantization plugin that runs the generated kernels in a real serving engine, the throughput against Marlin at 1 to 64 concurrent requests, and a per-layer diagnosis that points at one kernel weakness (long K, narrow N).
+summary: A vLLM quantization plugin that runs the generated kernels in a real serving engine, the throughput against Marlin at 1 to 64 concurrent requests, and how a per-layer diagnosis led to K-folding and shape-aware default schedules (70-80 percent of Marlin to 73-88 percent).
 ---
 
 The kernel benchmarks of the [overview](01-overview.html) compare GEMMs in isolation, and the end-to-end numbers compare a Hugging Face model with a different one. Neither answers the practical question: **if I swap Marlin for the generated kernels in the same engine, with the same checkpoint, how much throughput do I lose or gain?** A vLLM plugin makes that experiment possible.
@@ -35,7 +35,7 @@ Throughput is the number of generated tokens per second summed over the concurre
 | | 16 | 2012 | 1542 | 0.77 |
 | | 64 | 4929 | 3528 | 0.72 |
 
-The outputs agree: on five prompts, four generate the same 64 greedy tokens with both kernels and the fifth agrees for 34 tokens before a near-tie flips (fp16 rounding differs); the mean absolute difference of the log-probability of the generated tokens is 0.002 (maximum 0.014). So **the plugin is correct, and inside a real serving engine QuantForge reaches 70 to 80 percent of Marlin's throughput**, not the 100 percent that the batch-1 kernel table for 4096 x 4096 layers might suggest.
+The outputs agree: on five prompts, four generate the same 64 greedy tokens with both kernels and the fifth agrees for 34 tokens before a near-tie flips (fp16 rounding differs); the mean absolute difference of the log-probability of the generated tokens is 0.002 (maximum 0.017). So **the plugin is correct, and inside a real serving engine the first version of the plugin reaches 70 to 80 percent of Marlin's throughput** (below: what closed part of the gap), not the 100 percent that the batch-1 kernel table for 4096 x 4096 layers might suggest.
 
 ## Where the missing 20 to 30 percent goes
 
@@ -52,8 +52,73 @@ My first guess was overhead: the op launches three kernels per GEMM (copy the ac
 
 Wide layers are fine. The layers with a **long K and a narrow N**, which in every transformer is the `down_proj` of the MLP, are 40 to 45 percent slower than Marlin. With 128 or 64 output columns per block, N = 1536 gives 12 to 24 blocks for 20 SMs: not enough warps in flight to stream the weights at full speed. Marlin splits the K dimension across blocks; the generated kernels do not.
 
-This overturns a conclusion I wrote earlier ("split-K is not the lever"): it was measured at 1 x 11008 x 4096, where N = 4096 already gives 64 blocks. The shapes that matter for decode in a serving engine are different, and the engine comparison found them where the isolated benchmark did not. The next kernel task is a split-K schedule for these layers (K-range per `blockIdx.z`, accumulation with atomics or a second reduction), plus fusing the pad and the f16 convert into the kernel.
+This overturns a conclusion I wrote earlier ("split-K is not the lever"): it was measured at 1 x 11008 x 4096, where N = 4096 already gives 64 blocks. The shapes that matter for decode in a serving engine are different, and the engine comparison found them where the isolated benchmark did not. The textbook fix is split-K in the kernel, which in this compiler means touching six passes (tiling, mapping, shared-memory promotion, prefetch, accumulator hoisting, store). Before that I tried what could be done without the compiler.
+
+## Fixing it without touching the compiler: K-folding
+
+Three things that did not work: sweeping the tile and prefetch options (nothing below 67 microseconds for the 8960 x 1536 layer, 22 percent above Marlin's 41), a multi-stream split-K (several concurrent launches into separate accumulators, summed afterwards: 72 to 56 microseconds for that layer, no gain for 4864 x 896), and a deeper pipeline.
+
+What worked is a re-layout. Cut K into S slices and lay them side by side as the *columns* of one wider GEMM, with the S slices of the activation as S *rows*:
+
+```
+W' = [W_0 | W_1 | ... | W_{S-1}]   shape [K/S, S*N]        A' = x reshaped to [M*S, K/S]  (free)
+C' = A' @ W'   ->   y[m] = sum_s C'[m*S + s, s*N:(s+1)*N]    (S diagonal blocks)
+```
+
+The kernel computes every (slice, slice) pair, S times more arithmetic than needed, but a tensor-core tile has 16 rows anyway, so as long as `M * S <= 16` the extra arithmetic is free: the weights are still read exactly once, by S times as many blocks and with a K loop S times shorter. The factor is chosen per layer shape by measuring the real op once (cached): S = 2 for the 4864 x 896 layer, 7 for 8960 x 1536. Layers with N >= 4096 already have enough blocks and are left alone. The cost is a second copy of the weights of the folded layers (the plain layout serves the calls with more rows), which only matters for small models because only N <= 2048 is folded.
+
+Kernel level, one row, whole op inside a CUDA graph (microseconds): 4864 x 896 37.7 to 23.3, 8960 x 1536 68.5 to 43.0, 1536 x 1536 14.4 to 12.6. In vLLM, same checkpoint, interleaved runs that agreed to 1 percent:
+
+| model | requests | Marlin (tok/s) | QuantForge (tok/s) | ratio: first version | + K-fold | + schedules (now) |
+|---|--:|--:|--:|--:|--:|--:|
+| Qwen2.5-0.5B | 1 | 295 | 258 | 0.78 | 0.85 | 0.87 |
+|  | 4 | 1129 | 995 | 0.77 | 0.86 | 0.88 |
+|  | 16 | 4221 | 3650 | 0.81 | 0.84 | 0.86 |
+|  | 64 | 11306 | 9100 | 0.74 | 0.70 | 0.80 |
+| Qwen2.5-1.5B | 1 | 137 | 115 | 0.72 | 0.85 | 0.84 |
+|  | 4 | 531 | 427 | n/a | 0.74 | 0.80 |
+|  | 16 | 2008 | 1646 | 0.77 | 0.80 | 0.82 |
+|  | 64 | 5614 | 4090 | 0.72 | 0.68 | 0.73 |
+
+Folding gains 9 percent (0.5B) and 15 percent (1.5B) for one to four requests and nothing from 16 requests up, where `M * S` exceeds 16 and the plain kernel runs. The last column adds the width-aware default schedules: the fixed tile options of the 17 to 64-row kernels and of the narrow-output decode kernels were tuned on 4096 x 4096 and were 1.5 to 3 times too slow for the small shapes of these models (autotune picks 32 / 64-column blocks and a look-ahead there; I turned its winners into rules, `benchmarks/sweep_skinny.py`). Together with the fold, 1 to 16 requests reach 0.80 to 0.88 of Marlin and 64 requests 0.73 to 0.80 (+16 % and +10 % over the fold alone). Ratios come from one run of Marlin and QuantForge back to back; Marlin itself moves by about 4 % between runs with the laptop's clocks.
+
+### A measurement trap
+
+My first A/B showed no difference at all (241 against 240 tokens per second, four interleaved runs each), and a profile of the same decode with the compile cache switched off showed 4.16 against 3.81 milliseconds per token. The reason: vLLM caches its compiled graphs on disk under a hash of its configuration that knows nothing about a plugin, so a graph compiled earlier, with the plain path, was silently reused, and the fold path never ran. The same mechanism could have produced wrong results (a cached graph with a fold factor baked in as a constant, used with weights folded differently). The plugin now makes every layer call the same op and reads the factor from the tensor shapes at run time, so a stale graph is merely slow, never wrong; after upgrading the plugin, clear `~/.cache/vllm/torch_compile_cache` once.
+
+## Other checkpoint formats
+
+The plugin also reads AWQ 4-bit and GPTQ 8-bit checkpoints (Qwen2.5-0.5B, the same engine, tokens/s summed over the requests, two runs agreed to 1 %; each against its own Marlin method):
+
+| format | requests | Marlin | QuantForge | QuantForge / Marlin | output vs Marlin |
+|---|--:|--:|--:|--:|---|
+| AWQ 4-bit (`awq_marlin`) | 1 | 307 | 270 | 0.88 | 287 of 320 greedy tokens identical, mean abs. log-prob diff 0.0020 |
+| | 4 | 1168 | 1040 | 0.89 | |
+| | 16 | 4357 | 3811 | 0.87 | |
+| | 64 | 11715 | 9509 | 0.81 | |
+| GPTQ 8-bit (`gptq_marlin`) | 1 | 239 | 222 | 0.93 | 320 of 320 identical, mean diff 0.0018 |
+| | 4 | 919 | 856 | 0.93 | |
+| | 16 | 3482 | 3235 | 0.93 | |
+| | 64 | 10157 | 8600 | 0.85 | |
+
+The 8-bit GPTQ path needed one conversion detail: GPTQ stores unsigned bytes, the kernels take int8, so the weights and the zero points are both shifted by 128, which leaves `q - zero` unchanged. AWQ differs from GPTQ in its packing (along the output dimension, with a permuted nibble order), which the converter undoes.
+
+Other models (same engine, GPTQ 4-bit; tokens/s summed over the requests, two runs agreed to 1 %):
+
+| model | requests | Marlin | QuantForge | QuantForge / Marlin | output vs Marlin |
+|---|--:|--:|--:|--:|---|
+| TinyLlama-1.1B (Llama architecture, `desc_act=true`: real act-order) | 1 | 232 | 209 | 0.90 | 320 of 320 greedy tokens identical, mean abs. log-prob diff 0.0012 |
+| | 4 | 904 | 804 | 0.89 | |
+| | 16 | 3288 | 3003 | 0.91 | |
+| | 64 | 8604 | 6547 | 0.76 | |
+| Qwen2.5-3B | 1 | 81.5 | 71 | 0.87 | 320 of 320 identical, mean diff 0.0019 |
+| | 4 | 320 | 280 | 0.88 | |
+| | 16 | 1215 | 1073 | 0.88 | |
+
+K-folding changes nothing for the 3B model (71 tokens/s with and without it): its narrow layers (2048 outputs) did not gain enough to be folded. **Memory:** a first run of the 3B model failed to start
+on the 6 GB card (vLLM reported -0.32 GiB for the KV cache): the op allocated an f32 accumulator for all the rows of a call, and vLLM's profiling pass sends 8192 tokens, i.e. 720 MB for the
+22016-wide gate/up layer. The op now processes long inputs in chunks of 2048 rows written straight into the f16 result (temporary memory bounded, KV cache +0.1 GiB against Marlin's +0.24).
 
 ## Limitations of the plugin
 
-4-bit GPTQ only: no AWQ, no 8-bit, no MoE layers. First start of a model compiles one kernel per layer shape and row bucket (about 0.3 seconds each, cached on disk afterwards). Only one GPU architecture (sm_89) and two small models were tested.
+GPTQ 4-bit and 8-bit and AWQ 4-bit with zero points; no MoE layers; AWQ without zero points is refused. First start of a model compiles one kernel per layer shape and row bucket (about 0.3 seconds each, cached on disk afterwards). Only one GPU architecture (sm_89) and two small models were tested.

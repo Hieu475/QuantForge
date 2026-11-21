@@ -422,11 +422,60 @@ same engine, throughput in tokens/s summed over the concurrent requests (RTX 405
 | | 64 | 4929 | 3528 | 0.72 |
 
 Output agrees with Marlin (`benchmarks/vllm_compare_outputs.py`: 4 of 5 prompts identical over 64 greedy tokens, the fifth for 34 tokens; mean |log-probability
-difference| 0.002, max 0.014). **So inside a real engine QuantForge reaches 70-80 % of Marlin.** The kernel-level table (M = 1, K x N) shows where the rest goes: qkv
-1536 x 2048 0.94x, gate/up 1536 x 17920 0.93x, but `o_proj` 1536 x 1536 **0.73x** and `down_proj` 8960 x 1536 **0.62x** (66 against 41 us), 4864 x 896 **0.55x**
-(0.5B): the layers with a long K and a narrow N have only 12-24 blocks for 20 SMs and cannot stream the weights fast enough (a split-K for them is the next
-kernel task; earlier measurements at N = 4096 had hidden this), plus two extra small kernels around every GEMM (pad the rows to 16, convert the f32 result to f16).
-Limitations: 4-bit GPTQ only (no AWQ, no 8-bit, no MoE).
+difference| 0.002, max 0.017). The kernel-level table (M = 1, K x N) showed where the rest went: qkv 1536 x 2048 0.94x, gate/up 1536 x 17920 0.93x, but `o_proj`
+1536 x 1536 **0.73x**, `down_proj` 8960 x 1536 **0.62x** and 4864 x 896 **0.55x**: a long K with a narrow N gives only 12-24 blocks for 20 SMs. No tile / prefetch
+option fixes it (swept), so the plugin **folds K** (`python/quantforge/kfold.py`, `QUANTFORGE_KFOLD=0` to disable): K is cut into S slices that are laid side by side as
+columns of one wider GEMM (and as S rows of the activation). The tensor-core tile already has 16 rows, so while `M * S <= 16` the S-fold redundant arithmetic is free, the weights
+are still read once, by S times as many blocks with a K loop S times shorter. No compiler change; costs a second copy of the weights of the folded layers (only layers with
+N <= 2048). Kernel level, M = 1 (us, whole op in a CUDA graph): 4864 x 896 37.7 -> 23.3, 8960 x 1536 68.5 -> 43.0, 1536 x 1536 14.4 -> 12.6. Inside vLLM, same checkpoint
+(tokens/s summed over the requests, interleaved A/B, two runs each, identical across runs):
+
+| model | requests | Marlin (tok/s) | QuantForge (tok/s) | ratio: first version | + K-fold | + schedules (now) |
+|---|--:|--:|--:|--:|--:|--:|
+| Qwen2.5-0.5B | 1 | 295 | 258 | 0.78 | 0.85 | 0.87 |
+|  | 4 | 1129 | 995 | 0.77 | 0.86 | 0.88 |
+|  | 16 | 4221 | 3650 | 0.81 | 0.84 | 0.86 |
+|  | 64 | 11306 | 9100 | 0.74 | 0.70 | 0.80 |
+| Qwen2.5-1.5B | 1 | 137 | 115 | 0.72 | 0.85 | 0.84 |
+|  | 4 | 531 | 427 | n/a | 0.74 | 0.80 |
+|  | 16 | 2008 | 1646 | 0.77 | 0.80 | 0.82 |
+|  | 64 | 5614 | 4090 | 0.72 | 0.68 | 0.73 |
+
+Fold helps for 1-4 requests (+9 % / +15 %) and does nothing from 16 requests up (more than `16 // S` rows: the plain kernel runs). The last column adds the width-aware default schedules: the fixed tile options of the 17 to 64-row kernels and of the narrow-output decode kernels were tuned on 4096 x 4096 and were 1.5 to 3 times too slow for the small shapes of these models (autotune picks 32 / 64-column blocks and a look-ahead there; I turned its winners into rules, `benchmarks/sweep_skinny.py`). Together with the fold, 1 to 16 requests reach 0.80 to 0.88 of Marlin and 64 requests 0.73 to 0.80 (+16 % and +10 % over the fold alone). Ratios come from one run of Marlin and QuantForge back to back; Marlin itself moves by about 4 % between runs with the laptop's clocks.
+
+**Pitfall found on the way:** vLLM caches its compiled graphs (`~/.cache/vllm/torch_compile_cache`) by a hash that does not see the plugin, so a graph compiled before a plugin change is
+silently reused (my first A/B measured nothing for that reason). The plugin therefore makes every layer call the same op and derives the fold factor from tensor shapes at run time; after
+upgrading the plugin, clear that cache once.
+
+Formats: GPTQ 4-bit and 8-bit (symmetric or not, act-order included) and AWQ 4-bit with zero points (`quantization="quantforge"` picks the reader from the checkpoint). Limitations: no MoE
+layers, no AWQ without zero points. Other checkpoint formats (Qwen2.5-0.5B, the same engine, tokens/s summed over the requests, two runs agreed to 1 %; each against its own Marlin method):
+
+| format | requests | Marlin | QuantForge | QuantForge / Marlin | output vs Marlin |
+|---|--:|--:|--:|--:|---|
+| AWQ 4-bit (`awq_marlin`) | 1 | 307 | 270 | 0.88 | 287 of 320 greedy tokens identical, mean abs. log-prob diff 0.0020 |
+| | 4 | 1168 | 1040 | 0.89 | |
+| | 16 | 4357 | 3811 | 0.87 | |
+| | 64 | 11715 | 9509 | 0.81 | |
+| GPTQ 8-bit (`gptq_marlin`) | 1 | 239 | 222 | 0.93 | 320 of 320 identical, mean diff 0.0018 |
+| | 4 | 919 | 856 | 0.93 | |
+| | 16 | 3482 | 3235 | 0.93 | |
+| | 64 | 10157 | 8600 | 0.85 | |
+
+Other models (same engine, GPTQ 4-bit; tokens/s summed over the requests, two runs agreed to 1 %):
+
+| model | requests | Marlin | QuantForge | QuantForge / Marlin | output vs Marlin |
+|---|--:|--:|--:|--:|---|
+| TinyLlama-1.1B (Llama architecture, `desc_act=true`: real act-order) | 1 | 232 | 209 | 0.90 | 320 of 320 greedy tokens identical, mean abs. log-prob diff 0.0012 |
+| | 4 | 904 | 804 | 0.89 | |
+| | 16 | 3288 | 3003 | 0.91 | |
+| | 64 | 8604 | 6547 | 0.76 | |
+| Qwen2.5-3B | 1 | 81.5 | 71 | 0.87 | 320 of 320 identical, mean diff 0.0019 |
+| | 4 | 320 | 280 | 0.88 | |
+| | 16 | 1215 | 1073 | 0.88 | |
+
+K-folding changes nothing for the 3B model (71 tokens/s with and without it): its narrow layers (2048 outputs) did not gain enough to be folded. **Memory:** a first run of the 3B model failed to start
+on the 6 GB card (vLLM reported -0.32 GiB for the KV cache): the op allocated an f32 accumulator for all the rows of a call, and vLLM's profiling pass sends 8192 tokens, i.e. 720 MB for the
+22016-wide gate/up layer. The op now processes long inputs in chunks of 2048 rows written straight into the f16 result (temporary memory bounded, KV cache +0.1 GiB against Marlin's +0.24).
 
 ### FP8 W8A8 on the Ada FP8 tensor cores (a negative result, for now)
 
