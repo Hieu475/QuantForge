@@ -33,6 +33,7 @@ from . import torch_ops as _ops
 __all__ = ["QuantLinear", "FP8W8A8Linear", "INT8W8A8Linear", "quantize_model", "load_quantized_checkpoint", "enable_kfold", "FORMATS"]
 
 FORMATS = ("int4", "int8", "fp8")
+W4A8_FORMAT = "w4a8"          # INT4 weights, INT8 activations on the INT8 tensor cores, see W4A8Linear
 INT8_W8A8_FORMAT = "int8_w8a8"   # INT8 weights *and* activations on the INT8 tensor cores (cuBLASLt), see INT8W8A8Linear
 W8A8_FORMAT = "fp8_w8a8"      # FP8 weights *and* activations on the Ada / Hopper FP8 tensor cores (cuBLASLt), see FP8W8A8Linear
 
@@ -256,6 +257,28 @@ def _int8_quantize_tokens(x2):
     return (x2.float() / s).round().clamp(-127, 127).to(torch.int8), s
 
 
+@_maybe_compile
+def _silu_mul_quantize(gu, inter: int):
+    """``silu(gate) * up`` of a ``[M, 2 * inter]`` gate / up output and its per-token INT8 quantisation in one compiled kernel pair
+    (the input of ``down_proj``): saves the two element-wise passes over the ``[M, inter]`` activations."""
+    g, u = gu[:, :inter].float(), gu[:, inter:].float()
+    a = g * torch.sigmoid(g) * u
+    s = (a.abs().amax(dim=1, keepdim=True) / 127.0).clamp(min=1e-8)
+    return (a / s).round().clamp(-127, 127).to(torch.int8), s
+
+
+@_maybe_compile
+def _rmsnorm_quantize(x2, weight, eps: float):
+    """RMSNorm of ``[M, K]`` (the Llama / Qwen / Mistral form: ``weight * (x * rsqrt(mean(x^2) + eps)).to(x.dtype)``) and the per-token INT8
+    quantisation of its output in one compiled function: returns the fp16 output (other consumers need it), the int8 values and the scales."""
+    h = x2.float()
+    h = h * torch.rsqrt(h.pow(2).mean(-1, keepdim=True) + eps)
+    y = weight * h.to(x2.dtype)
+    yf = y.float()
+    s = (yf.abs().amax(dim=1, keepdim=True) / 127.0).clamp(min=1e-8)
+    return y, (yf / s).round().clamp(-127, 127).to(torch.int8), s
+
+
 class INT8W8A8Linear(nn.Module):
     """INT8 weights (per-output-channel scale) **and** activations (dynamic per-token scale) on the INT8 tensor cores:
     ``y = (quant(x) @ W8^T) * s_x * s_w + bias``. Two backends: ``"quantforge"`` (default; the GEMM and the dequantisation epilogue
@@ -304,24 +327,43 @@ class INT8W8A8Linear(nn.Module):
                 return b
         return -(-m // 4096) * 4096
 
-    def _compiled_forward(self, x2: torch.Tensor, dt) -> torch.Tensor:
+    def _build_kernel(self, Mp: int, K: int):
         from .e2e import INT8_GEMM_OPTS, Int8GemmDq, int8_gemm_swizzle
 
-        M, K = x2.shape
-        Mp = self._bucket(M)
-        key = Mp
-        k = self._kernels.get(key)
-        if k is None:
-            k = self._kernels[key] = Int8GemmDq.build(
-                Mp, K, self.out_features, bias=True,
-                pipeline_opts=f"{INT8_GEMM_OPTS} block-swizzle={int8_gemm_swizzle(K, self.out_features)}")
+        return Int8GemmDq.build(Mp, K, self.out_features, bias=True,
+                                pipeline_opts=f"{INT8_GEMM_OPTS} block-swizzle={int8_gemm_swizzle(K, self.out_features)}")
+
+    def _launch(self, k, xq, s_x, y) -> None:
+        k.launch(xq, self.weight, s_x, self._w_scale32, self._bias32, y)
+
+    @classmethod
+    def concat(cls, layers) -> "INT8W8A8Linear":
+        """One layer whose output channels are those of `layers` (they read the same input): q / k / v, gate / up."""
+        w = torch.cat([m.weight for m in layers], 0).contiguous()
+        sc = torch.cat([m.w_scale for m in layers])
+        sizes = [m.out_features for m in layers]
+        if any(m.bias is not None for m in layers):
+            bias = torch.cat([m.bias if m.bias is not None else torch.zeros(n, dtype=torch.float16, device=w.device)
+                              for m, n in zip(layers, sizes)])
+        else:
+            bias = None
+        return cls(w, sc, bias, layers[0].backend)
+
+    def _compiled_forward(self, x2: torch.Tensor, dt) -> torch.Tensor:
         xq, s_x = _int8_quantize_tokens(x2)
-        s_x = s_x.reshape(-1)
+        return self._gemm_quantized(xq, s_x.reshape(-1), dt)
+
+    def _gemm_quantized(self, xq: torch.Tensor, s_x: torch.Tensor, dt) -> torch.Tensor:
+        """The compiled GEMM + dequantisation on activations that are already int8 ``[M, K]`` with their per-token scales ``[M]``."""
+        (M, K), Mp = xq.shape, self._bucket(xq.shape[0])
+        k = self._kernels.get(Mp)
+        if k is None:
+            k = self._kernels[Mp] = self._build_kernel(Mp, K)
         if Mp != M:                                                       # zero rows (scale 0) up to the bucket
             xq = torch.nn.functional.pad(xq, (0, 0, 0, Mp - M))
             s_x = torch.nn.functional.pad(s_x, (0, Mp - M))
-        y = torch.empty(Mp, self.out_features, device=x2.device, dtype=torch.float16)
-        k.launch(xq, self.weight, s_x.contiguous(), self._w_scale32, self._bias32, y)
+        y = torch.empty(Mp, self.out_features, device=xq.device, dtype=torch.float16)
+        self._launch(k, xq, s_x.contiguous(), y)
         y = y[:M] if Mp != M else y
         return y if dt == torch.float16 else y.to(dt)
 
@@ -345,6 +387,81 @@ class INT8W8A8Linear(nn.Module):
 
     def extra_repr(self) -> str:
         return f"in_features={self.in_features}, out_features={self.out_features}, fmt=int8_w8a8"
+
+
+class W4A8Linear(INT8W8A8Linear):
+    """INT4 weights (progressive quantisation: INT8 per channel, then INT4 per group of 128 with an integer scale and zero point) and INT8
+    activations (dynamic per token), on the INT8 tensor cores, in ONE compiled kernel (``W4A8GemmDq``): the weights are the only
+    4-bit traffic and are expanded to int8 while the tile is staged, the accumulation is int32 over all of K and the only float
+    scale left (per output channel) is applied in the store. Weight memory is half of INT8's (a quarter of fp16's). Prefill /
+    large-batch format like ``INT8W8A8Linear`` (fewer than 17 rows use a dequantised fp16 matmul); needs ``out_features % 128 == 0``
+    and ``in_features % 128 == 0``, other layers are left dense by ``quantize_model``."""
+
+    _TILE_N, _TILE_K = 128, 128
+
+    def __init__(self, packed, group_scale, group_zero, w_scale, bias):
+        nn.Module.__init__(self)
+        self.out_features, self.in_features = packed.shape[0], packed.shape[1] * 2
+        self.register_buffer("weight", packed)                     # int8 [out, in/2]: two nibbles per byte (zero point 8)
+        self.register_buffer("group_scale", group_scale)           # int8 [out, in/128]
+        self.register_buffer("group_zero", group_zero)             # int8 [out, in/128]
+        self.register_buffer("w_scale", w_scale)                   # f32 [out]
+        self.register_buffer("bias", bias)
+        self.backend = "quantforge"
+        self.use_compiled = self.out_features % self._TILE_N == 0 and self.in_features % self._TILE_K == 0
+        self.register_buffer("_w_scale32", w_scale.float().contiguous(), persistent=False)
+        self.register_buffer("_bias32", (bias if bias is not None else torch.zeros(self.out_features, device=packed.device)).float().contiguous(),
+                             persistent=False)
+        self._kernels: dict = {}
+
+    @classmethod
+    @torch.no_grad()
+    def from_linear(cls, lin: nn.Linear, device="cuda", backend: str = "quantforge") -> "W4A8Linear":
+        from .quant import w4a8_quantize
+
+        if lin.in_features % 128 or lin.out_features % 128:
+            raise ValueError("w4a8 needs in_features and out_features that are multiples of 128")
+        packed, gs, zp, sw = w4a8_quantize(lin.weight.data.to(device, torch.float32))
+        bias = None if lin.bias is None else lin.bias.data.to(device, torch.float16)
+        return cls(packed, gs, zp, sw, bias)
+
+    @classmethod
+    def concat(cls, layers) -> "W4A8Linear":
+        cat = lambda name: torch.cat([getattr(m, name) for m in layers], 0).contiguous()      # noqa: E731
+        sizes = [m.out_features for m in layers]
+        w = layers[0].weight
+        if any(m.bias is not None for m in layers):
+            bias = torch.cat([m.bias if m.bias is not None else torch.zeros(n, dtype=torch.float16, device=w.device)
+                              for m, n in zip(layers, sizes)])
+        else:
+            bias = None
+        return cls(cat("weight"), cat("group_scale"), cat("group_zero"), cat("w_scale"), bias)
+
+    def _build_kernel(self, Mp: int, K: int):
+        from .e2e import W4A8GemmDq
+
+        return W4A8GemmDq.build(Mp, K, self.out_features, bias=True)
+
+    def _launch(self, k, xq, s_x, y) -> None:
+        k.launch(xq, self.weight, self.group_scale, self.group_zero, s_x, self._w_scale32, self._bias32, y)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        shape = x.shape
+        x2 = x.reshape(-1, shape[-1])
+        dt = torch.float16 if x.dtype == torch.float32 else x.dtype
+        if self.use_compiled and x2.shape[0] > 16 and x2.is_cuda:
+            return self._compiled_forward(x2, dt).reshape(*shape[:-1], self.out_features)
+        y = x2.to(torch.float16) @ self.dequantized_weight().t()
+        y = y if self.bias is None else y + self.bias
+        return y.to(dt).reshape(*shape[:-1], self.out_features)
+
+    def dequantized_weight(self) -> torch.Tensor:
+        from .quant import w4a8_dequantize
+
+        return w4a8_dequantize(self.weight, self.group_scale, self.group_zero, self.w_scale).half()
+
+    def extra_repr(self) -> str:
+        return f"in_features={self.in_features}, out_features={self.out_features}, fmt=w4a8"
 
 
 # --------------------------------------------------------------------------- fusion
@@ -434,17 +551,19 @@ class _Int8Shared(nn.Module):
 
     def __init__(self, layers):
         super().__init__()
-        w = torch.cat([m.weight for m in layers], 0).contiguous()
-        sc = torch.cat([m.w_scale for m in layers])
         sizes = [m.out_features for m in layers]
-        if any(m.bias is not None for m in layers):
-            bias = torch.cat([m.bias if m.bias is not None else torch.zeros(n, dtype=torch.float16, device=w.device)
-                              for m, n in zip(layers, sizes)])
-        else:
-            bias = None
-        self.inner = INT8W8A8Linear(w, sc, bias, layers[0].backend)
+        self.inner = type(layers[0]).concat(layers)
         self.sizes = sizes
         self._key, self._outs, self._taken = None, None, 0
+        self.pre_hits = 0           # how many calls used the quantisation done by the norm
+        self._pre = None            # (x, int8 x, scales) left by a norm that already quantised its output (see _install_norm_quantisation)
+
+    def _run(self, x: torch.Tensor) -> torch.Tensor:
+        pre, self._pre = self._pre, None
+        if pre is not None and pre[0] is x and x.dtype == torch.float16 and self.inner.use_compiled:
+            self.pre_hits += 1
+            return self.inner._gemm_quantized(pre[1], pre[2], torch.float16).reshape(*x.shape[:-1], -1)
+        return self.inner(x)
 
     def parts(self, x: torch.Tensor):
         try:
@@ -453,9 +572,13 @@ class _Int8Shared(nn.Module):
             version = None
         key = (id(x), version)
         if self._key != key or self._outs is None:
-            self._outs = tuple(self.inner(x).split(self.sizes, -1))
+            self._outs = tuple(self._run(x).split(self.sizes, -1))
             self._key, self._x, self._taken = key, x, 0      # keep x alive so that its id cannot be reused
         return self._outs
+
+    def full(self, x: torch.Tensor) -> torch.Tensor:
+        """The un-split output ``[..., sum(sizes)]`` (for a consumer that wants all the parts at once)."""
+        return self._run(x)
 
     def take(self, x: torch.Tensor, index: int) -> torch.Tensor:
         """Part ``index`` of the shared GEMM. The cache (the outputs of the last call, ~80 MB for a gate / up at 4096 rows) is dropped
@@ -468,7 +591,7 @@ class _Int8Shared(nn.Module):
         return out
 
 
-def _fuse_int8(model: nn.Module) -> tuple[int, int]:
+def _fuse_int8(model: nn.Module, fuse_activation: bool = True, fuse_norm: bool = True) -> tuple[int, int]:
     """Share the activation quantisation and the GEMM between q/k/v and between gate/up of INT8 W8A8 blocks; returns (#qkv, #gate-up)."""
     n_qkv = n_mlp = 0
     for module in list(model.modules()):
@@ -476,7 +599,7 @@ def _fuse_int8(model: nn.Module) -> tuple[int, int]:
             layers = [getattr(module, n, None) for n in names]
             if not all(isinstance(m, INT8W8A8Linear) for m in layers):
                 continue
-            if len({(m.in_features, m.backend) for m in layers}) != 1:
+            if len({(m.in_features, m.backend, type(m)) for m in layers}) != 1:
                 continue
             shared = _Int8Shared(layers)
             for i, n in enumerate(names):
@@ -485,7 +608,53 @@ def _fuse_int8(model: nn.Module) -> tuple[int, int]:
                 n_qkv += 1
             else:
                 n_mlp += 1
+                down = getattr(module, "down_proj", None)
+                if isinstance(down, type(layers[0])) and _is_silu(module) and all(m.bias is None for m in layers) \
+                        and down.in_features == layers[0].out_features and fuse_activation:
+                    module.forward = _int8_gated_mlp_forward(shared, down, layers[0].out_features, module.forward)
+    if fuse_norm:
+        for module in list(model.modules()):
+            for norm_name, owner, proj in (("input_layernorm", "self_attn", "q_proj"), ("post_attention_layernorm", "mlp", "gate_proj")):
+                norm, target = getattr(module, norm_name, None), getattr(getattr(module, owner, None), proj, None)
+                if isinstance(target, _QKVPart) and isinstance(target.fused, _Int8Shared):
+                    _install_norm_quantisation(norm, target.fused)
     return n_qkv, n_mlp
+
+
+def _install_norm_quantisation(norm: nn.Module, shared: "_Int8Shared") -> bool:
+    """Make the RMSNorm that feeds a shared INT8 / W4A8 layer quantise its own output: one compiled function computes the norm and the int8
+    values + scales, the shared layer finds them (matched on the identity of the tensor the norm returned) and skips its own quantisation.
+    Only the Llama / Qwen / Mistral form of RMSNorm; fp16, more than 16 rows (as the layer itself)."""
+    name = type(norm).__name__.lower()
+    if not name.endswith("rmsnorm") or "gemma" in name or not hasattr(norm, "variance_epsilon") or not hasattr(norm, "weight"):
+        return False
+    original = norm.forward
+
+    def forward(x):
+        rows = x.numel() // x.shape[-1]
+        if x.dtype != torch.float16 or norm.weight.dtype != torch.float16 or rows <= 16 or not (x.is_cuda and shared.inner.use_compiled):
+            return original(x)
+        y, xq, s = _rmsnorm_quantize(x.reshape(rows, -1), norm.weight, float(norm.variance_epsilon))
+        y = y.reshape(x.shape)
+        shared._pre = (y, xq, s.reshape(-1))
+        return y
+    norm.forward = forward
+    return True
+
+
+def _int8_gated_mlp_forward(shared: "_Int8Shared", down, inter: int, fallback):
+    """``down(silu(gate(x)) * up(x))`` of an INT8 / W4A8 block with the activation and the quantisation of ``down``'s input fused
+    (``_silu_mul_quantize``); calls with 16 rows or fewer, or layers the compiled kernel does not take, use the generic path."""
+    def forward(x):
+        rows = x.numel() // x.shape[-1]
+        if rows <= 16 or not (shared.inner.use_compiled and down.use_compiled and x.is_cuda):
+            return fallback(x)
+        dt = torch.float16 if x.dtype == torch.float32 else x.dtype
+        gu = shared.full(x).reshape(rows, 2 * inter)
+        xq, s_x = _silu_mul_quantize(gu, inter)
+        y = down._gemm_quantized(xq, s_x.reshape(-1), dt)
+        return y.reshape(*x.shape[:-1], down.out_features)
+    return forward
 
 
 def _is_silu(module: nn.Module) -> bool:
@@ -553,8 +722,8 @@ def quantize_model(model: nn.Module, fmt: str = "int4", group_size: int = 128,
 
     Returns ``{"quantized": n, "skipped": [names], "bytes_before": b, "bytes_after": b, "fused_qkv": n,
     "fused_mlp": n}``."""
-    if fmt not in FORMATS + (W8A8_FORMAT, INT8_W8A8_FORMAT):
-        raise ValueError(f"fmt must be one of {FORMATS + (W8A8_FORMAT, INT8_W8A8_FORMAT)}")
+    if fmt not in FORMATS + (W8A8_FORMAT, INT8_W8A8_FORMAT, W4A8_FORMAT):
+        raise ValueError(f"fmt must be one of {FORMATS + (W8A8_FORMAT, INT8_W8A8_FORMAT, W4A8_FORMAT)}")
     skip, only = tuple(skip), None if only is None else tuple(only)
     stats = {"quantized": 0, "skipped": [], "bytes_before": 0, "bytes_after": 0}
     targets = []
@@ -570,7 +739,9 @@ def quantize_model(model: nn.Module, fmt: str = "int4", group_size: int = 128,
             targets.append((mod, cname, child, full))
     for mod, cname, lin, full in targets:
         try:
-            if fmt == INT8_W8A8_FORMAT:
+            if fmt == W4A8_FORMAT:
+                ql = W4A8Linear.from_linear(lin, device)
+            elif fmt == INT8_W8A8_FORMAT:
                 ql = INT8W8A8Linear.from_linear(lin, device, backend=int8_backend)
             elif fmt == W8A8_FORMAT:
                 ql = FP8W8A8Linear.from_linear(lin, device, per_token=w8a8_per_token)
@@ -582,7 +753,7 @@ def quantize_model(model: nn.Module, fmt: str = "int4", group_size: int = 128,
             continue
         stats["bytes_before"] += lin.weight.numel() * lin.weight.element_size()
         stats["bytes_after"] += sum(b.numel() * b.element_size() for b in (
-            (ql.weight, ql.w_scale) if fmt in (W8A8_FORMAT, INT8_W8A8_FORMAT) else (ql.packed, ql.scale, ql.zero)))
+            (ql.weight, ql.w_scale) + ((ql.group_scale, ql.group_zero) if fmt == W4A8_FORMAT else ()) if fmt in (W8A8_FORMAT, INT8_W8A8_FORMAT, W4A8_FORMAT) else (ql.packed, ql.scale, ql.zero)))
         setattr(mod, cname, ql)
         stats["quantized"] += 1
         if verbose:
@@ -593,7 +764,7 @@ def quantize_model(model: nn.Module, fmt: str = "int4", group_size: int = 128,
             torch.cuda.empty_cache()
     gc.collect()
     torch.cuda.empty_cache()
-    stats["fused_qkv"], stats["fused_mlp"] = (_fuse_int8(model) if fmt == INT8_W8A8_FORMAT else _fuse(model)) if fuse else (0, 0)
+    stats["fused_qkv"], stats["fused_mlp"] = (_fuse_int8(model) if fmt in (INT8_W8A8_FORMAT, W4A8_FORMAT) else _fuse(model)) if fuse else (0, 0)
     model.to(device)       # embeddings / norms / any dense layer left; the quantised buffers are there
     if kfold:
         stats["kfold"] = enable_kfold(model)

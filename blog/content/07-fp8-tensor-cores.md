@@ -150,3 +150,126 @@ The GEMMs really are 1.46x faster; what stops the model from following is that 2
 **Two measurement traps.** (1) A sweep of `block-swizzle` that timed each variant at a different moment said swizzle helped every layer shape by 3 to 28 percent. Interleaved rounds of all variants in one session said otherwise: it is 2.3x faster for a weight larger than the L2 (2048 x 2048 x 16384: 5.8 to 2.5 ms) and 12 to 14 percent slower for one that fits (2048 x 4096 x 4096), so the rule is now size-based. The clocks of a laptop GPU drift by 10 percent between measurements, more than most of the differences I was trying to measure. The earlier shared-input fusion had exposed it the other way round: with the old threshold the widened gate / up weight of Llama-3.2-1B (33.6 MB, just below the threshold) ran unswizzled at 2.9 times the time and made the model 32 percent slower, until I measured that shape in isolation. (2) The tables in this post come from different sessions; compare a column within a row, never across tables.
 
 Not done, and why: quantising the head (a real prefill needs the last position only), W4A8 (halves the weight bytes as well but needs a per-group int32 to float rescale inside the K loop, a new accumulation scheme in the compiler), and the fused `silu * up` quantisation, which is a kernel for one model family.
+
+## Update 5: W4A8, and the reason I gave for not building it was wrong (2026-11-21)
+
+Update 4 said W4A8 "needs a per-group int32 to float rescale inside the K loop, a new accumulation scheme in the compiler". It does not, if the quantisation is built for it. QServe's *progressive* quantisation does: the weight is first quantised to INT8 with one float scale per output channel, and that INT8 weight is then quantised to INT4 per group of 128 with an **integer** scale (1 to 16) and an integer zero point. The weight the tensor cores need is `(nibble - zero) * group_scale`, which is again an int8, so it can be built in registers while the tile is staged, the accumulation stays one int32 over all of K, and the only float scale left is the per-channel one in the epilogue that already exists. Nothing in the compiler changed.
+
+**The kernel is a producer, not a pass.** The program is a `linalg.generic` that computes the int8 weight from the packed nibbles (`n, k` reads byte `k / 2`, selects the nibble by `k mod 2`, subtracts the group's zero point, multiplies by its scale; all in `i8`), then the `matmul_transpose_b` and the `int8-dequant` store of Update 3. The producer-fusion pass written for the INT4 dequantisation turned out not to be specific to it: any store whose backward slice is pure is recomputed at the loads of the GEMM. It compiled on the first try, bit-exact against the integer reference, in **one kernel** (`W4A8GemmDq`). The weights are the only weight traffic: 4 bits per weight.
+
+**Quantisation, and a quality trap.** My first version used a symmetric 4-bit range per group, and the model got worse than plain INT4 by a lot (Qwen2.5-0.5B perplexity 28.9 against 22.9). I first blamed the integer group scale; choosing it per group by minimum squared error instead of rounding up moved it to 28.0 and Llama-3.2-1B not at all. The ablation that found it replaces the weights by their dequantised values and keeps the activations in fp16: symmetric INT4 with a *float* scale already gives 26.3, asymmetric gives 22.9. The library's INT4 has always used a per-group zero point; I had dropped it to save one tensor. With an integer zero point per group as well (the search keeps only (scale, zero) pairs for which `(q - z) * s` stays inside int8, because the kernel's 8-bit arithmetic wraps rather than saturates) the weights alone give 23.1 and the whole W4A8 layer 23.7 (Qwen2.5-0.5B), 22.06 (Llama-3.2-1B, against 22.28 for INT4 W4A16 with an INT8 head). So the quality is that of INT4, not better.
+
+**Speed** (kernel, interleaved rounds in one session, L2 flushed, `benchmarks/w4a8_gemm.py`):
+
+| shape (M x K x N) | cuBLAS fp16 | QF W4A16 | QF INT8 W8A8 | **QF W4A8** | W4A8 vs fp16 / W4A16 / INT8 |
+|---|--:|--:|--:|--:|--:|
+| 2048 x 4096 x 4096 | 1424 us | 1767 | 966 | **1286** (53 TOPS) | 1.11x / 1.37x / 0.75x |
+| 2048 x 4096 x 11008 | 4359 | 5455 | 2630 | **3709** | 1.18x / 1.47x / 0.71x |
+| 2048 x 11008 x 4096 | 4649 | 5031 | 2618 | **3682** | 1.26x / 1.37x / 0.71x |
+| 2048 x 896 x 4864 | 449 | 711 | 304 | **381** | 1.18x / 1.87x / 0.80x |
+| 2048 x 2048 x 8192 | 1639 | 2062 | 1022 | **1304** | 1.26x / 1.58x / 0.78x |
+
+It beats cuBLAS fp16 and the W4A16 kernel at prefill, and it is 20 to 30 percent behind the INT8 kernel: the unpacking is ALU work in the loop that stages the tile, repeated for every row block, and the generic producer is scalar code (a vectorised unpack like the one of the W4A16 path would be the next thing to try).
+
+Whole model, prefill of 2048 tokens, the head in fp16, each model's four variants in one session (`benchmarks/hf_fp8_w8a8.py`):
+
+| model | fp16 | INT4 W4A16 (+ INT8 head) | INT8 W8A8 | **W4A8** |
+|---|--:|--:|--:|--:|
+| Qwen2.5-0.5B, ms (vs fp16) | 87.7 | 105.4 (0.83x) | 79.5 (1.10x) | **87.0 (1.01x)** |
+| perplexity / GPU memory | 18.79 / 1.01 GB | 22.91 / 0.67 | 19.20 / 0.64 | **23.72 / 0.47** |
+| Llama-3.2-1B, ms | 184.2 | 210.1 (0.88x) | 152.2 (1.21x) | **172.7 (1.07x)** |
+| perplexity / GPU memory | 17.91 / 2.48 GB | 22.28 / 1.40 | 18.23 / 1.51 | **22.06 / 1.05** |
+| Qwen2.5-1.5B, ms | 243.1 | out of memory in this benchmark | 199.6 (1.22x) | **233.5 (1.04x)** |
+| perplexity / GPU memory | 12.66 / 3.10 GB | | 13.06 / 1.79 | **14.70 / 1.19** |
+
+(The INT4 W4A16 variant of the 1.5B ran out of memory in the Hugging Face benchmark, so there is no number for it; the 1.5B rows of the other variants were run one process each.) The honest summary: **W4A8 is a prefill-speed and quality-neutral replacement of the INT4 W4A16 layer** (1.2x faster for the same bits and about the same perplexity), and it is the smallest format here, but it only reaches fp16 speed at the whole-model level because 28 percent of that prefill is not GEMM; when 1.5 times the memory is affordable, INT8 W8A8 is both faster and 1.6 perplexity points better than W4A8 on the 1.5B (13.06 against 14.70). Decode is untouched (bandwidth bound: the W4A16 kernels already read the same bytes). Weights come from quantising the fp16 model with plain round-to-nearest; GPTQ-style error compensation on top of this format is not done.
+
+Tests: `test_w4a8_quantisation_never_overflows_int8_and_the_linear_matches_its_reference` (the integer weight stays inside int8 for outlier-heavy inputs, the compiled layer equals the integer reference to f16 rounding) and `test_w4a8_shared_input_fusion_gives_the_same_model_output`.
+
+**Update 5b: GPTQ for W4A8.** Round-to-nearest left W4A8 0.3 to 0.8 perplexity points behind INT4 W4A16 on two of three models, so I wrote the GPTQ of this format (`gptq_quantize_weight_w4a8`, `quantize_model_gptq(..., fmt="w4a8")`): the weight is divided by its per-channel scale so that it lives in int8 steps, and for every group of 128 columns the integer (scale, zero point) pair is chosen from the weights *as already updated by the compensation of the earlier columns*; the rest is the usual column-by-column error compensation with the Cholesky factor of the inverse Hessian. Wikitext-2 test perplexity, head in fp16 in every column, 128 calibration windows of 512 tokens:
+
+| model | fp16 | INT4 W4A16 RTN | INT4 W4A16 GPTQ | W4A8 RTN | **W4A8 GPTQ** |
+|---|--:|--:|--:|--:|--:|
+| Qwen2.5-0.5B | 18.79 | 22.91 | 20.45 | 23.72 | **21.06** |
+| Llama-3.2-1B | 17.91 | 22.28 | 20.21 | 22.06 | **19.91** |
+| Qwen2.5-1.5B | 12.66 | 14.29 | 13.37 | 14.70 | **13.68** |
+
+GPTQ recovers 2.0 to 2.7 points on the small models and 1.0 on the 1.5B, and the quantisation takes 49 to 135 seconds. W4A8 with GPTQ is 0.3 to 0.6 behind INT4 GPTQ on the Qwen models and 0.3 *ahead* on Llama-3.2-1B, where the integer scale with its search happens to fit better; I would not read more into one model. (With an fp16 head INT4 W4A16 of the 1.5B measures 14.29; the earlier table's variant had an INT8 head and ran out of memory in that benchmark.) Layers whose sizes are not multiples of 128 stay dense; `act_order` and the range-shrinking option are not available for this format. Tests: `test_gptq_w4a8_beats_the_w4a8_rtn_on_the_layer_output_error` (output error below 0.8 of RTN, int8 range respected) and an end-to-end tiny-Llama run. `benchmarks/w4a8_gptq.py` reproduces the table.
+
+**Update 5c: the loads of the weight did not vectorise.** The PTX of the W4A8 kernel had 80 scalar `ld.global.u8` per tile where 16 `ld.global.u32` would do. The cause was the way I had written the producer: reading the packed byte through an affine map `k floordiv 2` makes MLIR expand it into a signed floor-division sequence (`cmpi slt`, `subi`, `select`, `divsi`...), and the index simplification pass that lets the load vectoriser see "consecutive bytes" only understands unsigned `divui` / `remui`. Reading with `tensor.extract` at `arith.divui %k, 2` fixed it, without touching the compiler: **the kernel is 7 percent faster**. Kernel, same method as the table above: 2048 x 4096 x 4096 1189 us (58 TOPS), 4096 x 11008 3484 us, 11008 x 4096 3539 us, 896 x 4864 355 us, 2048 x 8192 1187 us, that is 1.19 to 1.40x cuBLAS fp16, 1.33 to 2.02x the W4A16 kernel and 0.74 to 0.86x the INT8 kernel. Whole-model prefill (2048 tokens, one process per variant): Qwen2.5-0.5B 86.4 ms fp16, 76.5 INT8 (1.13x), **83.6 W4A8 (1.03x)**; Llama-3.2-1B 176.5, 149.8 (1.18x), **164.8 (1.07x)**; Qwen2.5-1.5B 231.8, 193.0 (1.20x), **210.9 (1.10x)**; perplexity unchanged. `ncu` says the kernel is now issue-bound with 3.7 times the instructions of the INT8 kernel: the 8-bit arithmetic is still done in 16-bit registers and re-packed with `bfi`. Doing it on the loaded 32-bit word (the nibble product `q * scale` is at most 240, so four bytes never carry into each other, and a SWAR subtract handles the zero point) would cut it about fourfold, but it is a C++ pattern for one kernel and worth roughly 3 percent of a whole-model prefill, so I stopped here.
+
+## Update 6: fusing `silu * up` into the quantisation (2026-11-21)
+
+The profile of Update 4 said the biggest single piece left outside the GEMMs was `silu(gate) * up` followed by the quantisation of `down_proj`'s input, and I had estimated about 5 ms for the 0.5B. The gate / up output is `[rows, 2 x 4864]` in fp16; eagerly, the activation reads it and writes the product (two element-wise kernels), then the quantiser reads the product for the row maximum and again to divide and round. `_silu_mul_quantize` does all of it in one compiled function (float32 inside, int8 and the per-token scale out), and `_fuse_int8` installs it as the MLP's forward when gate, up and down are INT8 or W4A8 layers; with 16 rows or fewer, or a layer the compiled kernel does not take, the generic path runs. Test: the fused model output equals the generic path's for both formats, at 64 and at 8 rows.
+
+The measured gain is twice my estimate. Whole-model prefill of 2048 tokens, each variant in its own process, fp16 re-measured at the end with the GPU warm (89.2 / 182.7 / 240.6 ms; the clocks of this session were 3 percent slower than in the earlier tables, so compare within this table only):
+
+| model | INT8, before | INT8 with the fusion | W4A8, before | W4A8 with the fusion | perplexity (INT8 / W4A8) |
+|---|--:|--:|--:|--:|--:|
+| Qwen2.5-0.5B | 83.3 ms (1.07x) | **73.2 (1.22x)** | 89.0 (1.00x) | **73.6 (1.21x)** | 19.196 -> 19.201 / 23.715 -> 23.714 |
+| Llama-3.2-1B | 154.2 (1.18x) | **143.1 (1.28x)** | 169.5 (1.08x) | **157.5 (1.16x)** | 18.233 -> 18.235 / 22.063 -> 22.057 |
+| Qwen2.5-1.5B | 199.8 (1.20x) | **177.5 (1.36x)** | 218.4 (1.10x) | **193.8 (1.24x)** | 13.062 -> 13.074 / 14.703 -> 14.693 |
+
+(Ratios against that session's fp16.) So the "28 percent of the prefill is element-wise ops" of Update 4 was not a wall: the part that sits between two quantised layers can be fused, and it was worth 8 to 14 percent on its own. It also changes the comparison of the formats: W4A8, which was at fp16 speed, is now 1.16 to 1.24x of it at a quarter of the weight memory. What is left of the 28 percent are the norms, the rotary embedding and the residual adds; the same trick (fold the quantisation of the next layer's input into the norm that produces it) applies to q/k/v and gate/up, whose input is an RMSNorm output.
+
+## Update 7: the norm quantises its own output, and a fairer baseline (2026-11-21)
+
+q/k/v and gate/up read the output of an RMSNorm, and that output is quantised right after: the norm writes the fp16 result, the quantiser reads it for the row maximum, then again to divide and round. `_rmsnorm_quantize` computes the norm and the int8 values and scales in one compiled function (the fp16 output is still returned, as the module's contract says); `_install_norm_quantisation` makes the `input_layernorm` and `post_attention_layernorm` of a block call it, and the shared layer finds the result through the identity of the tensor the norm returned (a counter, `pre_hits`, lets the test check that the path is really taken: 4 hits per forward above 16 rows, none below). Only the Llama / Qwen / Mistral form of RMSNorm is fused (not Gemma's `1 + weight`).
+
+**A fairer baseline.** Compiling the norm helps *any* model, not only a quantised one, so I measured fp16 with every RMSNorm compiled as well. Whole-model prefill, 2048 tokens, one process per variant, fp16 measured at the start and at the end of each model (the clocks drifted by up to 5 percent inside this session, so only compare within the table):
+
+| model | fp16 eager | fp16, norms compiled | INT8, no norm fusion | **INT8** | W4A8, no norm fusion | **W4A8** |
+|---|--:|--:|--:|--:|--:|--:|
+| Qwen2.5-0.5B | 87.6 / 92.3 ms | 84.3 | 70.6 | **65.8** | 76.1 | **72.7** |
+| Llama-3.2-1B | 187.9 / 181.3 | 169.6 | 139.5 | **126.8** | 157.4 | **139.2** |
+| Qwen2.5-1.5B | 239.3 / 240.0 | 229.1 | 177.2 | **160.7** | 195.1 | **179.2** |
+
+The fusion is worth 7 to 10 percent for INT8 and 5 to 13 percent for W4A8 on top of Update 6, perplexity unchanged (19.207 against 19.201, 18.238 against 18.235, 13.074 both; W4A8 23.703 against 23.714, 22.069 against 22.057, 14.693 both). Against the mean of the two eager fp16 runs, INT8 is **1.37x, 1.46x and 1.49x** and W4A8 1.24x, 1.33x and 1.34x; against fp16 with compiled norms, which is the comparison I would quote because an engine would not run eager norms, INT8 is **1.28x, 1.34x and 1.43x** and W4A8 1.16x, 1.22x and 1.28x. (The 8 x 512 batches gain even more, for example INT8 Llama 301.9 to 246.9 ms.) Every step since Update 3 was a fusion of something outside the GEMM; what is left of the original 28 percent is the rotary embedding, the residual adds and the attention itself.
+
+## Update 8: a model that does not fit in fp16 (2026-11-21)
+
+Qwen2.5-3B-Instruct is about 6 GB in fp16 and the card has 5.6 GB, so it cannot be loaded at all; every quantised variant below runs on it (weights quantised on the CPU, one layer at a time). One practical trap: with the default allocator the benchmark ran out of memory at the 2048-token prefill (a `1.16 GiB` request, the float32 logits, with hundreds of MB free in fragments); `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` fixed it for every variant, including the INT4 W4A16 one that had also failed. Prefill of 2048 tokens (one process per variant), head in fp16, wikitext-2 perplexity:
+
+| variant | prefill | GPU memory | perplexity RTN | perplexity GPTQ |
+|---|--:|--:|--:|--:|
+| INT8 W8A8 | **310 ms** | 3.42 GB | 12.15 | |
+| **W4A8** | 356 ms | **2.07 GB** | 13.47 | 12.54 |
+| INT4 W4A16 | 498 ms | 2.25 GB | 13.13 | 12.06 |
+
+W4A8 is 1.40x faster than INT4 W4A16 at prefill, and uses less memory, for 0.3 to 0.5 more perplexity points; INT8 is 15 percent faster still and the closest to fp16, but needs 1.65x the memory. (There is no fp16 row: the perplexity of the dense model would need a card with more memory. The decode of all three formats is unchanged by this post: W4A8 is a prefill format.) The picture of the 0.5B to 1.5B models holds one size up: the compiled INT8 kernels turn the prefill from a loss (INT4 W4A16 at 0.8x of fp16) into a gain, and the integer-scale W4A8 keeps the 4-bit memory.
+
+## Update 9: W4A8 inside vLLM (2026-11-21)
+
+`quantization="quantforge_w4a8"` quantises an ordinary fp16 checkpoint to W4A8 while vLLM loads it (no GPTQ checkpoint needed; vLLM builds a quantisation config with no arguments when the method names no config file, so nothing in the model directory has to say anything). The linear layers call one custom op, `quantforge::w4a8_hybrid`: above 16 rows it quantises the activations per token and runs the compiled W4A8 kernel; up to 16 rows it runs the W4A16 decode kernels (K-folding included) on the same weight, written in the other layout (`from_w4a8`: the nibbles repacked along N, the scale `gs * sw` in f16, the zero point unchanged, so the dequantised weights are the same). The branch on the row count is inside the op, which is why `torch.compile` and the CUDA graphs vLLM captures see no Python branch on a dynamic dimension; a test traces the op with `fullgraph=True`.
+
+It ran at the first attempt, and the first measurement was bad: **prefill at half the speed of fp16** (16.6k tokens/s against 31.8k). The cause was the activation quantisation, which I had written eagerly inside the op (about six passes over a float32 copy of the activations, as expensive as the GEMM itself for these sizes); calling the compiled `_int8_quantize_tokens` instead (its first call is vLLM's profiling run, before any graph is captured) made it **33.3k**. vLLM 0.25.1, RTX 4050, 16 prompts of 975 tokens for the prefill, short prompts for the decode, tokens per second, best of three:
+
+| model, method | prefill | decode 1 request | decode 16 requests |
+|---|--:|--:|--:|
+| Qwen2.5-0.5B fp16 | 31786 | 152 | 2297 |
+| 0.5B **quantforge_w4a8** (online) | **33320** | 257 | 3583 |
+| 0.5B GPTQ-Int4, `gptq_marlin` | 32880 | 297 | 4230 |
+| 0.5B GPTQ-Int4, `quantforge` (W4A16) | 20622 | 251 | 3524 |
+| Qwen2.5-1.5B **quantforge_w4a8** | **12045** | 114 | 1603 |
+| 1.5B GPTQ-Int4, `gptq_marlin` | 11517 | 135 | 1998 |
+| 1.5B GPTQ-Int4, `quantforge` (W4A16) | 7034 | 117 | 1638 |
+
+The honest reading: the prefill is at the level of fp16 and of Marlin (1.05x on the 1.5B, where the GEMMs weigh more) and 1.6 to 1.7x the W4A16 plugin; the decode is the W4A16 kernels' and so 0.80 to 0.85x of Marlin as before. In a serving engine the GEMMs are a smaller part of the prefill than in the Hugging Face model of the earlier updates (vLLM already fuses the norms and the activation), so the 1.2 to 1.5x there shrinks to parity here. **It is not a clear win over Marlin.** What it offers is that a plain fp16 checkpoint is enough and that the prefill GEMMs use the INT8 tensor cores; what it costs is that both layouts of the weight are kept (about one byte per weight: the memory of INT8, not of INT4), round-to-nearest quantisation (the 0.5B at 23.7 perplexity against 20.5 with GPTQ), and that I have tested it on vLLM 0.25.1 only. Dropping the decode copy (a W4A16 kernel that reads the nibbles along K) or loading GPTQ checkpoints into the W4A8 layout would address the first two; neither is done.
+
+## Update 10: one copy of the weights, and what it costs (2026-11-21)
+
+The hybrid op of Update 9 keeps the nibbles twice, in the W4A8 layout (packed along K, for the prefill kernel) and in the W4A16 layout (packed along N, for the decode kernels): about a byte per weight. To keep only the first, the decode has to read it: an f16 `matmul_transpose_b` whose weight tile is built by the same kind of `linalg.generic` producer (nibble, minus the zero point, times the group scale `gs * sw` in f16), fused into the loads by the pass that was written for something else. It is correct at once (error 0.0046 on outputs of 13.6), but the first schedule was **3.7 times slower** than the dedicated W4A16 decode kernel (188 against 51 us at 16 x 4096 x 4096): that kernel has the packed `f16x2` dequantisation (the trick that puts a nibble in the mantissa of 1152) and the producer here is scalar code. A two- or three-stage pipeline with a 128-deep K tile took it to 87 to 89 us (1.7x); over the layers of a model the slowdown is 1.1x for the wide-K gate / up shape (896 x 4864) to 1.7x (11008 x 4096).
+
+In vLLM that is less than the kernel ratio suggests, because the kernels are only a part of a decode step. `QUANTFORGE_W4A8_DECODE=compact` (default: the two layouts) gives, on vLLM 0.25.1: weights of **1.13 GiB instead of 2.04 GiB** for Qwen2.5-1.5B, prefill unchanged (33.0k and 12.4k tokens/s for the 0.5B and 1.5B), decode 214 and 3245 tokens/s for the 0.5B at 1 and 16 requests against 259 and 3592, and 102 and 1580 for the 1.5B against 114 and 1607. That is 10 to 17 percent at one request and 2 to 10 at sixteen, for half the weight memory. The kernel to close the rest of the gap is a pattern for the packed dequantisation of this producer, as `quantforge-vectorize-dequant` has for the W4A16 one. And a limit I had not stated: this is *online* quantisation, so the whole fp16 model has to fit on the GPU while it loads; Qwen2.5-3B (6 GB) does not on this 5.6 GB card in either mode, although its W4A8 form (2 GB) runs fine through the Hugging Face path of Update 8. Quantising layer by layer while loading, or loading from a pre-quantised checkpoint, would remove it.
+
+## Update 11: Qwen2.5-3B in vLLM on a card that cannot hold it in fp16 (2026-11-21)
+
+The limit named in Update 10 (the whole fp16 model has to fit on the GPU while it loads) went away with a small change: `create_weights` allocates the fp16 weight of every layer that will be quantised on the CPU, the checkpoint is read into it, and vLLM's own `device_loading_context` moves one module at a time to the GPU while `process_weights_after_loading` runs; that is where the weight is quantised and freed. The GPU never holds more than one fp16 layer plus the quantised ones; layers that stay dense are created on the GPU as before. Qwen2.5-3B-Instruct (6 GB in fp16, 5.6 GB card) now loads in 25 seconds and takes 2.01 GiB in compact mode; the same prompts, one process per method, vLLM 0.25.1:
+
+| Qwen2.5-3B | prefill (tokens/s) | decode 1 request | decode 16 requests | weights |
+|---|--:|--:|--:|--:|
+| **quantforge_w4a8** (compact, online from the fp16 checkpoint) | **6308** | 61 | 935 | 2.01 GiB |
+| GPTQ-Int4, `gptq_marlin` | 5782 | 81 | 1201 | |
+| GPTQ-Int4, `quantforge` (W4A16) | 3923 | 71 | 1063 | |
+
+Prefill is 9 percent above Marlin and 1.6x the W4A16 plugin; decode is 0.75 and 0.78x of Marlin, the cost of the compact decode kernel (the two-layout mode would take about 3.9 GiB and does not fit). So on this card the online W4A8 turns a model that could not be loaded at all into one that serves faster at prefill than the GPTQ checkpoint does with the best kernel there is, at 25 percent lower decode throughput; quality is that of round-to-nearest (Update 8).

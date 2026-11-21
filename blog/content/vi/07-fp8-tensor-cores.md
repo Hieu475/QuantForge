@@ -150,3 +150,126 @@ GEMM thật sự nhanh hơn 1.46x; điều ngăn cả model theo kịp là 24 ms
 **Hai cái bẫy đo lường.** (1) Một sweep `block-swizzle` đo từng biến thể ở một thời điểm khác nhau nói rằng swizzle giúp mọi shape layer từ 3 đến 28 phần trăm. Các vòng xen kẽ của mọi biến thể trong một phiên nói điều khác: nó nhanh hơn 2.3x với weight lớn hơn L2 (2048 x 2048 x 16384: 5.8 xuống 2.5 ms) và chậm hơn 12 đến 14 phần trăm với weight vừa trong L2 (2048 x 4096 x 4096), nên quy tắc giờ dựa trên kích thước. Xung nhịp của GPU laptop trôi 10 phần trăm giữa các lần đo, nhiều hơn phần lớn các khác biệt tôi đang cố đo. Phép gộp đầu vào dùng chung trước đó đã làm lộ ra điều này theo chiều ngược lại: với ngưỡng cũ, weight gate / up được nới rộng của Llama-3.2-1B (33.6 MB, ngay dưới ngưỡng) chạy không swizzle với thời gian gấp 2.9 lần và làm model chậm đi 32 phần trăm, cho đến khi tôi đo riêng shape đó. (2) Các bảng trong bài này đến từ các phiên khác nhau; hãy so sánh các cột trong cùng một hàng, đừng bao giờ so giữa các bảng.
 
 Chưa làm, và vì sao: lượng tử hóa head (prefill thật chỉ cần vị trí cuối), W4A8 (giảm một nửa số byte weight nhưng cần phép đổi tỷ lệ int32 sang float theo từng nhóm ngay trong vòng K, một cách tích lũy mới trong compiler), và lượng tử hóa `silu * up` gộp, vốn là một kernel cho một họ model.
+
+## Cập nhật 5: W4A8, và lý do tôi đưa ra để không làm nó là sai (2026-11-21)
+
+Cập nhật 4 nói W4A8 "cần phép đổi tỷ lệ int32 sang float theo từng nhóm ngay trong vòng K, một cách tích lũy mới trong compiler". Không cần, nếu cách lượng tử hóa được thiết kế cho nó. *Lượng tử hóa lũy tiến* của QServe làm được: weight trước hết được lượng tử hóa sang INT8 với một scale float cho mỗi kênh đầu ra, rồi weight INT8 đó được lượng tử hóa sang INT4 theo nhóm 128 với scale **nguyên** (1 đến 16) và zero point nguyên. Weight mà tensor core cần là `(nibble - zero) * group_scale`, lại là một int8, nên nó dựng được trong thanh ghi lúc nạp tile, phép tích lũy vẫn là một int32 trên toàn bộ K, và scale float duy nhất còn lại là scale theo kênh trong epilogue đã có. Không phải đổi gì ở compiler.
+
+**Kernel là một producer, không phải một pass.** Chương trình là một `linalg.generic` tính weight int8 từ các nibble đã đóng gói (`n, k` đọc byte `k / 2`, chọn nibble theo `k mod 2`, trừ zero point của nhóm, nhân với scale của nhóm; toàn bộ trong `i8`), rồi đến `matmul_transpose_b` và phép lưu `int8-dequant` của Cập nhật 3. Pass hợp nhất producer viết cho việc dequantise INT4 hóa ra không riêng cho nó: mọi phép store có backward slice thuần đều được tính lại tại các lần load của GEMM. Nó biên dịch được ngay lần đầu, khớp từng bit với tham chiếu số nguyên, trong **một kernel** (`W4A8GemmDq`). Weight là lưu lượng weight duy nhất: 4 bit mỗi weight.
+
+**Lượng tử hóa, và một cái bẫy chất lượng.** Phiên bản đầu của tôi dùng dải 4-bit đối xứng theo nhóm, và model tệ hơn INT4 thường rất nhiều (perplexity Qwen2.5-0.5B 28.9 so với 22.9). Tôi đã đổ cho scale nhóm nguyên; chọn nó theo từng nhóm bằng bình phương sai số nhỏ nhất thay vì làm tròn lên chỉ đưa Qwen xuống 28.0 và Llama-3.2-1B không đổi. Thí nghiệm tách riêng tìm ra nguyên nhân: thay weight bằng giá trị dequantise và giữ activation ở fp16, INT4 đối xứng với scale *float* đã cho 26.3, bất đối xứng cho 22.9. INT4 của thư viện luôn có zero point theo nhóm; tôi đã bỏ nó để tiết kiệm một tensor. Với zero point nguyên theo nhóm (phép tìm chỉ giữ các cặp (scale, zero) mà `(q - z) * s` vẫn nằm trong int8, vì số học 8-bit của kernel bị quấn vòng chứ không bão hòa) riêng weight cho 23.1 và cả lớp W4A8 cho 23.7 (Qwen2.5-0.5B), 22.06 (Llama-3.2-1B, so với 22.28 của INT4 W4A16 với head INT8). Vậy chất lượng là của INT4, không tốt hơn.
+
+**Tốc độ** (kernel, các vòng xen kẽ trong một phiên, L2 được xả, `benchmarks/w4a8_gemm.py`):
+
+| shape (M x K x N) | cuBLAS fp16 | QF W4A16 | QF INT8 W8A8 | **QF W4A8** | W4A8 so với fp16 / W4A16 / INT8 |
+|---|--:|--:|--:|--:|--:|
+| 2048 x 4096 x 4096 | 1424 us | 1767 | 966 | **1286** (53 TOPS) | 1.11x / 1.37x / 0.75x |
+| 2048 x 4096 x 11008 | 4359 | 5455 | 2630 | **3709** | 1.18x / 1.47x / 0.71x |
+| 2048 x 11008 x 4096 | 4649 | 5031 | 2618 | **3682** | 1.26x / 1.37x / 0.71x |
+| 2048 x 896 x 4864 | 449 | 711 | 304 | **381** | 1.18x / 1.87x / 0.80x |
+| 2048 x 2048 x 8192 | 1639 | 2062 | 1022 | **1304** | 1.26x / 1.58x / 0.78x |
+
+Nó vượt cuBLAS fp16 và kernel W4A16 ở prefill, và chậm hơn kernel INT8 từ 20 đến 30 phần trăm: việc giải nén là công việc ALU trong vòng nạp tile, lặp lại cho mỗi khối hàng, và producer tổng quát là mã vô hướng (một phép giải nén vector hóa như của đường W4A16 là việc nên thử tiếp theo).
+
+Cả model, prefill 2048 token, head ở fp16, bốn biến thể của mỗi model trong một phiên (`benchmarks/hf_fp8_w8a8.py`):
+
+| model | fp16 | INT4 W4A16 (+ head INT8) | INT8 W8A8 | **W4A8** |
+|---|--:|--:|--:|--:|
+| Qwen2.5-0.5B, ms (so với fp16) | 87.7 | 105.4 (0.83x) | 79.5 (1.10x) | **87.0 (1.01x)** |
+| perplexity / bộ nhớ GPU | 18.79 / 1.01 GB | 22.91 / 0.67 | 19.20 / 0.64 | **23.72 / 0.47** |
+| Llama-3.2-1B, ms | 184.2 | 210.1 (0.88x) | 152.2 (1.21x) | **172.7 (1.07x)** |
+| perplexity / bộ nhớ GPU | 17.91 / 2.48 GB | 22.28 / 1.40 | 18.23 / 1.51 | **22.06 / 1.05** |
+| Qwen2.5-1.5B, ms | 243.1 | hết bộ nhớ trong benchmark này | 199.6 (1.22x) | **233.5 (1.04x)** |
+| perplexity / bộ nhớ GPU | 12.66 / 3.10 GB | | 13.06 / 1.79 | **14.70 / 1.19** |
+
+(Biến thể INT4 W4A16 của 1.5B hết bộ nhớ trong benchmark Hugging Face nên không có số cho nó; các hàng 1.5B của những biến thể khác được chạy mỗi biến thể một tiến trình.) Tóm tắt trung thực: **W4A8 là bản thay thế cho lớp INT4 W4A16 ở prefill, giữ nguyên chất lượng** (nhanh hơn 1.2x với cùng số bit và gần cùng perplexity), và là định dạng nhỏ nhất ở đây, nhưng ở mức cả model nó chỉ chạm tốc độ fp16 vì 28 phần trăm prefill đó không phải GEMM; khi có thể chi thêm 1.5 lần bộ nhớ, INT8 W8A8 vừa nhanh hơn vừa tốt hơn W4A8 1.6 điểm perplexity ở model 1.5B (13.06 so với 14.70). Decode không đổi (bị giới hạn bởi băng thông: kernel W4A16 đã đọc cùng số byte). Weight đến từ việc lượng tử hóa model fp16 bằng làm tròn gần nhất; bù sai số kiểu GPTQ trên định dạng này chưa làm.
+
+Test: `test_w4a8_quantisation_never_overflows_int8_and_the_linear_matches_its_reference` (weight nguyên nằm trong int8 với đầu vào nhiều outlier, lớp đã biên dịch bằng tham chiếu số nguyên tới mức làm tròn f16) và `test_w4a8_shared_input_fusion_gives_the_same_model_output`.
+
+**Cập nhật 5b: GPTQ cho W4A8.** Làm tròn gần nhất để W4A8 thua INT4 W4A16 từ 0.3 đến 0.8 điểm perplexity ở hai trong ba model, nên tôi viết GPTQ cho định dạng này (`gptq_quantize_weight_w4a8`, `quantize_model_gptq(..., fmt="w4a8")`): weight được chia cho scale theo kênh để nằm trong bước int8, và với mỗi nhóm 128 cột, cặp (scale, zero point) nguyên được chọn từ các weight *đã được cập nhật bởi phần bù sai số của các cột trước*; phần còn lại là bù sai số từng cột như thường lệ với thừa số Cholesky của nghịch đảo Hessian. Perplexity wikitext-2 test, head fp16 ở mọi cột, 128 cửa sổ hiệu chỉnh 512 token:
+
+| model | fp16 | INT4 W4A16 RTN | INT4 W4A16 GPTQ | W4A8 RTN | **W4A8 GPTQ** |
+|---|--:|--:|--:|--:|--:|
+| Qwen2.5-0.5B | 18.79 | 22.91 | 20.45 | 23.72 | **21.06** |
+| Llama-3.2-1B | 17.91 | 22.28 | 20.21 | 22.06 | **19.91** |
+| Qwen2.5-1.5B | 12.66 | 14.29 | 13.37 | 14.70 | **13.68** |
+
+GPTQ lấy lại 2.0 đến 2.7 điểm ở các model nhỏ và 1.0 ở model 1.5B, việc lượng tử hóa mất 49 đến 135 giây. W4A8 với GPTQ thua INT4 GPTQ 0.3 đến 0.6 ở các model Qwen và *hơn* 0.3 ở Llama-3.2-1B, nơi scale nguyên cùng phép tìm kiếm tình cờ khớp hơn; tôi sẽ không suy diễn thêm từ một model. (Với head fp16, INT4 W4A16 của 1.5B đo được 14.29; biến thể ở bảng trước dùng head INT8 và hết bộ nhớ trong benchmark đó.) Các lớp có kích thước không chia hết cho 128 giữ nguyên dense; `act_order` và tùy chọn thu hẹp dải không có cho định dạng này. Test: `test_gptq_w4a8_beats_the_w4a8_rtn_on_the_layer_output_error` (sai số đầu ra dưới 0.8 của RTN, tôn trọng dải int8) và một lần chạy end-to-end trên Llama nhỏ. `benchmarks/w4a8_gptq.py` tái tạo bảng này.
+
+**Cập nhật 5c: các lần load weight không vector hóa được.** PTX của kernel W4A8 có 80 lệnh `ld.global.u8` vô hướng cho mỗi tile, trong khi 16 lệnh `ld.global.u32` là đủ. Nguyên nhân là cách tôi viết producer: đọc byte đóng gói qua affine map `k floordiv 2` khiến MLIR mở ra thành chuỗi chia sàn có dấu (`cmpi slt`, `subi`, `select`, `divsi`...), còn pass đơn giản hóa chỉ số, thứ cho phép bộ vector hóa load thấy "các byte liên tiếp", chỉ hiểu `divui` / `remui` không dấu. Đọc bằng `tensor.extract` tại `arith.divui %k, 2` đã sửa được, mà không đụng vào compiler: **kernel nhanh hơn 7 phần trăm**. Kernel, cùng phương pháp như bảng trên: 2048 x 4096 x 4096 1189 us (58 TOPS), 4096 x 11008 3484 us, 11008 x 4096 3539 us, 896 x 4864 355 us, 2048 x 8192 1187 us, tức 1.19 đến 1.40x cuBLAS fp16, 1.33 đến 2.02x kernel W4A16 và 0.74 đến 0.86x kernel INT8. Prefill cả model (2048 token, mỗi biến thể một tiến trình): Qwen2.5-0.5B 86.4 ms fp16, 76.5 INT8 (1.13x), **83.6 W4A8 (1.03x)**; Llama-3.2-1B 176.5, 149.8 (1.18x), **164.8 (1.07x)**; Qwen2.5-1.5B 231.8, 193.0 (1.20x), **210.9 (1.10x)**; perplexity không đổi. `ncu` cho thấy kernel giờ bị giới hạn bởi tốc độ phát lệnh với số lệnh gấp 3.7 lần kernel INT8: số học 8-bit vẫn chạy trong thanh ghi 16-bit rồi đóng gói lại bằng `bfi`. Làm nó trên từ 32-bit đã nạp (tích nibble nhân scale tối đa 240 nên bốn byte không bao giờ nhớ sang nhau, và một phép trừ SWAR xử lý zero point) sẽ giảm khoảng bốn lần, nhưng đó là một pattern C++ cho một kernel và chỉ đáng khoảng 3 phần trăm prefill cả model, nên tôi dừng ở đây.
+
+## Cập nhật 6: gộp `silu * up` vào bước lượng tử hóa (2026-11-21)
+
+Profile ở Cập nhật 4 nói mảnh đơn lẻ lớn nhất còn nằm ngoài các GEMM là `silu(gate) * up` rồi đến lượng tử hóa đầu vào của `down_proj`, và tôi ước tính khoảng 5 ms cho model 0.5B. Đầu ra gate / up là `[số hàng, 2 x 4864]` fp16; chạy eager thì activation đọc nó và ghi tích (hai kernel elementwise), rồi bộ lượng tử hóa đọc tích để lấy max theo hàng và đọc lần nữa để chia và làm tròn. `_silu_mul_quantize` làm tất cả trong một hàm đã biên dịch (float32 bên trong, ra int8 và scale theo token), và `_fuse_int8` cài nó làm forward của MLP khi gate, up và down là lớp INT8 hoặc W4A8; với 16 hàng trở xuống, hoặc lớp mà kernel đã biên dịch không nhận, đường chung chạy. Test: đầu ra model gộp bằng đầu ra của đường chung cho cả hai định dạng, ở 64 và 8 hàng.
+
+Mức tăng đo được gấp đôi ước tính của tôi. Prefill 2048 token cả model, mỗi biến thể một tiến trình, fp16 đo lại ở cuối khi GPU đã nóng (89.2 / 182.7 / 240.6 ms; xung nhịp phiên này chậm hơn 3 phần trăm so với các bảng trước, nên chỉ so sánh trong bảng này):
+
+| model | INT8, trước | INT8 có gộp | W4A8, trước | W4A8 có gộp | perplexity (INT8 / W4A8) |
+|---|--:|--:|--:|--:|--:|
+| Qwen2.5-0.5B | 83.3 ms (1.07x) | **73.2 (1.22x)** | 89.0 (1.00x) | **73.6 (1.21x)** | 19.196 -> 19.201 / 23.715 -> 23.714 |
+| Llama-3.2-1B | 154.2 (1.18x) | **143.1 (1.28x)** | 169.5 (1.08x) | **157.5 (1.16x)** | 18.233 -> 18.235 / 22.063 -> 22.057 |
+| Qwen2.5-1.5B | 199.8 (1.20x) | **177.5 (1.36x)** | 218.4 (1.10x) | **193.8 (1.24x)** | 13.062 -> 13.074 / 14.703 -> 14.693 |
+
+(Tỷ lệ so với fp16 của phiên đó.) Vậy "28 phần trăm prefill là các phép elementwise" ở Cập nhật 4 không phải một bức tường: phần nằm giữa hai lớp đã lượng tử hóa gộp được, và riêng nó đáng 8 đến 14 phần trăm. Nó cũng đổi phép so sánh giữa các định dạng: W4A8, vốn ở tốc độ fp16, giờ đạt 1.16 đến 1.24x với một phần tư bộ nhớ weight. Phần còn lại của 28 phần trăm là các norm, rotary embedding và phép cộng residual; cùng thủ thuật này (gộp bước lượng tử hóa đầu vào của lớp kế tiếp vào norm sinh ra nó) áp dụng được cho q/k/v và gate/up, vốn có đầu vào là đầu ra của RMSNorm.
+
+## Cập nhật 7: norm tự lượng tử hóa đầu ra của nó, và một baseline công bằng hơn (2026-11-21)
+
+q/k/v và gate/up đọc đầu ra của một RMSNorm, và đầu ra đó được lượng tử hóa ngay sau đó: norm ghi kết quả fp16, bộ lượng tử hóa đọc nó để lấy max theo hàng, rồi đọc lần nữa để chia và làm tròn. `_rmsnorm_quantize` tính norm cùng các giá trị int8 và scale trong một hàm đã biên dịch (đầu ra fp16 vẫn được trả về, như hợp đồng của module); `_install_norm_quantisation` làm cho `input_layernorm` và `post_attention_layernorm` của một khối gọi nó, và lớp dùng chung tìm kết quả qua danh tính của tensor mà norm trả về (một bộ đếm, `pre_hits`, cho phép test kiểm tra đường này thật sự được dùng: 4 lần khớp mỗi forward ở trên 16 hàng, không lần nào ở dưới). Chỉ dạng RMSNorm của Llama / Qwen / Mistral được gộp (không phải `1 + weight` của Gemma).
+
+**Một baseline công bằng hơn.** Biên dịch norm giúp *mọi* model, không riêng model đã lượng tử hóa, nên tôi cũng đo fp16 với mọi RMSNorm đã biên dịch. Prefill cả model, 2048 token, mỗi biến thể một tiến trình, fp16 đo ở đầu và ở cuối mỗi model (xung nhịp trôi tới 5 phần trăm trong phiên này, nên chỉ so sánh trong bảng):
+
+| model | fp16 eager | fp16, norm đã biên dịch | INT8, không gộp norm | **INT8** | W4A8, không gộp norm | **W4A8** |
+|---|--:|--:|--:|--:|--:|--:|
+| Qwen2.5-0.5B | 87.6 / 92.3 ms | 84.3 | 70.6 | **65.8** | 76.1 | **72.7** |
+| Llama-3.2-1B | 187.9 / 181.3 | 169.6 | 139.5 | **126.8** | 157.4 | **139.2** |
+| Qwen2.5-1.5B | 239.3 / 240.0 | 229.1 | 177.2 | **160.7** | 195.1 | **179.2** |
+
+Phép gộp đáng 7 đến 10 phần trăm cho INT8 và 5 đến 13 phần trăm cho W4A8 trên nền Cập nhật 6, perplexity không đổi (19.207 so với 19.201, 18.238 so với 18.235, 13.074 cả hai; W4A8 23.703 so với 23.714, 22.069 so với 22.057, 14.693 cả hai). So với trung bình hai lần chạy fp16 eager, INT8 là **1.37x, 1.46x và 1.49x** và W4A8 1.24x, 1.33x và 1.34x; so với fp16 có norm đã biên dịch, phép so sánh tôi sẽ trích dẫn vì một engine sẽ không chạy norm eager, INT8 là **1.28x, 1.34x và 1.43x** và W4A8 1.16x, 1.22x và 1.28x. (Các batch 8 x 512 còn được lợi nhiều hơn, ví dụ INT8 Llama 301.9 xuống 246.9 ms.) Mọi bước từ Cập nhật 3 đều là gộp một thứ nằm ngoài GEMM; phần còn lại của 28 phần trăm ban đầu là rotary embedding, phép cộng residual và chính attention.
+
+## Cập nhật 8: một model không vừa ở fp16 (2026-11-21)
+
+Qwen2.5-3B-Instruct nặng khoảng 6 GB ở fp16 mà card chỉ có 5.6 GB, nên không nạp nổi; mọi biến thể đã lượng tử hóa dưới đây đều chạy được trên nó (weight được lượng tử hóa trên CPU, từng lớp một). Một cái bẫy thực tế: với bộ cấp phát mặc định, benchmark hết bộ nhớ ở prefill 2048 token (một yêu cầu `1.16 GiB`, logits float32, trong khi còn hàng trăm MB nằm rời rạc thành mảnh); `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` sửa được cho mọi biến thể, kể cả biến thể INT4 W4A16 cũng đã thất bại. Prefill 2048 token (mỗi biến thể một tiến trình), head fp16, perplexity wikitext-2:
+
+| biến thể | prefill | bộ nhớ GPU | perplexity RTN | perplexity GPTQ |
+|---|--:|--:|--:|--:|
+| INT8 W8A8 | **310 ms** | 3.42 GB | 12.15 | |
+| **W4A8** | 356 ms | **2.07 GB** | 13.47 | 12.54 |
+| INT4 W4A16 | 498 ms | 2.25 GB | 13.13 | 12.06 |
+
+W4A8 nhanh hơn INT4 W4A16 1.40x ở prefill và dùng ít bộ nhớ hơn, đổi lại perplexity cao hơn 0.3 đến 0.5 điểm; INT8 còn nhanh hơn 15 phần trăm và gần fp16 nhất, nhưng cần gấp 1.65 lần bộ nhớ. (Không có hàng fp16: perplexity của model dense cần một card nhiều bộ nhớ hơn. Decode của cả ba định dạng không đổi trong bài này: W4A8 là định dạng cho prefill.) Bức tranh của các model 0.5B đến 1.5B giữ nguyên khi lên một cỡ: các kernel INT8 đã biên dịch biến prefill từ thua (INT4 W4A16 ở 0.8x của fp16) thành lời, và W4A8 với scale nguyên giữ được bộ nhớ 4-bit.
+
+## Cập nhật 9: W4A8 bên trong vLLM (2026-11-21)
+
+`quantization="quantforge_w4a8"` lượng tử hóa một checkpoint fp16 bình thường sang W4A8 ngay khi vLLM nạp nó (không cần checkpoint GPTQ; vLLM dựng cấu hình lượng tử hóa không tham số khi phương thức không nêu tệp cấu hình, nên không cần gì trong thư mục model). Các lớp tuyến tính gọi một custom op, `quantforge::w4a8_hybrid`: trên 16 hàng nó lượng tử hóa activation theo token và chạy kernel W4A8 đã biên dịch; từ 16 hàng trở xuống nó chạy kernel decode W4A16 (gồm K-folding) trên cùng weight, ghi theo layout kia (`from_w4a8`: các nibble đóng gói lại theo N, scale `gs * sw` ở f16, zero point giữ nguyên, nên weight dequantise là như nhau). Phép rẽ nhánh theo số hàng nằm trong op, nên `torch.compile` và các CUDA graph mà vLLM ghi lại không thấy nhánh Python nào trên một chiều động; một test trace op với `fullgraph=True`.
+
+Nó chạy ngay lần thử đầu, và phép đo đầu tiên thì tệ: **prefill chỉ bằng một nửa tốc độ fp16** (16.6k token/s so với 31.8k). Nguyên nhân là phép lượng tử hóa activation, tôi đã viết eager trong op (khoảng sáu lượt trên bản sao float32 của activation, tốn ngang chính GEMM ở các kích thước này); gọi `_int8_quantize_tokens` đã biên dịch thay vào đó (lần gọi đầu là lượt profiling của vLLM, trước khi bất kỳ graph nào được ghi) đưa nó lên **33.3k**. vLLM 0.25.1, RTX 4050, 16 prompt 975 token cho prefill, prompt ngắn cho decode, token mỗi giây, tốt nhất trong ba lần:
+
+| model, phương thức | prefill | decode 1 request | decode 16 request |
+|---|--:|--:|--:|
+| Qwen2.5-0.5B fp16 | 31786 | 152 | 2297 |
+| 0.5B **quantforge_w4a8** (online) | **33320** | 257 | 3583 |
+| 0.5B GPTQ-Int4, `gptq_marlin` | 32880 | 297 | 4230 |
+| 0.5B GPTQ-Int4, `quantforge` (W4A16) | 20622 | 251 | 3524 |
+| Qwen2.5-1.5B **quantforge_w4a8** | **12045** | 114 | 1603 |
+| 1.5B GPTQ-Int4, `gptq_marlin` | 11517 | 135 | 1998 |
+| 1.5B GPTQ-Int4, `quantforge` (W4A16) | 7034 | 117 | 1638 |
+
+Cách đọc trung thực: prefill ngang fp16 và Marlin (1.05x ở 1.5B, nơi các GEMM nặng hơn) và gấp 1.6 đến 1.7x plugin W4A16; decode là của các kernel W4A16 nên vẫn 0.80 đến 0.85x Marlin như trước. Trong một engine phục vụ, các GEMM là phần nhỏ hơn của prefill so với model Hugging Face ở các cập nhật trước (vLLM đã gộp sẵn các norm và activation), nên mức 1.2 đến 1.5x ở đó co lại thành ngang bằng ở đây. **Nó không thắng Marlin rõ ràng.** Cái nó đem lại là chỉ cần một checkpoint fp16 và các GEMM prefill dùng tensor core INT8; cái nó tốn là phải giữ cả hai layout của weight (khoảng một byte mỗi weight: bộ nhớ của INT8, không phải của INT4), lượng tử hóa làm tròn gần nhất (0.5B ở perplexity 23.7 so với 20.5 với GPTQ), và tôi chỉ mới kiểm tra trên vLLM 0.25.1. Bỏ bản sao cho decode (một kernel W4A16 đọc nibble theo K) hoặc nạp checkpoint GPTQ vào layout W4A8 sẽ giải quyết hai điểm đầu; cả hai chưa làm.
+
+## Cập nhật 10: một bản sao weight, và cái giá của nó (2026-11-21)
+
+Op lai của Cập nhật 9 giữ các nibble hai lần, theo layout W4A8 (đóng gói theo K, cho kernel prefill) và layout W4A16 (đóng gói theo N, cho kernel decode): khoảng một byte mỗi weight. Để chỉ giữ bản đầu, decode phải đọc được nó: một `matmul_transpose_b` f16 mà tile weight được dựng bởi cùng loại producer `linalg.generic` (nibble, trừ zero point, nhân scale nhóm `gs * sw` ở f16), được gộp vào các lần load bởi pass vốn viết cho việc khác. Nó đúng ngay (sai số 0.0046 trên đầu ra cỡ 13.6), nhưng schedule đầu tiên **chậm gấp 3.7 lần** kernel decode W4A16 chuyên dụng (188 so với 51 us ở 16 x 4096 x 4096): kernel đó có phép dequantise `f16x2` đóng gói (thủ thuật đặt nibble vào mantissa của 1152) còn producer ở đây là mã vô hướng. Một pipeline hai hoặc ba tầng với tile K sâu 128 đưa nó xuống 87 đến 89 us (1.7x); qua các lớp của một model, mức chậm là 1.1x cho shape gate / up với K rộng (896 x 4864) đến 1.7x (11008 x 4096).
+
+Trong vLLM mức đó nhỏ hơn tỷ lệ kernel gợi ý, vì kernel chỉ là một phần của một bước decode. `QUANTFORGE_W4A8_DECODE=compact` (mặc định: hai layout) cho, trên vLLM 0.25.1: weight **1.13 GiB thay vì 2.04 GiB** với Qwen2.5-1.5B, prefill không đổi (33.0k và 12.4k token/s cho 0.5B và 1.5B), decode 214 và 3245 token/s cho 0.5B ở 1 và 16 request so với 259 và 3592, và 102 và 1580 cho 1.5B so với 114 và 1607. Tức 10 đến 17 phần trăm ở một request và 2 đến 10 ở mười sáu, đổi lấy nửa bộ nhớ weight. Kernel để thu hẹp phần còn lại là một pattern cho phép dequantise đóng gói của producer này, như `quantforge-vectorize-dequant` có cho producer W4A16. Và một giới hạn tôi chưa nêu: đây là lượng tử hóa *trực tuyến*, nên toàn bộ model fp16 phải vừa GPU trong lúc nạp; Qwen2.5-3B (6 GB) không vừa card 5.6 GB này ở cả hai chế độ, dù dạng W4A8 của nó (2 GB) chạy tốt qua đường Hugging Face của Cập nhật 8. Lượng tử hóa từng lớp trong lúc nạp, hoặc nạp từ checkpoint đã lượng tử hóa, sẽ bỏ được giới hạn này.
+
+## Cập nhật 11: Qwen2.5-3B trong vLLM trên một card không chứa nổi nó ở fp16 (2026-11-21)
+
+Giới hạn nêu ở Cập nhật 10 (toàn bộ model fp16 phải vừa GPU trong lúc nạp) biến mất nhờ một thay đổi nhỏ: `create_weights` cấp phát weight fp16 của mọi lớp sẽ được lượng tử hóa trên CPU, checkpoint được đọc vào đó, và chính `device_loading_context` của vLLM chuyển từng module lên GPU khi `process_weights_after_loading` chạy; đó là lúc weight được lượng tử hóa và giải phóng. GPU không bao giờ giữ nhiều hơn một lớp fp16 cộng các lớp đã lượng tử hóa; các lớp giữ nguyên dense vẫn được tạo trên GPU như trước. Qwen2.5-3B-Instruct (6 GB ở fp16, card 5.6 GB) giờ nạp trong 25 giây và chiếm 2.01 GiB ở chế độ compact; cùng các prompt, mỗi phương thức một tiến trình, vLLM 0.25.1:
+
+| Qwen2.5-3B | prefill (token/s) | decode 1 request | decode 16 request | weight |
+|---|--:|--:|--:|--:|
+| **quantforge_w4a8** (compact, online từ checkpoint fp16) | **6308** | 61 | 935 | 2.01 GiB |
+| GPTQ-Int4, `gptq_marlin` | 5782 | 81 | 1201 | |
+| GPTQ-Int4, `quantforge` (W4A16) | 3923 | 71 | 1063 | |
+
+Prefill cao hơn Marlin 9 phần trăm và gấp 1.6x plugin W4A16; decode bằng 0.75 và 0.78x của Marlin, cái giá của kernel decode compact (chế độ hai layout cần khoảng 3.9 GiB và không vừa). Vậy trên card này W4A8 online biến một model không nạp nổi thành một model phục vụ prefill nhanh hơn checkpoint GPTQ với kernel tốt nhất hiện có, với throughput decode thấp hơn 25 phần trăm; chất lượng là của làm tròn gần nhất (Cập nhật 8).

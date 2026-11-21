@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+* vLLM W4A8: the fp16 weights of the layers to quantise are created on the CPU and moved to the GPU one module at a time by vLLM's `device_loading_context` while they are quantised, so a model larger than the GPU in fp16 loads: Qwen2.5-3B on the 5.6 GB card, compact mode, 2.01 GiB, prefill 6308 tokens/s (Marlin 5782), decode 61 / 935 at 1 / 16 requests (Marlin 81 / 1201). `QUANTFORGE_W4A8_LOAD_ON_CPU=0` turns it off.
+
+* vLLM W4A8: `QUANTFORGE_W4A8_DECODE=compact` keeps one copy of the nibbles (`e2e.W4A8DecodeGemm`: the decode reads the W4A8 layout through a fused producer, 1.1-1.7x slower than the W4A16 decode kernel): weights 1.13 GiB instead of 2.04 GiB (Qwen2.5-1.5B), decode 10-17 % lower at 1 request, 2-10 % at 16, prefill unchanged. `w4a8_hybrid` got a `scale_nk` argument. `benchmarks/w4a8_decode_layout.py`.
+
+* vLLM: `quantization="quantforge_w4a8"` (`QuantForgeW4A8Config` / `QuantForgeW4A8Method`, `quantforge.w4a8_op`, op `quantforge::w4a8_hybrid`): an ordinary fp16 checkpoint is quantised to W4A8 online; above 16 rows the W4A8 kernel, below it the W4A16 decode kernels, from the same weight (weights kept in both layouts). vLLM 0.25.1, Qwen2.5-0.5B: prefill 33.3k tokens/s (fp16 31.8k, Marlin 32.9k, quantforge W4A16 20.6k), decode 257 / 3583 at 1 / 16 requests (Marlin 297 / 4230); 1.5B prefill 12.0k vs 11.5k Marlin. `benchmarks/vllm_prefill.py`, `test/E2E/test_w4a8_op.py`.
+
+* Measured on Qwen2.5-3B (fp16 does not fit the 5.6 GB card): W4A8 prefill 356 ms / 2.07 GB, INT4 W4A16 498 ms / 2.25 GB, INT8 W8A8 310 ms / 3.42 GB; perplexity RTN / GPTQ W4A8 13.47 / 12.54, W4A16 13.13 / 12.06, INT8 12.15. `benchmarks/hf_fp8_w8a8.py` variant `int4_fphead`.
+
+* INT8 W8A8 and W4A8: the RMSNorm in front of the shared q/k/v and gate/up layers quantises its own output (`_rmsnorm_quantize`, installed by `_fuse_int8(fuse_norm=True)`, matched on the identity of the tensor the norm returned): 5-10 % faster whole-model prefill. Against fp16 with compiled RMSNorms: INT8 1.28x / 1.34x / 1.43x, W4A8 1.16x / 1.22x / 1.28x (Qwen2.5-0.5B / Llama-3.2-1B / Qwen2.5-1.5B); against eager fp16 1.37x / 1.46x / 1.49x and 1.24x / 1.33x / 1.34x. Perplexity unchanged.
+
+* INT8 W8A8 and W4A8: `silu(gate) * up` and the per-token INT8 quantisation of the `down_proj` input are one compiled function (`_silu_mul_quantize`, installed on the MLP by `_fuse_int8`; `fuse_activation=False` turns it off): whole-model prefill 8-14 % faster than without it, INT8 1.22x / 1.28x / 1.36x of fp16, W4A8 1.21x / 1.16x / 1.24x (Qwen2.5-0.5B / Llama-3.2-1B / Qwen2.5-1.5B), perplexity unchanged (+0.002..0.012).
+
+* W4A8 kernel: the weight producer reads the packed byte / scale / zero point with `tensor.extract` and unsigned index arithmetic instead of affine `floordiv` maps, so the loads vectorise (`ld.global.u32`): kernel 1.19-1.40x cuBLAS fp16 (was 1.11-1.26x), 50-58 TOPS; whole-model prefill 1.03x / 1.07x / 1.10x of fp16 (was 1.01x / 1.07x / 1.04x).
+
+* GPTQ for W4A8: `quantforge.gptq.gptq_quantize_weight_w4a8`, `quantize_model_gptq(..., fmt="w4a8")`, `quant.w4a8_group_params` (shared by RTN and GPTQ): perplexity 23.7 -> 21.1 / 22.1 -> 19.9 / 14.7 -> 13.7 (Qwen2.5-0.5B / Llama-3.2-1B / Qwen2.5-1.5B), within 0.6 of INT4 W4A16 GPTQ. `benchmarks/w4a8_gptq.py`.
+
+* W4A8: `quantize_model(model, "w4a8")` / `W4A8Linear` / `quantforge.e2e.W4A8GemmDq` / `quantforge.quant.w4a8_quantize`: INT4 weights (progressive quantisation: INT8 per channel, INT4 per group of 128 with an integer scale and zero point) and INT8 activations in ONE kernel,
+  the int8 weight built by a `linalg.generic` producer fused into the tile loads (no compiler change). Kernel 1.11-1.26x cuBLAS fp16, 1.37-1.87x QF W4A16; whole-model prefill 1.01x / 1.07x / 1.04x of fp16 (Qwen2.5-0.5B / Llama-3.2-1B / Qwen2.5-1.5B) at INT4 quality, 2-2.6x less weight memory
+  than fp16. `benchmarks/w4a8_gemm.py`, `benchmarks/hf_fp8_w8a8.py` variant `w4a8`; `INT8W8A8Linear` gained `concat` / `_build_kernel` / `_launch` hooks (shared-input fusion works for both).
+
 * `epilogue=int8-dequant` (`quantforge-fuse-epilogue`) and `quantforge.e2e.Int8GemmDq`: INT8 GEMM + `* sx[m] * sw[n] + bias[n]` -> f16 in ONE kernel with no int32 intermediate (1.29-1.81x cuBLAS fp16 for GEMM + dequantisation).
   `INT8W8A8Linear` uses it by default (`backend="quantforge"`, `quantize_model(..., int8_backend=)`): whole-model prefill 1.10x / 1.18x / 1.20x of fp16 for Qwen2.5-0.5B / Llama-3.2-1B / Qwen2.5-1.5B (cuBLASLt route: 0.91-1.08x). q/k/v and gate/up share one activation quantisation and one GEMM (`_Int8Shared`, 1-3 %); `int8_gemm_swizzle`: block rastering only for weights larger than the L2.
 
