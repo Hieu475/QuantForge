@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+* `valid-rows` for the one-copy W4A8 decode kernel too (`W4A8DecodeGemm.build(valid_rows=)`): no padded copy at M = 1, 2, 4, 8. Compact mode decode 269 / 3928 (0.5B), 115 / 1719 (1.5B), 69 / 1029 (3B) at 1 / 16 requests, 0.82-0.91x of Marlin.
+
+* `valid-rows=R` (`quantforge-gpu-pipeline`, `quantforge-smem-promotion`, `quantforge-fuse-epilogue`): a kernel compiled for a 16-row tile serves an `[R, K]` activation tensor without a padded copy (cp.async zero-fill, stores of the missing rows skipped). The C++ op uses it for M = 1, 2, 4, 8: the unfolded INT4 layers are ONE kernel per decode call (qkv 5.4 us at M = 1, Marlin 6.4; gate / up 19.6 against 27.3 with warm weights). `QUANTFORGE_NO_VALID_ROWS=1` turns it off. vLLM decode vs Marlin: 0.5B 0.95 / 0.95 / 0.92 / 0.88, 1.5B 0.91 / 0.88 / 0.86 / 0.81 at 1 / 4 / 16 / 64 requests.
+
+* `epilogue=f16-store` (`quantforge-fuse-epilogue`, the `int8-dequant` machinery for an f32 accumulator; `e2e.W4A16GemmF16`): the INT4 GEMM writes f16 (+ f16 bias) itself. The C++ op uses it for plain GEMMs (no activation, INT4 group-wise): 2 kernels per decode call instead of 3-5 (qkv with bias 10.7 -> 6.5 us, Marlin 6.4), no f32 buffer; the other layouts use `kfold_reduce` for the bias + conversion. `QUANTFORGE_NO_F16STORE=1` turns it off. vLLM, QuantForge / Marlin decode on Qwen2.5-1.5B 0.74-0.87 -> 0.81-0.91, plugin prefill 20.6k -> 28.0k tokens/s; the W4A8 compact decode kernel uses it too (264 / 3952 on the 0.5B).
+
+* Checked `quantforge_w4a8` (online and checkpoint, hybrid and compact) on vLLM 0.34.0 / torch 2.14 in a separate venv: it works unchanged, 41 tests (slow ones included) pass; Qwen2.5-0.5B prefill 37370 tokens/s (Marlin 33998), decode 252 / 3911 (Marlin 300 / 4481).
+
+* W4A8 checkpoints: `quantforge.w4a8_checkpoint.save_w4a8` (state dict of the quantised model + `quantization_config` in `config.json`), `benchmarks/make_w4a8_checkpoint.py` (GPTQ or round-to-nearest, CPU, layer by layer), and the vLLM method loads them (`QuantForgeW4A8Config.from_config` sees `quant_method: quantforge_w4a8`): Qwen2.5-3B with GPTQ weights loads in 2 s, 1.99 GiB, same speed as the online path, perplexity 12.54 against 13.47.
+
+* W4A8: new nibble layout (`quant.pack_k8`: byte j of an 8-block holds elements j and j + 4) and a packed dequantisation pattern in `quantforge-vectorize-dequant` (32-bit word multiply by the scale + SWAR per-byte subtract of the zero point for the int8 prefill tile; `f16x2` magic numbers for the f16 decode tile; FileCheck `vectorize_dequant_w4a8.mlir`). Kernel 1.30-1.48x cuBLAS fp16 (was 1.19-1.40x), 55-63 TOPS; whole-model prefill vs fp16 with compiled norms 1.23x / 1.26x / 1.34x (was 1.16x / 1.22x / 1.28x). vLLM compact mode: prefill 36948 / 13273 / 6678 tokens/s on Qwen2.5-0.5B / 1.5B / 3B (1.12x / 1.15x / 1.15x of Marlin), decode 0.80-0.90x of Marlin. Breaking: W4A8 tensors made with the previous layout are not readable.
+
 * vLLM W4A8: the fp16 weights of the layers to quantise are created on the CPU and moved to the GPU one module at a time by vLLM's `device_loading_context` while they are quantised, so a model larger than the GPU in fp16 loads: Qwen2.5-3B on the 5.6 GB card, compact mode, 2.01 GiB, prefill 6308 tokens/s (Marlin 5782), decode 61 / 935 at 1 / 16 requests (Marlin 81 / 1201). `QUANTFORGE_W4A8_LOAD_ON_CPU=0` turns it off.
 
 * vLLM W4A8: `QUANTFORGE_W4A8_DECODE=compact` keeps one copy of the nibbles (`e2e.W4A8DecodeGemm`: the decode reads the W4A8 layout through a fused producer, 1.1-1.7x slower than the W4A16 decode kernel): weights 1.13 GiB instead of 2.04 GiB (Qwen2.5-1.5B), decode 10-17 % lower at 1 request, 2-10 % at 16, prefill unchanged. `w4a8_hybrid` got a `scale_nk` argument. `benchmarks/w4a8_decode_layout.py`.

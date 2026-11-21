@@ -217,6 +217,13 @@ struct GPUPipelineOptions
                      "int8 (m16n8k32)"),
       llvm::cl::init(16)};
 
+  Option<int> validRows{
+      *this, "valid-rows",
+      llvm::cl::desc("Decode kernels: only this many rows of the activations / output exist (1..15 for a 16-row tile): "
+                     "cp.async zero-fills the others and their stores are skipped, so the caller passes the [M, K] tensor "
+                     "itself instead of a padded copy (0 = all rows exist)"),
+      llvm::cl::init(0)};
+
   Option<int> splitK{
       *this, "split-k",
       llvm::cl::desc("Cut the K reduction into this many chunks run by "
@@ -267,7 +274,7 @@ void buildGPUPipeline(OpPassManager &pm, const GPUPipelineOptions &opts) {
           " split-k=" + std::to_string(opts.splitK.getValue()) +
           // overwrite mode: every block writes its whole partial tile, no zero fill needed
           " split-k-init=" +
-          ((!opts.accumulate || opts.epilogue == "swiglu" || opts.epilogue == "int8-dequant") ? "false" : "true") +
+          ((!opts.accumulate || opts.epilogue == "swiglu" || opts.epilogue == "int8-dequant" || opts.epilogue == "f16-store") ? "false" : "true") +
           "},quantforge-gpu-mapping{block-tile-m=" +
           std::to_string(bm) + " block-tile-n=" +
           std::to_string(bn) + " warp-tile-m=" +
@@ -306,6 +313,7 @@ void buildGPUPipeline(OpPassManager &pm, const GPUPipelineOptions &opts) {
             " smem-stages=" + std::to_string(stages) +
             " smem-async-copy=" + (opts.asyncCopy ? "true" : "false") +
             " smem-vector-copy=" + (opts.vectorCopy ? "true" : "false") +
+            " valid-rows=" + std::to_string(opts.validRows.getValue()) +
             "}),canonicalize,cse,";
   if (opts.sharedMemory && opts.fuseDequant)
     text += "func.func(quantforge-fuse-producer-into-loads),canonicalize,cse,";
@@ -332,7 +340,7 @@ void buildGPUPipeline(OpPassManager &pm, const GPUPipelineOptions &opts) {
     text += "func.func(quantforge-prefetch-weight-loads{distance=" +
             std::to_string(opts.prefetchDistance.getValue()) +
             "}),canonicalize,cse,";
-  if (!opts.accumulate || opts.epilogue == "swiglu" || opts.epilogue == "int8-dequant") {
+  if (!opts.accumulate || opts.epilogue == "swiglu" || opts.epilogue == "int8-dequant" || opts.epilogue == "f16-store") {
     if (!tensorCore || !opts.hoistAcc)
       llvm::report_fatal_error("quantforge-gpu-pipeline: accumulate=false / "
                                "epilogue=swiglu need the Tensor Core path with "
@@ -342,11 +350,12 @@ void buildGPUPipeline(OpPassManager &pm, const GPUPipelineOptions &opts) {
   if (opts.epilogue != "none") {
     if (opts.epilogue != "relu" && opts.epilogue != "silu" &&
         opts.epilogue != "gelu" && opts.epilogue != "swiglu" &&
-        opts.epilogue != "int8-dequant")
+        opts.epilogue != "int8-dequant" && opts.epilogue != "f16-store")
       llvm::report_fatal_error("quantforge-gpu-pipeline: epilogue must be "
-                               "none | relu | silu | gelu | swiglu | int8-dequant");
+                               "none | relu | silu | gelu | swiglu | int8-dequant | f16-store");
     text += "func.func(quantforge-fuse-epilogue{kind=" +
-            opts.epilogue.getValue() + "}),canonicalize,";
+            opts.epilogue.getValue() +
+            " valid-rows=" + std::to_string(opts.validRows.getValue()) + "}),canonicalize,";
   }
   // 4. Device lowering (outlined kernels + host-side prep)
   // Constants / index arithmetic created outside gpu.launch would otherwise be

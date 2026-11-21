@@ -649,7 +649,7 @@ W4A8_GROUP = 128
 class W4A8GemmDq:
     """W4A8: INT4 weights, INT8 activations, the INT8 Tensor Cores, ONE kernel: ``y[f16] = (A @ unpack(Bp)^T)[i32] * sx[m] * sw[n] + bias[n]``.
 
-    ``bp`` int8 ``[N, K/2]`` holds two 4-bit values per byte (even k in the low nibble); ``gs`` and ``zp`` int8 ``[N, K/128]`` the integer
+    ``bp`` int8 ``[N, K/2]`` holds two 4-bit values per byte (``quant.pack_k8`` layout: in each block of 8 consecutive k, byte j holds element j low and j + 4 high); ``gs`` and ``zp`` int8 ``[N, K/128]`` the integer
     scale and zero point of each group of 128 along K. The weight the tensor cores see is ``(nibble - zp) * gs`` as int8 (``quantforge.quant.w4a8_quantize``
     keeps the product inside int8 so it cannot wrap), built while the tile is staged into shared memory by the producer-fusion pass: the INT4
     weights are the only weight traffic and the accumulation is int32 over the whole of K, so there is no per-group rescale in the K loop;
@@ -690,7 +690,10 @@ func.func @{cls.NAME}(%a: tensor<{M}x{K}xi8>, %bp: tensor<{N}x{K // 2}xi8>, %gs:
                       {b_arg}%y: tensor<{M}x{N}xf16> {{quantforge.int8_out}}) -> tensor<{M}x{N}xf16> {{
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
-  %c2 = arith.constant 2 : index
+  %i2 = arith.constant 2 : index
+  %i4 = arith.constant 4 : index
+  %i8 = arith.constant 8 : index
+  %i16 = arith.constant 16 : index
   %cg = arith.constant {G} : index
   %m15 = arith.constant 15 : i8
   %c4 = arith.constant 4 : i8
@@ -700,13 +703,19 @@ func.func @{cls.NAME}(%a: tensor<{M}x{K}xi8>, %bp: tensor<{N}x{K // 2}xi8>, %gs:
     ^bb0(%o: i8):
       %n = linalg.index 0 : index
       %k = linalg.index 1 : index
-      %kb = arith.divui %k, %c2 : index
-      %kg = arith.divui %k, %cg : index
+      %k8 = arith.divui %k, %i8 : index
+      %k8b = arith.muli %k8, %i4 : index
+      %k4 = arith.remui %k, %i4 : index
+      %kb = arith.addi %k8b, %k4 : index
+      %k16d = arith.divui %k, %i16 : index
+      %kf = arith.muli %k16d, %i16 : index
+      %kg = arith.divui %kf, %cg : index
       %p = tensor.extract %bp[%n, %kb] : tensor<{N}x{K // 2}xi8>
       %s = tensor.extract %gs[%n, %kg] : tensor<{N}x{K // G}xi8>
       %z = tensor.extract %zp[%n, %kg] : tensor<{N}x{K // G}xi8>
-      %par = arith.remui %k, %c2 : index
-      %odd = arith.cmpi ne, %par, %c0 : index
+      %k4d = arith.divui %k, %i4 : index
+      %hi4 = arith.remui %k4d, %i2 : index
+      %odd = arith.cmpi ne, %hi4, %c0 : index
       %lo = arith.andi %p, %m15 : i8
       %hi0 = arith.shrui %p, %c4 : i8
       %nib = arith.select %odd, %hi0, %lo : i8
@@ -755,27 +764,64 @@ class W4A8DecodeGemm:
 
     NAME = "w4a8_decode"
 
-    def __init__(self, M: int, K: int, N: int, compiled: Compiled):
-        self.M, self.K, self.N = M, K, N
+    def __init__(self, M: int, K: int, N: int, compiled: Compiled, has_bias: bool = False, f16_out: bool = False):
+        self.M, self.K, self.N, self.has_bias, self.f16_out = M, K, N, has_bias, f16_out
         self.compiled = compiled
         self._lib = ctypes.CDLL(str(compiled.lib_path))
         self._fn = getattr(self._lib, f"_mlir_ciface_{self.NAME}")
-        self._fn.argtypes = [ctypes.c_void_p] * 6
+        self._fn.argtypes = [ctypes.c_void_p] * (6 + (1 if has_bias else 0))
         self._fn.restype = None
         self._set_stream = self._lib.mgpuSetStream
         self._set_stream.argtypes = [ctypes.c_void_p]
         self._result = _descriptor_type(2)()
 
     @classmethod
-    def build(cls, M: int, K: int, N: int, workdir=None, chip: str = "sm_80", pipeline_opts: str = W4A8_DECODE_OPTS) -> "W4A8DecodeGemm":
+    def build(cls, M: int, K: int, N: int, workdir=None, chip: str = "sm_80", pipeline_opts: str = W4A8_DECODE_OPTS,
+              f16_out: bool = False, bias: bool = False, valid_rows: int = 0) -> "W4A8DecodeGemm":
+        """`f16_out=True`: the kernel writes f16 itself (``epilogue=f16-store``, with an optional f16 `bias`): one kernel, ``launch(a, bp, zp, sc,
+        bias, y)`` with ``y`` f16 ``[M, N]``; otherwise it overwrites an f32 ``[M, N]``."""
         G = W4A8_GROUP
         if K % G:
             raise ValueError(f"K={K} must be a multiple of {G}")
+        if valid_rows:
+            if not f16_out or not 0 < valid_rows < M:
+                raise ValueError("valid_rows needs f16_out and 0 < valid_rows < M")
+            pipeline_opts = f"{pipeline_opts} valid-rows={valid_rows}"
+        if f16_out:
+            extra_arg = (f"%bias: tensor<{N}xf16> {{quantforge.int8_bias}}, " if bias else "") + f"%y: tensor<{M}x{N}xf16> {{quantforge.int8_out}}"
+            ret = f"tensor<{M}x{N}xf16>"
+            b_in, b_ty, b_map, b_blk = (", %bias", f", tensor<{N}xf16>", ", #mn", ", %b: f16") if bias else ("", "", "", "")
+            b_ext = "%bf = arith.extf %b : f16 to f32\n      %v = arith.addf %ci, %bf : f32" if bias else "%v = arith.addf %ci, %ci : f32"
+            if not bias:
+                b_ext = "%v = arith.addf %ci, %zero : f32"
+            tail = f"""  %e = tensor.empty() : tensor<{M}x{N}xf32>
+  %cc = linalg.matmul_transpose_b ins(%a, %bt : tensor<{M}x{K}xf16>, tensor<{N}x{K}xf16>) outs(%e : tensor<{M}x{N}xf32>) -> tensor<{M}x{N}xf32>
+  %r = linalg.generic {{indexing_maps = [#mmn{b_map}, #mmn], iterator_types = ["parallel", "parallel"], quantforge.no_tile, quantforge.no_vectorize}}
+      ins(%cc{b_in} : tensor<{M}x{N}xf32>{b_ty}) outs(%y : tensor<{M}x{N}xf16>) {{
+    ^bb0(%ci: f32{b_blk}, %o: f16):
+      %zero = arith.constant 0.0 : f32
+      {b_ext}
+      %h = arith.truncf %v : f32 to f16
+      linalg.yield %h : f16
+  }} -> tensor<{M}x{N}xf16>
+  return %r : tensor<{M}x{N}xf16>
+}}"""
+        else:
+            extra_arg = f"%c: tensor<{M}x{N}xf32>"
+            ret = f"tensor<{M}x{N}xf32>"
+            tail = f"""  %r = linalg.matmul_transpose_b ins(%a, %bt : tensor<{M}x{K}xf16>, tensor<{N}x{K}xf16>) outs(%c : tensor<{M}x{N}xf32>) -> tensor<{M}x{N}xf32>
+  return %r : tensor<{M}x{N}xf32>
+}}"""
         ir = f"""#nk = affine_map<(n, k) -> (n, k)>
+#mmn = affine_map<(m, n) -> (m, n)>
+#mn = affine_map<(m, n) -> (n)>
 func.func @{cls.NAME}(%a: tensor<{M}x{K}xf16>, %bp: tensor<{N}x{K // 2}xi8>, %zp: tensor<{N}x{K // G}xi8>, %sc: tensor<{N}x{K // G}xf16>,
-                      %c: tensor<{M}x{N}xf32>) -> tensor<{M}x{N}xf32> {{
+                      {extra_arg}) -> {ret} {{
   %c0 = arith.constant 0 : index
-  %c2 = arith.constant 2 : index
+  %i2 = arith.constant 2 : index
+  %i4 = arith.constant 4 : index
+  %i8 = arith.constant 8 : index
+  %i16 = arith.constant 16 : index
   %cg = arith.constant {G} : index
   %m15 = arith.constant 15 : i8
   %c4 = arith.constant 4 : i8
@@ -785,13 +831,19 @@ func.func @{cls.NAME}(%a: tensor<{M}x{K}xf16>, %bp: tensor<{N}x{K // 2}xi8>, %zp
     ^bb0(%o: f16):
       %n = linalg.index 0 : index
       %k = linalg.index 1 : index
-      %kb = arith.divui %k, %c2 : index
-      %kg = arith.divui %k, %cg : index
+      %k8 = arith.divui %k, %i8 : index
+      %k8b = arith.muli %k8, %i4 : index
+      %k4 = arith.remui %k, %i4 : index
+      %kb = arith.addi %k8b, %k4 : index
+      %k16d = arith.divui %k, %i8 : index
+      %kf = arith.muli %k16d, %i8 : index
+      %kg = arith.divui %kf, %cg : index
       %p = tensor.extract %bp[%n, %kb] : tensor<{N}x{K // 2}xi8>
       %z = tensor.extract %zp[%n, %kg] : tensor<{N}x{K // G}xi8>
       %s = tensor.extract %sc[%n, %kg] : tensor<{N}x{K // G}xf16>
-      %par = arith.remui %k, %c2 : index
-      %odd = arith.cmpi ne, %par, %c0 : index
+      %k4d = arith.divui %k, %i4 : index
+      %hi4 = arith.remui %k4d, %i2 : index
+      %odd = arith.cmpi ne, %hi4, %c0 : index
       %lo = arith.andi %p, %m15 : i8
       %hi0 = arith.shrui %p, %c4 : i8
       %nib = arith.select %odd, %hi0, %lo : i8
@@ -800,21 +852,87 @@ func.func @{cls.NAME}(%a: tensor<{M}x{K}xf16>, %bp: tensor<{N}x{K // 2}xi8>, %zp
       %w = arith.mulf %vf, %s : f16
       linalg.yield %w : f16
   }} -> tensor<{N}x{K}xf16>
-  %r = linalg.matmul_transpose_b ins(%a, %bt : tensor<{M}x{K}xf16>, tensor<{N}x{K}xf16>) outs(%c : tensor<{M}x{N}xf32>) -> tensor<{M}x{N}xf32>
-  return %r : tensor<{M}x{N}xf32>
+{tail}
+"""
+        import tempfile
+
+        opts = (pipeline_opts + " epilogue=f16-store") if f16_out else pipeline_opts
+        with tempfile.TemporaryDirectory() as tmp:
+            return cls(M, K, N, compile_ir(ir, workdir or tmp, chip=chip, pipeline_opts=opts), bias, f16_out)
+
+    def launch(self, a, bp, zp, sc, out, bias=None) -> None:
+        """f32 mode: ``out`` f32 ``[M, N]`` is overwritten; f16 mode: ``out`` f16 ``[M, N]`` and `bias` f16 ``[N]`` (when built with one). ``a`` f16 ``[M, K]``."""
+        import torch
+
+        tensors = [a, bp, zp, sc] + ([bias] if self.has_bias else []) + [out]
+        d = [_descriptor(t) for t in tensors]
+        self._set_stream(_current_raw_stream(torch, a.device.index or 0))
+        self._fn(ctypes.byref(self._result), *(ctypes.byref(x) for x in d))
+
+
+class W4A16GemmF16:
+    """W4A16 GEMM whose result is written as f16 by the kernel itself (``epilogue=f16-store``): ``y[f16] = f16(A @ dequant(W) + bias[n])``
+    in ONE kernel, no f32 buffer and no conversion / bias kernel afterwards. INT4 group-wise weights ``packed [K, N/2]``, ``scale f16 [K/G, N]``,
+    ``zero int8 [K/G, N]``; the activations must have exactly the compiled row count (the caller pads, as for ``W4A16Gemm``)."""
+
+    NAME = "w4a16_gemm_f16"
+
+    def __init__(self, M: int, K: int, N: int, compiled: Compiled, has_bias: bool):
+        self.M, self.K, self.N, self.has_bias = M, K, N, has_bias
+        self.compiled = compiled
+        self._lib = ctypes.CDLL(str(compiled.lib_path))
+        self._fn = getattr(self._lib, f"_mlir_ciface_{self.NAME}")
+        self._fn.argtypes = [ctypes.c_void_p] * (1 + (6 if has_bias else 5))
+        self._fn.restype = None
+        self._set_stream = self._lib.mgpuSetStream
+        self._set_stream.argtypes = [ctypes.c_void_p]
+        self._result = _descriptor_type(2)()
+
+    @classmethod
+    def build(cls, M: int, K: int, N: int, group_size: int = 128, bias: bool = False, workdir=None, chip: str = "sm_80",
+              pipeline_opts: str = "", valid_rows: int = 0) -> "W4A16GemmF16":
+        """`valid_rows` R (1 <= R < M, one M block): the caller passes activations ``[R, K]`` and gets ``[R, N]`` back, no padded copy: the
+        kernel zero-fills the missing rows of the activation tile (cp.async src-size 0, nothing is read past the tensor) and does not store them."""
+        _check_shape(M, K, N, tile_sizes(pipeline_opts))
+        if valid_rows:
+            if not 0 < valid_rows < M or M > 16:
+                raise ValueError("valid_rows must satisfy 0 < valid_rows < M <= 16")
+            pipeline_opts = f"{pipeline_opts} valid-rows={valid_rows}".strip()
+        G = group_size
+        b_arg = f"%bias: tensor<{N}xf16> {{quantforge.int8_bias}}, " if bias else ""
+        b_in, b_ty, b_map, b_blk = (", %bias", f", tensor<{N}xf16>", ", #mn", ", %b: f16") if bias else ("", "", "", "")
+        b_add = "%v = arith.addf %ci, %bf : f32" if bias else "%v = arith.addf %ci, %zero : f32"
+        b_ext = "%bf = arith.extf %b : f16 to f32\n      " if bias else "%zero = arith.constant 0.0 : f32\n      "
+        ir = f"""#mmn = affine_map<(m, n) -> (m, n)>
+#mn = affine_map<(m, n) -> (n)>
+func.func @{cls.NAME}(%act: tensor<{M}x{K}xf16>, %wp: tensor<{K}x{N // 2}xi8>, %scale: tensor<{K // G}x{N}xf16>, %zp: tensor<{K // G}x{N}xi8>,
+                      {b_arg}%y: tensor<{M}x{N}xf16> {{quantforge.int8_out}}) -> tensor<{M}x{N}xf16> {{
+  %w = qf.unpack %wp : tensor<{K}x{N // 2}xi8> -> tensor<{K}x{N}xi8>
+  %wf = qf.dequant %w, %scale, %zp : tensor<{K}x{N}xi8>, tensor<{K // G}x{N}xf16>, tensor<{K // G}x{N}xi8> -> tensor<{K}x{N}xf16>
+  %e = tensor.empty() : tensor<{M}x{N}xf32>
+  %c = linalg.matmul ins(%act, %wf : tensor<{M}x{K}xf16>, tensor<{K}x{N}xf16>) outs(%e : tensor<{M}x{N}xf32>) -> tensor<{M}x{N}xf32>
+  %r = linalg.generic {{indexing_maps = [#mmn{b_map}, #mmn], iterator_types = ["parallel", "parallel"], quantforge.no_tile, quantforge.no_vectorize}}
+      ins(%c{b_in} : tensor<{M}x{N}xf32>{b_ty}) outs(%y : tensor<{M}x{N}xf16>) {{
+    ^bb0(%ci: f32{b_blk}, %o: f16):
+      {b_ext}{b_add}
+      %h = arith.truncf %v : f32 to f16
+      linalg.yield %h : f16
+  }} -> tensor<{M}x{N}xf16>
+  return %r : tensor<{M}x{N}xf16>
 }}
 """
         import tempfile
 
+        opts = f"{pipeline_opts} epilogue=f16-store".strip()
         with tempfile.TemporaryDirectory() as tmp:
-            return cls(M, K, N, compile_ir(ir, workdir or tmp, chip=chip, pipeline_opts=pipeline_opts))
+            return cls(M, K, N, compile_ir(ir, workdir or tmp, chip=chip, pipeline_opts=opts), bias)
 
-    def launch(self, a, bp, zp, sc, out) -> None:
-        """``out`` f32 ``[M, N]`` is overwritten; ``a`` f16 ``[M, K]``."""
+    def launch(self, act, packed, scale, zero, bias, y) -> None:
         import torch
 
-        d = [_descriptor(t) for t in (a, bp, zp, sc, out)]
-        self._set_stream(_current_raw_stream(torch, a.device.index or 0))
+        tensors = [act, packed, scale, zero] + ([bias] if self.has_bias else []) + [y]
+        d = [_descriptor(t) for t in tensors]
+        self._set_stream(_current_raw_stream(torch, act.device.index or 0))
         self._fn(ctypes.byref(self._result), *(ctypes.byref(x) for x in d))
 
 
