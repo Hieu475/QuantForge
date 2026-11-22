@@ -106,6 +106,11 @@ inline Desc2 describe(const at::Tensor &t) {
 
 inline bool aligned16(const at::Tensor &t) { return (reinterpret_cast<uintptr_t>(t.data_ptr()) & 15) == 0; }
 
+inline bool cpp_no_atomic() {
+  static const bool off = std::getenv("QUANTFORGE_NO_ATOMIC") != nullptr;
+  return off;
+}
+
 inline bool cpp_no_f16store() {
   static const bool off = std::getenv("QUANTFORGE_NO_F16STORE") != nullptr;
   return off;
@@ -172,6 +177,25 @@ at::Tensor w4a16_gemm_rows(const at::Tensor &x, const at::Tensor &packed, const 
   if (!k.hot || !aligned16(x2) || !aligned16(pk) || !aligned16(scale) || !aligned16(zero) ||
       !pk.is_contiguous() || !scale.is_contiguous() || !zero.is_contiguous())
     return call_fallback(x, packed, scale, zero, group_size, bias, activation);
+
+  // Long-K narrow-N layers (down_proj, o_proj), 1..16 rows: K split over blocks that add their partial results atomically to a zeroed f32 buffer
+  // (atomic_plan.py decides per shape; not hot = keep the plain kernel), then one kernel converts to f16 (+ bias). No weight copy, any row count.
+  if (post && bits == 4 && group_size > 0 && M <= 16 && !cpp_no_atomic()) {
+    Kernel ka = lookup(M, K, N, group_size, x.device().index(), "atomic", true, 4);
+    if (ka.hot && ka.fn) {
+      at::Tensor act = (ka.Mp == M) ? x2 : padded_activations(x2, ka.Mp);
+      at::Tensor acc = at::zeros({16, N}, x.options().dtype(at::kFloat));
+      Desc2 a0 = describe(act), a1 = describe(pk), a2 = describe(scale), a3 = describe(zero), a4 = describe(acc), resa{};
+      ka.set_stream(c10::cuda::getCurrentCUDAStream(x.device().index()).stream());
+      ka.fn(&resa, &a0, &a1, &a2, &a3, &a4, nullptr);
+      c10::optional<at::Tensor> ba;
+      if (bias.has_value())
+        ba = bias->scalar_type() == at::kHalf ? *bias : bias->to(at::kHalf);
+      std::vector<int64_t> shapea(x.sizes().begin(), x.sizes().end());
+      shapea.back() = N;
+      return kfold_reduce_cuda(acc, M, 1, N, ba).reshape(shapea);
+    }
+  }
 
   // INT4, group-wise, no activation: the kernel with the f16-store epilogue writes the f16 result (+ bias) itself, one kernel, no f32 buffer.
   // `lookup` returns hot = false when that kernel cannot be built for the shape (then the f32 path below runs).
@@ -260,7 +284,8 @@ at::Tensor w4a16_gemm_kfold(const at::Tensor &x, const at::Tensor &packed, const
   const int64_t N = scale.size(1), Nf = S * N, Kf = K / S;
   const int bits = (packed_f.size(1) == Nf) ? 8 : 4;
   c10::cuda::CUDAGuard guard(x.device());
-  Kernel k = lookup(M * S, Kf, Nf, group_size, x.device().index(), "none", /*overwrite=*/true, bits);
+  // "foldvr": exactly M * S rows (cp.async zero-fills the rest of the 16-row tile); the accumulator then has 16 rows (the kernel stores them all)
+  Kernel k = lookup(M * S, Kf, Nf, group_size, x.device().index(), "foldvr", /*overwrite=*/true, bits);
   at::Tensor x2 = x.reshape({M * S, Kf}).contiguous();
   std::vector<int64_t> shape(x.sizes().begin(), x.sizes().end());
   shape.back() = N;
@@ -274,7 +299,7 @@ at::Tensor w4a16_gemm_kfold(const at::Tensor &x, const at::Tensor &packed, const
     return y.reshape(shape);
   }
   at::Tensor act = (k.Mp == M * S) ? x2 : padded_activations(x2, k.Mp);
-  at::Tensor acc = at::empty({k.Mp, Nf}, x.options().dtype(at::kFloat));
+  at::Tensor acc = at::empty({std::max<int64_t>(k.Mp, 16), Nf}, x.options().dtype(at::kFloat));
   Desc2 d0 = describe(act), d1 = describe(packed_f), d2 = describe(scale_f), d3 = describe(zero_f),
         d4 = describe(acc), result{};
   k.set_stream(c10::cuda::getCurrentCUDAStream(x.device().index()).stream());
