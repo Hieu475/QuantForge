@@ -224,8 +224,8 @@ def test_row_buckets_share_kernels_and_stay_correct():
     import time
     import quantforge.torch_ops as qt
 
-    assert [qt.bucket_rows(m) for m in (1, 16, 17, 32, 33, 64, 65, 128, 129, 300, 4096, 4097, 5000)] == \
-        [16, 16, 32, 32, 64, 64, 128, 128, 256, 384, 4096, 5120, 5120]
+    assert [qt.bucket_rows(m) for m in (1, 16, 17, 32, 33, 64, 65, 96, 97, 128, 129, 192, 193, 256, 257, 300, 4096, 4097, 5000)] == \
+        [16, 16, 32, 32, 64, 64, 96, 96, 128, 128, 160, 192, 224, 256, 384, 384, 4096, 5120, 5120]
     K, N, G = 256, 192, 64
     _, packed, scale, zp, _ = _case(1, K, N, G)
     qt.clear_cache()
@@ -242,17 +242,17 @@ def test_row_buckets_share_kernels_and_stay_correct():
         assert _close(qt.w4a16_linear(act, packed, scale, zp, G), ref), M
     assert len(qt._kernels) == 3
     t = time.time()
-    for M in (65, 100, 128, 129, 200, 256):                    # 128- and 256-row buckets
+    for M in (65, 100, 128, 129, 200, 256):                    # the 96-, 128-, 160-, 224- and 256-row buckets
         act, _, _, _, ref = _case(M, K, N, G)
         assert _close(qt.w4a16_linear(act, packed, scale, zp, G), ref), M
-    assert len(qt._kernels) == 5
+    assert len(qt._kernels) == 8
     # a length that falls in an already compiled bucket must not compile anything
     act = _case(250, K, N, G)[0]
     t = time.time()
     qt.w4a16_linear(act, packed, scale, zp, G)
     torch.cuda.synchronize()
     assert time.time() - t < 0.5, "an already compiled bucket must not recompile"
-    assert len(qt._kernels) == 5
+    assert len(qt._kernels) == 8
 
 
 def test_stale_padding_rows_do_not_leak_into_results():
@@ -604,3 +604,122 @@ def test_atomic_op_matches_the_plain_path(rows):
     ref = x.float() @ deq + b.float()
     assert y.shape == (rows, N) and torch.isfinite(y).all()
     assert (y.float() - ref).abs().max() < 0.05 * ref.abs().max().clamp(min=1.0)
+
+
+@pytest.mark.parametrize("rows", [32, 64])
+def test_atomic_split_k_kernel_skinny_tiles(rows):
+    """`W4A16GemmAtomic` with the 32- / 64-row skinny schedules: same contract as for 16 rows (added onto `out`)."""
+    _require_gpu()
+    from quantforge import atomic_plan, quant
+    from quantforge.e2e import W4A16GemmAtomic
+
+    K, N, G, S = 2048, 128, 128, 4
+    g = torch.Generator(device="cuda").manual_seed(rows)
+    w = torch.randn(K, N, device="cuda", generator=g) * 0.05
+    q, s, z = quant.quantize_groupwise(w, G)
+    packed = quant.pack_int4(q)
+    deq = (q.float() - z.float().repeat_interleave(G, 0)) * s.float().repeat_interleave(G, 0)
+    k = W4A16GemmAtomic.build(rows, K, N, G, S, pipeline_opts=atomic_plan.tile_opts(64, 16, 64, rows))
+    x = torch.randn(rows, K, device="cuda", dtype=torch.float16, generator=g)
+    init = torch.randn(rows, N, device="cuda", generator=g)
+    out = init.clone()
+    k.launch(x, packed, s, z, out)
+    torch.cuda.synchronize()
+    assert torch.allclose(out, init + x.float() @ deq, atol=2e-2, rtol=2e-2)
+
+
+@pytest.mark.parametrize("rows", [17, 24, 32, 33, 48, 64])
+def test_atomic_op_serves_17_to_64_rows(rows):
+    """17..64 rows take the 32- / 64-row atomic split-K kernel of the bucket when the planner measures it faster (8960 x 1536 on the RTX 4050);
+    bias and the rows past the bucket's padding behave as for the plain kernel."""
+    _require_gpu()
+    import quantforge.torch_ops as qt
+    from quantforge import atomic_plan, quant
+
+    if qt._cpp is None:
+        pytest.skip("needs the C++ runtime")
+    K, N, G = 8960, 1536, 128
+    bucket = qt.bucket_rows(rows)
+    if atomic_plan.plan_atomic(K, N, G, rows=bucket) is None:
+        pytest.skip("the planner keeps the plain kernel for this shape on this GPU")
+    g = torch.Generator(device="cuda").manual_seed(rows)
+    w = torch.randn(K, N, device="cuda", generator=g) * 0.02
+    q, s, z = quant.quantize_groupwise(w, G)
+    packed = quant.pack_int4(q)
+    deq = (q.float() - z.float().repeat_interleave(G, 0)) * s.float().repeat_interleave(G, 0)
+    x = torch.randn(rows, K, device="cuda", dtype=torch.float16, generator=g)
+    b = torch.randn(N, device="cuda", dtype=torch.float16, generator=g)
+    y = torch.ops.quantforge.w4a16_gemm(x, packed, s, z, G, b, "none")
+    ref = x.float() @ deq + b.float()
+    assert y.shape == (rows, N) and torch.isfinite(y).all()
+    assert (y.float() - ref).abs().max() < 0.05 * ref.abs().max().clamp(min=1.0)
+
+
+@pytest.mark.parametrize("rows", [40, 64])
+def test_planned_tile_schedule_is_used_and_correct(rows):
+    """`tile_plan.plan_tile` stores a per-shape schedule that `default_opts` returns; the op built with it matches the reference
+    (1536 x 17920 at 64 rows: a 64 x 32 warp tile with a 32-deep K tile beats the default on the RTX 4050; elsewhere the default stays)."""
+    _require_gpu()
+    import quantforge.torch_ops as qt
+    from quantforge import quant, tile_plan
+
+    K, N, G = 1536, 17920, 128
+    bucket = qt.bucket_rows(rows)
+    planned = tile_plan.plan_tile(bucket, K, N)
+    assert qt.default_opts(bucket, K, N) == (planned or qt._default_skinny(bucket, K, N))
+    g = torch.Generator(device="cuda").manual_seed(rows)
+    w = torch.randn(K, N, device="cuda", generator=g) * 0.03
+    q, s, z = quant.quantize_groupwise(w, G)
+    packed = quant.pack_int4(q)
+    deq = (q.float() - z.float().repeat_interleave(G, 0)) * s.float().repeat_interleave(G, 0)
+    x = torch.randn(rows, K, device="cuda", dtype=torch.float16, generator=g)
+    qt.clear_cache()
+    y = torch.ops.quantforge.w4a16_gemm(x, packed, s, z, G, None, "none")
+    ref = x.float() @ deq
+    assert (y.float() - ref).abs().max() < 0.02 * ref.abs().max()
+
+
+@pytest.mark.parametrize("rows", [1, 3, 8, 16])
+def test_planned_decode_tile_is_used_and_correct(rows):
+    """16 rows: `tile_plan.plan_tile(16, K, N)` decides the schedule (valid-rows capable tile where the rule's cannot be); results match the reference
+    for the exact-row sizes and for the ones that go through a padded copy."""
+    _require_gpu()
+    import quantforge.torch_ops as qt
+    from quantforge import quant, tile_plan
+
+    K, N, G = 3584, 3584, 128
+    planned = tile_plan.plan_tile(16, K, N)
+    assert qt.default_opts(rows, K, N) == (planned or qt._decode_opts(N))
+    g = torch.Generator(device="cuda").manual_seed(rows)
+    w = torch.randn(K, N, device="cuda", generator=g) * 0.02
+    q, s, z = quant.quantize_groupwise(w, G)
+    packed = quant.pack_int4(q)
+    deq = (q.float() - z.float().repeat_interleave(G, 0)) * s.float().repeat_interleave(G, 0)
+    x = torch.randn(rows, K, device="cuda", dtype=torch.float16, generator=g)
+    buf = torch.full((rows + 16, K), float("nan"), device="cuda", dtype=torch.float16)
+    buf[:rows] = x
+    qt.clear_cache()
+    y = torch.ops.quantforge.w4a16_gemm(buf[:rows], packed, s, z, G, None, "none")
+    ref = x.float() @ deq
+    assert torch.isfinite(y).all() and (y.float() - ref).abs().max() < 0.02 * ref.abs().max()
+
+
+@pytest.mark.parametrize("rows", [65, 96, 97, 130, 160, 192, 200, 256])
+def test_mid_row_buckets_match_the_reference(rows):
+    """65..256 rows run in 32-row-aligned buckets (not padded to 128 / 256) with 32- or 64-row blocks; results, with a bias, match the reference."""
+    _require_gpu()
+    import quantforge.torch_ops as qt
+    from quantforge import quant
+
+    K, N, G = 1536, 2048, 128
+    g = torch.Generator(device="cuda").manual_seed(rows)
+    w = torch.randn(K, N, device="cuda", generator=g) * 0.03
+    q, s, z = quant.quantize_groupwise(w, G)
+    packed = quant.pack_int4(q)
+    deq = (q.float() - z.float().repeat_interleave(G, 0)) * s.float().repeat_interleave(G, 0)
+    x = torch.randn(rows, K, device="cuda", dtype=torch.float16, generator=g)
+    b = torch.randn(N, device="cuda", dtype=torch.float16, generator=g)
+    y = torch.ops.quantforge.w4a16_gemm(x, packed, s, z, G, b, "none")
+    ref = x.float() @ deq + b.float()
+    assert y.shape == (rows, N) and (y.float() - ref).abs().max() < 0.02 * ref.abs().max()
+    assert qt.bucket_rows(rows) % 32 == 0 and qt.bucket_rows(rows) >= rows

@@ -16,7 +16,7 @@
   graphs: the kernel is launched on the current stream with no synchronisation or allocation of
   its own. Compile / JIT-load happens on the first call of each shape, so **warm every shape up
   once before capturing a graph** (a module load is not allowed during capture).
-* Kernels are built per (row bucket, K, N, group size) and cached (``bucket_rows``: <= 16, 64, 128,
+* Kernels are built per (row bucket, K, N, group size) and cached (``bucket_rows``: <= 16, 32, 64, 96, 128, 160, 192, 224, 256,
   256, 384, 512, ... 4096, then multiples of 1024; the call's activations are zero-padded to the bucket);
   ``M <= 16`` uses the decode schedule, ``M <= 32`` / ``M <= 64`` 32- / 64-row tiles.
   ``set_autotune(True)`` measures the tile options once per shape (``quantforge.autotune``, cached
@@ -31,7 +31,8 @@ from typing import Optional
 
 import torch
 
-from .e2e import W4A16Gemm
+from .e2e import KernelUnavailable, W4A16Gemm
+from .quant import unpack_int4
 
 __all__ = ["w4a16_linear", "set_autotune", "clear_cache", "bucket_rows", "CPP_RUNTIME"]
 
@@ -86,7 +87,7 @@ def clear_cache() -> None:
 # lengths 1..4096 compiles at most len(_BUCKETS) kernels per layer shape instead of one per length.
 # M <= 16 is one decode kernel; 32 and 64 are the skinny kernels (32 / 64-row block tiles); the buckets
 # above are multiples of the 64 / 128-row block tiles.
-_BUCKETS = (16, 32, 64, 128, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096)
+_BUCKETS = (16, 32, 64, 96, 128, 160, 192, 224, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096)
 # Skinny schedules (17..64 rows). The 4096 x 4096 class: the best of a sweep over tiles / K tile / stages / look-ahead
 # (RTX 4050, cold weights): 32 rows 57.8 us (the old 64-row schedule: 68.6 us), 64 rows 87 us (97 us). Narrow outputs
 # (N <= 2048, the o_proj / down_proj / qkv of small models) want smaller tiles: with 64 rows, 32-row blocks with a 16 / 32 wide
@@ -117,9 +118,39 @@ def _skinny_opts(M: int, K: int, N: int) -> str:
     return _SKINNY_OPTS[M]
 
 
+def _default_skinny(M: int, K: int, N: int) -> str:
+    """The rule-based schedule of a 32- .. 256-row call (what `default_opts` returns when no plan exists)."""
+    return _skinny_opts(M, K, N) if M <= 64 else _mid_opts(M, K, N)
+
+
+def _mid_opts(M: int, K: int, N: int) -> str:
+    """Schedule of a 96..256-row call (decode at 65-256 concurrent requests). The buckets are multiples of 32 so that a batch of 96 or 192 rows is not padded to
+    128 / 256 (that wasted 25-33 % of the arithmetic of a compute-bound GEMM): 64-row blocks when the count is a multiple of 64, else 32-row blocks. Measured
+    at 96 / 160 / 192 rows (cold weights): 8960 x 1536 263 -> 119 us, 4096 x 4096 150 -> 108, 1536 x 2048 54 -> 29, 1536 x 17920 244 -> 209; very wide
+    outputs (N >= 20000) keep the 128-row default tile, which wins at 128 / 224 / 256 rows there (2048 x 22016: 379 / 739 against 397 / 815 us)."""
+    if N >= 20000:
+        return _prefill_opts(M, K, N)
+    if M % 64 == 0:
+        return "block-tile-m=64 warp-tile-m=32 warp-tile-n=64 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+    return "block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+
+
 def default_opts(M: int, K: int, N: int) -> str:
-    """Pipeline options the op uses for a call with M rows when autotuning is off (M is the bucketed row count)."""
-    return _decode_opts(N) if M <= 16 else _skinny_opts(M, K, N) if M <= 64 else _prefill_opts(M, K, N)
+    """Pipeline options the op uses for a call with M rows when autotuning is off (M is the bucketed row count). 32 / 64 rows: the schedule
+    `tile_plan.plan_tile` measured for this shape when there is one (autotune cache or kernel pack), else the rule."""
+    if M <= 16:
+        from . import tile_plan
+
+        return tile_plan.lookup(16, K, N) or _decode_opts(N)
+    if M <= 64:
+        from . import tile_plan
+
+        return tile_plan.lookup(M, K, N) or _skinny_opts(M, K, N)
+    if M <= 256:
+        from . import tile_plan
+
+        return tile_plan.lookup(M, K, N) or _mid_opts(M, K, N)
+    return _prefill_opts(M, K, N)
 
 
 def bucket_rows(M: int) -> int:
@@ -222,23 +253,27 @@ _kernels_atomic: dict = {}
 
 
 def _kernel_atomic(M: int, K: int, N: int, group_size: int):
-    """The split-K kernel with in-kernel atomic reduction for M <= 16 rows (see `atomic_plan`), or a `_NoKernel` (not hot: the C++ op takes
-    the plain path). M in {1, 2, 4, 8}: exactly M rows (`valid-rows`) when the tile allows cp.async; otherwise a 16-row kernel on a padded copy."""
+    """The split-K kernel with in-kernel atomic reduction (see `atomic_plan`), or a `_NoKernel` (not hot: the C++ op takes the plain path).
+    M <= 16: M in {1, 2, 4, 8} exactly M rows (`valid-rows`) when the tile allows cp.async, otherwise a 16-row kernel on a padded copy.
+    17 <= M <= 64: the 32- / 64-row kernel of the bucket on a padded copy."""
     from . import atomic_plan
     from .e2e import W4A16GemmAtomic
 
-    plan = atomic_plan.plan_atomic(K, N, group_size)
+    rows = 16 if M <= 16 else bucket_rows(M)
+    if rows > 64:
+        return _NoKernel(16, -1, -1)
+    plan = atomic_plan.plan_atomic(K, N, group_size, rows=rows, measure=False)   # planned when the layer was built (`atomic_plan.preplan`)
     if plan is None:
         return _NoKernel(16, -1, -1)
     S, opts = plan
-    R = M if M in (1, 2, 4, 8) and atomic_plan.cp_async_ok(opts) and not os.environ.get("QUANTFORGE_NO_VALID_ROWS") else 16
+    R = rows if rows > 16 else (M if M in (1, 2, 4, 8) and atomic_plan.cp_async_ok(opts) and not os.environ.get("QUANTFORGE_NO_VALID_ROWS") else 16)
     key = (R, K, N, group_size)
     k = _kernels_atomic.get(key)
     if k is None:
         with _lock:
             k = _kernels_atomic.get(key)
             if k is None:
-                k = W4A16GemmAtomic.build(16, K, N, group_size, S, pipeline_opts=opts, valid_rows=R if R < 16 else 0)
+                k = W4A16GemmAtomic.build(rows, K, N, group_size, S, pipeline_opts=opts, valid_rows=R if R < rows else 0)
                 k.Mp, k.Kp, k.Np = R, K, N
                 _kernels_atomic[key] = k
     return k
@@ -289,6 +324,42 @@ def _kernel_f16(M: int, K: int, N: int, group_size: int, has_bias: bool):
     return k
 
 
+_warned_dense = False
+PACK_MISSES: list = []     # (M, K, N, activation) of every kernel that was neither in a pack nor compilable
+DENSE_FALLBACKS = 0        # calls served by the dense fallback (a kernel pack covers a model when this stays 0)
+
+
+def _dense_impl(x, packed, scale, zero_point, group_size, bias=None, activation="none"):
+    """Last resort when a shape has no kernel (not in a kernel pack and no toolchain to compile it): dequantize the INT4 weight
+    with torch and use cuBLAS. Correct but slow (the f16 weight is materialised on every call)."""
+    global _warned_dense, DENSE_FALLBACKS
+    DENSE_FALLBACKS += 1
+    if not _warned_dense:
+        import warnings
+        warnings.warn("quantforge: no kernel for a layer shape (not in a kernel pack, no toolchain to compile it); "
+                      "using a slow dense fallback for it. Build a pack for the model: `python -m quantforge.pack build`.")
+        _warned_dense = True
+    if weight_kind(packed, scale, group_size) != 4 or not group_size:
+        raise KernelUnavailable("the dense fallback serves group-wise INT4 weights only")
+    K = x.shape[-1]
+    q = unpack_int4(packed).to(torch.float16)
+    g = group_size
+    w = (q.view(K // g, g, -1) - zero_point.to(torch.float16).unsqueeze(1)) * scale.unsqueeze(1)
+    y = x.reshape(-1, K) @ w.reshape(K, -1)
+    if bias is not None:
+        y = y + bias.to(y.dtype)
+    if activation == "swiglu":
+        g_, u_ = y[:, 0::2].float(), y[:, 1::2].float()
+        y = (torch.nn.functional.silu(g_) * u_).to(x.dtype)
+    elif activation == "relu":
+        y = torch.relu(y)
+    elif activation == "silu":
+        y = torch.nn.functional.silu(y)
+    elif activation == "gelu":
+        y = torch.nn.functional.gelu(y, approximate="tanh")
+    return y.reshape(*x.shape[:-1], y.shape[-1])
+
+
 def _python_impl(
     x: torch.Tensor,
     packed: torch.Tensor,
@@ -313,7 +384,10 @@ def _python_impl(
     overwrite = swiglu or bias is None
     x2 = x.reshape(-1, K).contiguous()
     M = x2.shape[0]
-    kern = _kernel(M, K, N, group_size, x.device.index or 0, activation, overwrite, kind)
+    try:
+        kern = _kernel(M, K, N, group_size, x.device.index or 0, activation, overwrite, kind)
+    except KernelUnavailable:
+        return _dense_impl(x, packed, scale, zero_point, group_size, bias, activation)
     if group_size and (kern.Kp, kern.Np) == (K, N) and x2.is_cuda and not (
             x2.data_ptr() % 16 or packed.data_ptr() % 16 or scale.data_ptr() % 16
             or zero_point.data_ptr() % 16) and packed.is_contiguous() and scale.is_contiguous() \
@@ -339,21 +413,49 @@ def _fake(x, packed, scale, zero_point, group_size, bias=None, activation="none"
     return x.new_empty(*x.shape[:-1], cols)
 
 
+def _prebuilt_ext():
+    """The C++ runtime built ahead of time for this torch (a kernel pack's ``ext/<tag>/quantforge_rt.so``), or None: no compiler needed."""
+    if os.environ.get("QUANTFORGE_NO_PREBUILT_EXT"):
+        return None
+    import importlib.util
+
+    from .e2e import ext_tag, pack_dirs
+
+    tag = ext_tag()
+    for d in pack_dirs():
+        so = d / "ext" / tag / "quantforge_rt.so"
+        if so.exists():
+            spec = importlib.util.spec_from_file_location("quantforge_rt", so)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
 def _load_cpp_runtime():
     """Compile (once, cached by torch) and load the C++ dispatcher hot path; None if unavailable."""
     if os.environ.get("QUANTFORGE_NO_CPP"):
         return None
     try:
         import ctypes
-        from torch.utils import cpp_extension
+        ext = _prebuilt_ext()
+        if ext is None:
+            from torch.utils import cpp_extension
 
-        rt = Path(__file__).resolve().parent / "runtime"
-        src = rt / "torch_runtime.cpp"
-        cuda = os.environ.get("CUDA_HOME", "/usr/local/cuda")
-        ext = cpp_extension.load(name="quantforge_rt", sources=[str(src), str(rt / "kfold_reduce.cu")], with_cuda=True,
-                                 extra_include_paths=[f"{cuda}/include"], verbose=False)
+            rt = Path(__file__).resolve().parent / "runtime"
+            src = rt / "torch_runtime.cpp"
+            cuda = os.environ.get("CUDA_HOME", "/usr/local/cuda")
+            ext = cpp_extension.load(name="quantforge_rt", sources=[str(src), str(rt / "kfold_reduce.cu")], with_cuda=True,
+                                     extra_include_paths=[f"{cuda}/include"], verbose=False)
 
         def builder(M, K, N, group_size, device_index, activation, overwrite, kind):
+            try:
+                return builder_(M, K, N, group_size, device_index, activation, overwrite, kind)
+            except KernelUnavailable:      # not in a pack, no toolchain: the C++ op takes the Python fallback (the dense one)
+                PACK_MISSES.append((M, K, N, activation))      # also for the optional kernels (atomic, f16-store, fold), which then fall back silently
+                return 0, 0, 16, -1, -1
+
+        def builder_(M, K, N, group_size, device_index, activation, overwrite, kind):
             addr = lambda f: (ctypes.cast(f, ctypes.c_void_p).value or 0) if f is not None else 0  # noqa: E731
             if activation in ("f16s", "f16sb"):               # the f16-store kernel (W4A16GemmF16)
                 k = _kernel_f16(M, K, N, group_size, activation == "f16sb")

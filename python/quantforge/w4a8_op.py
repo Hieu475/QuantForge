@@ -12,14 +12,16 @@ eager here (a few small kernels), the compiled fused variants of ``nn.py`` are f
 """
 from __future__ import annotations
 
+import os
 from typing import Optional
 
 import torch
 
 from . import kfold, quant
+from .e2e import KernelUnavailable
 
 _KERNELS: dict = {}
-_BUCKETS = (128, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192)
+_BUCKETS = (32, 64, 96, 128, 160, 192, 224, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192)
 
 
 def from_w4a8(packed: torch.Tensor, gs: torch.Tensor, zp: torch.Tensor, sw: torch.Tensor):
@@ -38,14 +40,58 @@ def _bucket(m: int) -> int:
     return -(-m // 4096) * 4096
 
 
+def _int8_opts(Mp: int, K: int, N: int) -> str:
+    """Schedule of the INT8 kernel for Mp (96 .. 256: multiples of 32) rows. The 128 x 128 block with 64 x 64 warp tiles of the large-batch default leaves most of the GPU idle
+    or half-used below ~512 rows; measured with cold weights (us, default -> chosen): 8960 x 1536 at 128 rows 183 -> 108 (32 x 128 blocks), at 256 rows 186 -> 139
+    (64 x 64 blocks); 1536 x 17920 at 128 rows 165 -> 138, at 256 rows 266 -> 243; the rows between (96 .. 224) have no 128-row padding any more (1536 x 17920 at 192: 190)."""
+    from .e2e import W4A8_GEMM_OPTS
+
+    if Mp > 256:
+        return W4A8_GEMM_OPTS
+
+    def o(bm, bn, wm, wn):
+        return (f"block-tile-m={bm} block-tile-n={bn} block-tile-k=128 warp-tile-m={wm} warp-tile-n={wn} smem-stages=1 "
+                "thread-tile-k=32 smem-pad=16 accumulate=false")
+
+    if Mp <= 64 and K % 128 == 0 and K // (256 if K % 256 == 0 else 128) >= 4 and N % 64 == 0:     # a K loop shorter than the pipeline depth is not worth it (and not safe)
+        # 32 / 64 rows (the compact layout runs 17-64 requests on the INT8 kernel): 64-column blocks with 16 x 32 warp tiles and a 256-deep K tile; measured (us, old -> new)
+        # 8960 x 1536 93 -> 54 (32 rows), 94 -> 60 (64 rows); 1536 x 1536 16.6 -> 11.5; 1536 x 2048 18.6 -> 12.8; wide outputs 2-7 %
+        bk = 256 if K % 256 == 0 else 128
+        narrow = N <= 2048 or K >= 4 * N
+        if Mp == 32 or narrow or N % 128:
+            return (f"block-tile-m=32 block-tile-n=64 block-tile-k={bk} warp-tile-m=16 warp-tile-n=32 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false")
+        return (f"block-tile-m=64 block-tile-n=128 block-tile-k=128 warp-tile-m=32 warp-tile-n=32 smem-stages=1 prefetch-distance=1 thread-tile-k=32 "
+                "smem-pad=16 accumulate=false")
+    if Mp <= 96 or (K >= 4 * N and Mp <= 128):
+        return o(32, 128, 32, 32)
+    if Mp == 128 and N < 8192:
+        return W4A8_GEMM_OPTS
+    if N % 64 == 0 and Mp % 64 == 0:
+        return o(64, 64, 32, 32)
+    return o(32, 128, 32, 32)
+
+
 def _kernel(Mp: int, K: int, N: int, has_bias: bool):
     key = (Mp, K, N, has_bias)
     k = _KERNELS.get(key)
     if k is None:
         from .e2e import W4A8GemmDq
 
-        k = _KERNELS[key] = W4A8GemmDq.build(Mp, K, N, bias=has_bias)
+        k = _KERNELS[key] = W4A8GemmDq.build(Mp, K, N, bias=has_bias, pipeline_opts=_int8_opts(Mp, K, N))
     return k
+
+
+def _decode_opts(K: int, N: int) -> str:
+    """Schedule of the single-layout decode kernel (`W4A8DecodeGemm`, 16 rows). The fixed `bn64 wn16 bk128 stages=3` of the first version loses 4-38 % to a
+    256-deep K tile with 8-wide warp tiles (cold weights, us, old -> new): 4096 x 4096 89.8 -> 57.5, 8960 x 1536 83.2 -> 51.8, 11008 x 2048 109.5 -> 76.7,
+    1536 x 1536 13.0 -> 10.3, 3584 x 4608 58.4 -> 51.5, 1536 x 17920 82.8 -> 80.0; 32-column blocks for the narrow outputs (N <= 1536). K must be a
+    multiple of 256 (else the old schedule)."""
+    from .e2e import W4A8_DECODE_OPTS
+
+    if K % 256 or N % 64 or K // 256 < 4:                 # (a K loop of fewer than 4 tiles is not pipelined safely: the first schedule)
+        return W4A8_DECODE_OPTS
+    bn = 32 if N <= 1536 else 64
+    return f"decode=true block-tile-n={bn} warp-tile-n=8 block-tile-k=256 smem-stages=3 accumulate=false"
 
 
 def _decode_kernel(K: int, N: int, has_bias: bool, rows: int = 16):
@@ -54,7 +100,8 @@ def _decode_kernel(K: int, N: int, has_bias: bool, rows: int = 16):
     if k is None:
         from .e2e import W4A8DecodeGemm
 
-        k = _KERNELS[key] = W4A8DecodeGemm.build(16, K, N, f16_out=True, bias=has_bias, valid_rows=rows if rows < 16 else 0)
+        k = _KERNELS[key] = W4A8DecodeGemm.build(16, K, N, f16_out=True, bias=has_bias, valid_rows=rows if rows < 16 else 0,
+                                                 pipeline_opts=_decode_opts(K, N))
     return k
 
 
@@ -82,6 +129,37 @@ def _quantize_tokens(x2: torch.Tensor):
     return xq, s.reshape(-1)
 
 
+def _min_int8_rows() -> int:
+    """Calls with at most this many rows use the W4A16 kernels (when the W4A16 layout is kept), more rows the INT8 tensor-core kernel.
+    The crossover is a measurement (see the CHANGELOG); `QUANTFORGE_W4A8_MIN_ROWS` overrides it."""
+    v = os.environ.get("QUANTFORGE_W4A8_MIN_ROWS")
+    return int(v) if v else _DEFAULT_MIN_INT8_ROWS
+
+
+_DEFAULT_MIN_INT8_ROWS = 64     # measured: the INT8 kernel has a floor (~170 us for 1536 x 17920 at any M <= 128), the W4A16 skinny kernels win up to 64 rows, INT8 from ~96
+
+
+FALLBACKS = 0          # calls served by the fallbacks below (no kernel in a pack, no toolchain); a pack covers a model when this stays 0
+_warned = False
+
+
+def _fallback(x2, p8, gs, zp, sw, bias, packed16, scale16, zero16, packed_f, scale_f, zero_f, group):
+    """No W4A8 kernel for this shape (not in a kernel pack, no toolchain to compile it): the W4A16 kernels when the W4A16 layout is kept, else a dense
+    torch matmul with the dequantised weight (correct, slow). Warns once."""
+    global FALLBACKS, _warned
+    FALLBACKS += 1
+    if not _warned:
+        import warnings
+        warnings.warn("quantforge: no W4A8 kernel for a layer shape (not in a kernel pack, no toolchain to compile it); using a slower fallback for it. "
+                      "Build a pack with `python -m quantforge.pack build --w4a8`.")
+        _warned = True
+    if packed16.numel() > 0:
+        return kfold.linear(x2, packed16, scale16, zero16, (packed_f, scale_f, zero_f), group, bias, None)
+    w = quant.w4a8_dequantize(p8, gs, zp, sw.float(), group).half()
+    y = x2 @ w.t()
+    return y if bias is None else y + bias
+
+
 def _impl(x: torch.Tensor, p8: torch.Tensor, gs: torch.Tensor, zp: torch.Tensor, sw: torch.Tensor, bias: Optional[torch.Tensor],
           packed16: torch.Tensor, scale16: torch.Tensor, zero16: torch.Tensor, packed_f: torch.Tensor, scale_f: torch.Tensor,
           zero_f: torch.Tensor, group: int, scale_nk: torch.Tensor) -> torch.Tensor:
@@ -90,18 +168,24 @@ def _impl(x: torch.Tensor, p8: torch.Tensor, gs: torch.Tensor, zp: torch.Tensor,
     M = x2.shape[0]
     if M <= 16 and packed16.numel() == 0:                             # compact: decode from the W4A8 layout itself (no second copy)
         b = None if bias is None else bias.contiguous()
-        if M in (1, 2, 4, 8) and x2.is_contiguous() and x2.data_ptr() % 16 == 0:         # exactly M rows: no padded copy (valid-rows kernel)
-            out = torch.empty(M, N, device=x.device, dtype=torch.float16)
-            _decode_kernel(K, N, bias is not None, M).launch(x2, p8, zp, scale_nk, out, b)
-            return out.reshape(*lead, N)
-        out = torch.empty(16, N, device=x.device, dtype=torch.float16)
-        _decode_kernel(K, N, bias is not None).launch(_padded16(x2), p8, zp, scale_nk, out, b)
-        return out[:M].reshape(*lead, N)
-    if M <= 16:                                                       # decode: the W4A16 kernels (memory bound, same bytes)
+        try:
+            if M in (1, 2, 4, 8) and x2.is_contiguous() and x2.data_ptr() % 16 == 0:     # exactly M rows: no padded copy (valid-rows kernel)
+                out = torch.empty(M, N, device=x.device, dtype=torch.float16)
+                _decode_kernel(K, N, bias is not None, M).launch(x2, p8, zp, scale_nk, out, b)
+                return out.reshape(*lead, N)
+            out = torch.empty(16, N, device=x.device, dtype=torch.float16)
+            _decode_kernel(K, N, bias is not None).launch(_padded16(x2), p8, zp, scale_nk, out, b)
+            return out[:M].reshape(*lead, N)
+        except KernelUnavailable:
+            return _fallback(x2, p8, gs, zp, sw, bias, packed16, scale16, zero16, packed_f, scale_f, zero_f, group).reshape(*lead, N)
+    if M <= _min_int8_rows() and packed16.numel() > 0:                # decode and small batches: the W4A16 kernels (memory bound / skinny, same bytes)
         y = kfold.linear(x2, packed16, scale16, zero16, (packed_f, scale_f, zero_f), group, bias, None)
         return y.reshape(*lead, N)
     Mp = _bucket(M)
-    k = _kernel(Mp, K, N, bias is not None)
+    try:
+        k = _kernel(Mp, K, N, bias is not None)
+    except KernelUnavailable:
+        return _fallback(x2, p8, gs, zp, sw, bias, packed16, scale16, zero16, packed_f, scale_f, zero_f, group).reshape(*lead, N)
     xq, s_x = _quantize_tokens(x2)
     if Mp != M:                                                       # zero rows (scale 0) up to the bucket
         xq = torch.nn.functional.pad(xq, (0, 0, 0, Mp - M))
