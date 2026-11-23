@@ -124,3 +124,64 @@ def test_compact_decode_reads_only_its_own_rows(rows):
     y = torch.ops.quantforge.w4a8_hybrid(buf[:rows], packed, gs, zp, sw, b, *dec, 128, snk)
     ref = x.float() @ quant.w4a8_dequantize(packed, gs, zp, sw).t() + b.float()
     assert torch.isfinite(y).all() and (y.float() - ref).norm() / ref.norm() < 0.01
+
+
+def test_k_major_scales_match_the_n_major_kernels_decode_and_int8():
+    """The compact layer keeps the integer scales / zero points as [K/128, N] too for the INT8 kernel (> 16 rows); the decode kernel (<= 16 rows) keeps reading the
+    [N, K/128] ones (a K-major variant of it measured no faster): same results either way."""
+    _require_gpu()
+    from quantforge import quant, w4a8_op
+
+    K, N = 512, 256
+    g = torch.Generator(device="cuda").manual_seed(11)
+    w = torch.randn(N, K, device="cuda", generator=g) * 0.03
+    p8, gs, zp, sw = quant.w4a8_quantize(w)
+    e = torch.empty(0, device="cuda", dtype=torch.float16)
+    snk = (gs.float() * sw[:, None]).half()
+    for M in (1, 5, 16, 96):
+        x = torch.randn(M, K, device="cuda", dtype=torch.float16, generator=g)
+        bias = torch.randn(N, device="cuda", dtype=torch.float16, generator=g) if M == 5 else None
+        n_major = w4a8_op._impl(x, p8, gs, zp, sw, bias, e, e, e, e, e, e, 128, snk)
+        k_major = w4a8_op._impl(x, p8, gs, zp, sw, bias, e, quant.kmajor_scales(gs), quant.kmajor_scales(zp), e, e, e, 128, snk)
+        assert torch.equal(n_major, k_major), M
+        ref = x.float() @ quant.w4a8_dequantize(p8, gs, zp, sw).float().t() + (0 if bias is None else bias.float())
+        assert (k_major.float() - ref).abs().max() < 0.05 * ref.abs().max() + 1e-2, M
+
+
+def test_int8_plan_candidates_are_valid_and_plans_are_looked_up(tmp_path, monkeypatch):
+    """The INT8 planner times schedules that divide the shape, keeps the winner in the autotune cache and `_int8_opts` then returns it (K-major layer only)."""
+    _require_gpu()
+    from quantforge import autotune, int8_plan, w4a8_op
+
+    monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
+    autotune._CACHE = None if hasattr(autotune, "_CACHE") else None
+    K, N = 512, 256
+    for rows in int8_plan.ROWS:
+        for o in int8_plan.candidates(rows, K, N):
+            assert f"block-tile-m={rows}" not in o or rows % int(o.split("block-tile-m=")[1].split()[0]) == 0
+    rule = w4a8_op._rule_opts(64, K, N)
+    choice = int8_plan.plan_int8(64, K, N, rule)
+    assert choice is None or choice in int8_plan.candidates(64, K, N)
+    assert w4a8_op._int8_opts(64, K, N, kmajor=False) == rule             # the n-major layer keeps the rule
+    assert w4a8_op._int8_opts(64, K, N, kmajor=True) == (choice or rule)
+
+
+@pytest.mark.parametrize("M,Mp,K", [(1, 1, 64), (5, 16, 128), (33, 64, 896), (64, 64, 1536), (100, 128, 4864)])
+def test_native_activation_quantisation_is_bit_identical_to_the_eager_torch_expression(M, Mp, K):
+    """`quantize_rows` (runtime/act_quant.cu) replaces `nn._int8_quantize_tokens` + the two padding copies: the int8 values and scales of the *eager* torch expression
+    (IEEE division, round half to even), zero rows past M. (The torch.compile'd version multiplies by a reciprocal: it differs by one step on exact .5 ties and in the last bit of a scale.)"""
+    _require_gpu()
+    from quantforge import w4a8_op
+    if not w4a8_op._native_quant():
+        pytest.skip("the C++ runtime has no quantize_rows op")
+    g = torch.Generator(device="cuda").manual_seed(M * 7 + K)
+    x = torch.randn(M, K, device="cuda", dtype=torch.float32, generator=g).mul(torch.rand(M, 1, device="cuda", generator=g) * 20).half()
+    x[0, :4] = 0                                                   # a quarter-step tie and zeros
+    if M > 2:
+        x[1] = 0                                                   # an all-zero row: the scale floor 1e-8
+    want_s = (x.abs().amax(dim=1, keepdim=True).float() / 127.0).clamp(min=1e-8)
+    want_q = (x.float() / want_s).round().clamp(-127, 127).to(torch.int8)
+    xq, sx = torch.ops.quantforge.quantize_rows(x, Mp)
+    assert xq.shape == (Mp, K) and sx.shape == (Mp,)
+    assert torch.equal(xq[:M], want_q) and torch.equal(sx[:M], want_s.reshape(-1))
+    assert not xq[M:].any() and not sx[M:].any()

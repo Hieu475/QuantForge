@@ -28,6 +28,37 @@ quantforge-doctor                           # GPU, toolchain, packs; runs a kern
 python -c "from vllm import LLM; LLM('Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4', quantization='quantforge', dtype='float16')"
 ```
 
+## Which path to use
+
+| you have | use | why / what to expect (RTX 4050 laptop, vs vLLM's Marlin) |
+|---|---|---|
+| a 4-bit GPTQ / AWQ checkpoint, small batches (chat, 1-16 requests) | `quantization="quantforge"` | same numerics as Marlin (asymmetric zero points kept, which Marlin cannot load); 0.93-1.0x at 1-16 requests |
+| the same, many concurrent requests or long prompts, and W4A8 quality is acceptable | `quantization="quantforge_w4a8"` (online from the fp16 model, or a checkpoint from `benchmarks/make_w4a8_checkpoint.py`) | INT8 activations on the INT8 tensor cores: 1.04-1.18x of Marlin from 128 requests, 1.07-1.14x prefill; 0.95-0.99x below; perplexity +0.6 to +3 (see "Online W4A8") |
+| a mixture-of-experts GPTQ model (OLMoE, Qwen-MoE, Mixtral shapes) | `quantization="quantforge"` | grouped kernels, no host synchronisation: 0.93-0.96x of Marlin MoE in decode, 0.88x in prefill (one model measured) |
+| no LLVM / `nvcc` on the serving machine | `quantforge-pack install` a kernel pack | see "Kernel packs"; `quantforge-doctor` checks it |
+
+Start-up cost (Qwen2.5-1.5B, online W4A8, vLLM 0.25.1): 143 s the first time (kernels compiled, tile schedules measured), 38 s from the caches; a kernel pack of the model skips the compiling and the measuring.
+
+Quality through vLLM itself (`benchmarks/vllm_ppl.py`, Qwen2.5-1.5B-Instruct, wikitext-2 test, 40 windows of 512 tokens, the kernels vLLM really runs):
+
+| model / path | perplexity |
+|---|--:|
+| fp16 | 11.932 |
+| GPTQ-Int4 through Marlin | 13.636 |
+| the same checkpoint through `quantforge` (W4A16) | 13.637 |
+| fp16 weights quantised online to W4A8 (`quantforge_w4a8`, round-to-nearest weights, INT8 activations) | 13.991 |
+
+With this repository's own GPTQ (128 windows of wikitext-2 *train* for calibration, so the test split is in-domain and these numbers are flattering in absolute terms; the public checkpoint above was calibrated on other data):
+
+| same calibration, same model | perplexity |
+|---|--:|
+| GPTQ W4A16 through `quantforge` (asymmetric: Marlin refuses to load it) | 12.605 |
+| GPTQ W4A8 checkpoint (`benchmarks/make_w4a8_checkpoint.py`, INT8 activations, integer group scales) | 12.851 |
+
+So the exact path reproduces Marlin to the third decimal, and what the faster W4A8 path costs is **+0.25 perplexity (1.9 %) with GPTQ weights** (+0.92 over fp16 against +0.67 for W4A16); online round-to-nearest weights cost more (13.991 against the public GPTQ's 13.636).
+
+The honest summary: exact-numerics W4A16 is on par with Marlin up to 16 rows and 0.75-0.94x above; the faster-than-Marlin numbers need the W4A8 path.
+
 ## Headline results
 
 Decode throughput in vLLM against its Marlin kernel on the same GPU, same model, tokens/s summed over the concurrent requests (RTX 4050 laptop, 6 GB; Qwen2.5-1.5B; two
@@ -35,10 +66,24 @@ interleaved runs; details, other models and every negative result in the section
 
 | concurrent requests | 1 | 16 | 32 | 64 | 128 | 192 | 256 |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| `quantforge` (W4A16, GPTQ checkpoint) / Marlin | 0.93 | 0.93 | 0.91 | 0.85 | 0.81 | 0.88 | 0.87 |
-| `quantforge_w4a8` (INT4 weights, INT8 activations) / Marlin | 0.95 | 0.96 | 0.95 | 0.97 | 0.96 | **1.06** | **1.06** |
+| `quantforge` (W4A16, GPTQ checkpoint) / Marlin | 0.94 | 0.94 | 0.89 | 0.84 | 0.80 | 0.86 | 0.85 |
+| `quantforge_w4a8` (INT4 weights, INT8 activations) / Marlin | 0.95 | 0.96 | 0.99 | 0.99 | **1.04** | **1.13** | **1.18** |
 
-Prefill is 1.1-1.15x of Marlin. The W4A8 path is not the same numerics as Marlin's W4A16 (INT8 activations; weights quantised by round-to-nearest on load, or GPTQ-quantised into a
+The W4A8 row is the dense-GEMM answer to "faster than Marlin": at the level of one layer (`benchmarks/compare_marlin_ops.py`: the ops the plugin calls, CUDA-graph replay, cold weights, interleaved rounds)
+the W4A8 op against Marlin's GEMM is
+
+| rows | 1 | 16 | 32 | 64 | 96 | 128 | 192 | 256 |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| 4096 x 4096 | 0.88 | 0.91 | 0.95 | **1.02** | **1.06** | **1.15** | **1.17** | **1.22** |
+| 4096 x 11008 | 0.94 | 0.95 | 0.97 | **1.05** | **1.02** | **1.14** | **1.13** | **1.25** |
+| 11008 x 4096 | 0.82 | 0.82 | 0.92 | 0.94 | 0.94 | **1.09** | 0.92 | **1.24** |
+| 8960 x 1536 (1.5B down) | 0.80 | 0.84 | 0.82 | 0.97 | **1.11** | 0.88 | **1.15** | **1.21** |
+
+(the W4A16 op, exact Marlin numerics, is 1.00 / 1.00 / 0.90 / 0.75 / 0.89 / 0.76 / 0.94 / 0.84 on 4096 x 4096). What changed it: the INT8 kernel's schedule is now *measured per layer shape* (`int8_plan.py`; `ncu` showed the kernel
+waiting on global loads, long-scoreboard 67 % of the stalls, and a 64 x 64 block with a 256-deep K tile keeps more weight bytes in flight than the old rule's 64 x 128 block: 115 -> 65 us at 64 rows, 253 -> 145 us at 64 x 4096 x 11008) and the integer scales are kept K-major
+(8 adjacent output channels = one vector load). Below ~64 rows Marlin is still ahead because the W4A8 op has two extra costs it does not: quantising the activations (one kernel, ~3 us and its launch gap) and, at 1-16 rows, a decode kernel that is not as tight.
+
+Prefill (vLLM, 16 prompts of ~1000 tokens, Qwen2.5-1.5B, two runs): W4A16 0.90-0.92x of Marlin (11445 / 11068 tokens/s for Marlin, 10289 / 10188 here; an earlier claim of 1.1-1.15x does not hold on this model: the GEMMs take 1162 ms against Marlin's 1050 and a padded tail chunk still copies), W4A8 1.07-1.14x. The W4A8 path is not the same numerics as Marlin's W4A16 (INT8 activations; weights quantised by round-to-nearest on load, or GPTQ-quantised into a
 W4A8 checkpoint: wikitext-2 perplexity of Qwen2.5-0.5B 23.7 / 21.1 against 20.5 for GPTQ W4A16). Qwen2.5-3B reaches 0.93 / 0.87 / 0.78 / 0.76-0.82 of Marlin at 1 / 32 / 64 / 96-256 requests with W4A16;
 Llama-3.2-1B (checkpoint made with this repository) gives the same greedy text as Hugging Face.
 
@@ -589,7 +634,7 @@ A MoE layer is many small GEMMs with the same shape and different weights. The c
 `expert-problems` / `expert-roles`): the ordinary dense kernel is launched with `grid.z` = a list of *row-block problems*, takes the expert of each from a device `int32` array
 (`meta[z]`; a negative entry is padding and the block returns at once) and advances its weight / scale / zero-point pointers by that expert's slab, its activation / output
 pointers by the problem's slab. Rows are sorted by expert and padded to the row tile, so every row block belongs to one expert; everything has static shapes and no host
-synchronisation (CUDA graphs capture it). `quantforge.moe` wraps it: four small CUDA kernels (`runtime/moe_kernels.cu`: routing, gather, cast, combine) around two grouped GEMMs (gate/up with the fused
+synchronisation (CUDA graphs capture it). `quantforge.moe` wraps it: three small CUDA kernels (`runtime/moe_kernels.cu`: routing, gather, combine) around two grouped GEMMs (gate/up with the fused
 SwiGLU epilogue, then down); `QuantForgeMoEMethod` in the vLLM plugin takes vLLM's own MoE weight loader and router and replaces only the expert computation (vLLM 0.25.1 and 0.34.0, 4-bit GPTQ / AWQ, silu-gated experts, no expert parallelism).
 
 Measured on OLMoE-1B-7B GPTQ (64 experts, top-8, 3.7 GiB; the checkpoint quantises the router too, which vLLM cannot load, so the router was dequantised to fp16 in a local copy used by both sides),
@@ -597,14 +642,17 @@ RTX 4050 laptop, vLLM 0.34, CUDA graphs, pure decode step time with the KV cache
 
 | concurrent requests | 1 | 8 | 16 | 32 |
 |---|--:|--:|--:|--:|
-| Marlin MoE (vLLM) | 207 tok/s | 848 | 1629 | 2712 |
-| QuantForge | 195 tok/s | 799 | 1525 | 1778 |
-| ratio | **0.94** | **0.94** | **0.94** | 0.66 |
+| Marlin MoE (vLLM), tokens/s | 197 | 814 | 1556 | 2536 |
+| QuantForge, tokens/s | 189 | 771 | 1475 | 2354 |
+| ratio | **0.96** | **0.95** | **0.95** | **0.93** |
 
-The generated text is identical to the one of vLLM's Marlin MoE on four prompts (40 tokens each; first-token log-probabilities within 0.001). Where the 32-request gap comes from (nsys with CUDA-graph node tracing, 48 steps,
-both runs 98 % GPU-busy, so it is kernel time and not launch overhead): the GEMMs take 597 ms against 408 ms for Marlin's MoE + dense kernels. At 32 requests the router touches ~20 of the 64 experts per layer (measured in place), and a block grid that small streams
-the weights at ~127 GB/s (gate/up GEMM) where Marlin manages ~150; with all 64 experts active the same kernel reaches 148 GB/s on a ceiling of 164 GB/s (torch's `sum` over the same memory). Sweeping the grouped decode schedule (block 32..256 columns, warp tile, K tile 32..256, 1..3 stages, look-ahead 0..2, padding, sinking) found a plateau,
-so what is missing is overlap / more bytes in flight at few active experts, which needs a different kernel structure (B fragments straight from global memory), not another tile choice. Only this one model was run end to end;
+(mean of four interleaved rounds for 16 and 32 requests, two for 1 and 8). An earlier version of this section said 0.66x at 32 requests: that run had a smaller KV cache (the f32 gate/up buffer of this op, which no longer exists, took memory from it) and vLLM preempted; with the buffer gone the same measurement gives 0.93x.
+
+Prefill (16 prompts of ~1275 tokens, 1024-token steps; vLLM's Marlin MoE 12117 / 11809 tokens/s): this op ran at 6873 / 6944 (0.58x), now 10616 / 10518 (0.88x). What changed it: the gate/up kernel writes `silu(gate) * up` as f16 itself (`quantforge.swiglu_out`,
+`GroupedGemm(kind="swiglu16")`: no f32 buffer, no conversion kernel, so the chunks could grow from 256 to 512 tokens and every expert's weights are read half as often), and the grouped kernels got their own schedules for 32 / 64-row tiles (a sweep over
+64-256-column blocks, warp tiles, K tiles, stages: K tile 64, one stage, look-ahead 1, 128-column blocks, 17-27 % faster than the dense schedule of the same row count, which also read the weights twice per 128-row problem); the row tile is 16 / 32 / 64 by rows per expert (128 never won).
+
+The generated text is identical to the one of vLLM's Marlin MoE on four prompts (40 tokens each; first-token log-probabilities within 0.001). Real decode routing is clustered (14.8 distinct experts per layer for 32 requests, 27 row blocks because experts with more than 16 tokens run as several blocks); the 16-row tile stays best there (32- / 64-row tiles measured slower). `QUANTFORGE_MOE_ROWS` forces the row tile for experiments. Only this one model was run end to end;
 `pack build` records the grouped kernels of any MoE config (Mixtral, Qwen-MoE, Qwen3-MoE shapes compile, they were not run). Shared experts (Qwen-MoE) go through the dense layers and were not tested.
 
 ### Online W4A8 in vLLM (`quantization="quantforge_w4a8"`, experimental)
@@ -695,12 +743,12 @@ are handled, models whose `in_features` is not a multiple of 128 are rejected.
 
 ## Limitations
 
-* **Speed:** the W4A16 kernels are on par with Marlin up to 16 rows and 1.1-1.15x faster in prefill, but 0.8-0.9x of Marlin at 32-256 concurrent rows of decode (the table
+* **Speed:** the W4A16 kernels are on par with Marlin up to 16 rows and 0.90-0.92x of it in vLLM prefill (0.9-1.04x at the GEMM level for 384-2048 rows), 0.8-0.9x at 32-256 concurrent rows of decode (the table
   above was measured at the start of the work; the tile planners, 32-row buckets and split-K added later raised the end-to-end ratios, see "Headline results" and the CHANGELOG): there the GEMM is
   compute bound and the compiler's mma loop reaches ~29 of the 44 TFLOP/s the hardware peaks at (Marlin ~37). The gap is not DRAM, tile choice or dequantisation
   arithmetic (ablated); a hand-written CUDA prototype that keeps B in registers like Marlin reaches 33-36 TFLOP/s when balanced (`PIPELINE.md`), closing it needs
-  that layout (a change of the weight format), which is not done. The W4A8 path (INT8 tensor cores) is what beats Marlin at high concurrency, at W4A8 quality.
-* MoE: 4-bit silu-gated experts only, one model run end to end (see "Mixture-of-experts models"), 0.66 of Marlin at 32 concurrent requests. Not supported: expert parallelism, AMD / Apple GPUs, GPUs older than sm_80, tensor-parallel
+  that layout (a change of the weight format), which is not done. The W4A8 path (INT8 tensor cores, measured schedules) is what beats Marlin from ~64 rows of GEMM and from 128 concurrent requests end to end (1.04 / 1.13 / 1.18x at 128 / 192 / 256), at W4A8 quality; at 1-32 rows of one GEMM it is 0.8-1.0x of Marlin (the INT8 kernel itself is on par; the activation quantisation and, at 1-16 rows, the decode kernel cost the rest).
+* MoE: 4-bit silu-gated experts only, one model run end to end (see "Mixture-of-experts models"), 0.93-0.96 of Marlin MoE at 1-32 concurrent requests, 0.88 in prefill. Not supported: expert parallelism, AMD / Apple GPUs, GPUs older than sm_80, tensor-parallel
   runs were not tested on more than one GPU, act-order layers cannot be written by `save_gptq`. Only one GPU model was measured; the planners measure per GPU, a pack built on
   one GPU carries its decisions (other GPU models fall back to the rule-based schedules without a compiler).
 * Schedules by rows: M ≤ 16 one 16-row decode tile, ≤ 32 / ≤ 64 skinny 32 / 64-row tiles, larger M 64 / 128-row
