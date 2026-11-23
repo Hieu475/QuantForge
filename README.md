@@ -33,7 +33,7 @@ python -c "from vllm import LLM; LLM('Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4', qua
 | you have | use | why / what to expect (RTX 4050 laptop, vs vLLM's Marlin) |
 |---|---|---|
 | a 4-bit GPTQ / AWQ checkpoint, small batches (chat, 1-16 requests) | `quantization="quantforge"` | same numerics as Marlin (asymmetric zero points kept, which Marlin cannot load); 0.93-1.0x at 1-16 requests |
-| the same, many concurrent requests or long prompts, and W4A8 quality is acceptable | `quantization="quantforge_w4a8"` (online from the fp16 model, or a checkpoint from `benchmarks/make_w4a8_checkpoint.py`) | INT8 activations on the INT8 tensor cores: 1.04-1.18x of Marlin from 128 requests, 1.07-1.14x prefill; 0.95-0.99x below; perplexity +0.6 to +3 (see "Online W4A8") |
+| the same, many concurrent requests or long prompts, and W4A8 quality is acceptable | `quantization="quantforge_w4a8"` (online from the fp16 model, or a checkpoint from `benchmarks/make_w4a8_checkpoint.py`) | INT8 activations on the INT8 tensor cores: 1.04-1.18x of Marlin from 128 requests, 1.07-1.14x prefill; 0.95-0.99x below; perplexity +0.4 (GPTQ checkpoint, rotated) to +1.5 online (see "Online W4A8") |
 | a mixture-of-experts GPTQ model (OLMoE, Qwen-MoE, Mixtral shapes) | `quantization="quantforge"` | grouped kernels, no host synchronisation: 0.93-0.96x of Marlin MoE in decode, 0.88x in prefill (one model measured) |
 | no LLVM / `nvcc` on the serving machine | `quantforge-pack install` a kernel pack | see "Kernel packs"; `quantforge-doctor` checks it |
 
@@ -46,16 +46,18 @@ Quality through vLLM itself (`benchmarks/vllm_ppl.py`, Qwen2.5-1.5B-Instruct, wi
 | fp16 | 11.932 |
 | GPTQ-Int4 through Marlin | 13.636 |
 | the same checkpoint through `quantforge` (W4A16) | 13.637 |
-| fp16 weights quantised online to W4A8 (`quantforge_w4a8`, round-to-nearest weights, INT8 activations) | 13.991 |
+| fp16 weights quantised online to W4A8, no rotation (`quantforge_w4a8_plain`: round-to-nearest weights, INT8 activations) | 13.949 |
+| the same with the Hadamard rotation (`quantforge_w4a8`, the default) | **13.395** |
 
 With this repository's own GPTQ (128 windows of wikitext-2 *train* for calibration, so the test split is in-domain and these numbers are flattering in absolute terms; the public checkpoint above was calibrated on other data):
 
 | same calibration, same model | perplexity |
 |---|--:|
 | GPTQ W4A16 through `quantforge` (asymmetric: Marlin refuses to load it) | 12.605 |
-| GPTQ W4A8 checkpoint (`benchmarks/make_w4a8_checkpoint.py`, INT8 activations, integer group scales) | 12.851 |
+| GPTQ W4A8 checkpoint (`benchmarks/make_w4a8_checkpoint.py`, INT8 activations, integer group scales) | 12.864 |
+| the same GPTQ in the rotated basis (`make_w4a8_checkpoint.py --rotate`) | **12.331** |
 
-So the exact path reproduces Marlin to the third decimal, and what the faster W4A8 path costs is **+0.25 perplexity (1.9 %) with GPTQ weights** (+0.92 over fp16 against +0.67 for W4A16); online round-to-nearest weights cost more (13.991 against the public GPTQ's 13.636).
+So the exact path reproduces Marlin to the third decimal. Without the rotation the faster W4A8 path costs +0.26 perplexity with GPTQ weights; **with the block-Hadamard rotation (below) W4A8 is more accurate than W4A16 GPTQ**: 12.331 against 12.605 (+0.40 over fp16 against +0.67), and 13.395 against 13.949 for online round-to-nearest weights. Before the rotation: +0.92 over fp16 against +0.67 for W4A16; online round-to-nearest weights cost more (13.991 against the public GPTQ's 13.636).
 
 The honest summary: exact-numerics W4A16 is on par with Marlin up to 16 rows and 0.75-0.94x above; the faster-than-Marlin numbers need the W4A8 path.
 
@@ -67,7 +69,8 @@ interleaved runs; details, other models and every negative result in the section
 | concurrent requests | 1 | 16 | 32 | 64 | 128 | 192 | 256 |
 |---|--:|--:|--:|--:|--:|--:|--:|
 | `quantforge` (W4A16, GPTQ checkpoint) / Marlin | 0.94 | 0.94 | 0.89 | 0.84 | 0.80 | 0.86 | 0.85 |
-| `quantforge_w4a8` (INT4 weights, INT8 activations) / Marlin | 0.95 | 0.96 | 0.99 | 0.99 | **1.04** | **1.13** | **1.18** |
+| `quantforge_w4a8` (INT4 weights, INT8 activations, Hadamard-rotated) / Marlin | 0.92 | 0.93 | 0.97 | 0.98 | **1.01** | **1.11** | **1.16** |
+| `quantforge_w4a8_plain` (the same without the rotation) / Marlin | 0.95 | 0.96 | 0.99 | 0.99 | **1.04** | **1.13** | **1.18** |
 
 The W4A8 row is the dense-GEMM answer to "faster than Marlin": at the level of one layer (`benchmarks/compare_marlin_ops.py`: the ops the plugin calls, CUDA-graph replay, cold weights, interleaved rounds)
 the W4A8 op against Marlin's GEMM is
@@ -628,6 +631,44 @@ K-folding changes nothing for the 3B model (71 tokens/s with and without it): it
 on the 6 GB card (vLLM reported -0.32 GiB for the KV cache): the op allocated an f32 accumulator for all the rows of a call, and vLLM's profiling pass sends 8192 tokens, i.e. 720 MB for the
 22016-wide gate/up layer. The op now processes long inputs in chunks of 2048 rows written straight into the f16 result (temporary memory bounded, KV cache +0.1 GiB against Marlin's +0.24).
 
+### Hadamard rotation of W4A8 (new in 0.5.0)
+
+INT8 per-token activation quantisation is hurt by outlier channels, and 4-bit weights by outlier weights. Both are fixed in the same way as in QuaRot / SpinQuant: multiply the input by an orthonormal matrix
+`B` (block diagonal, one 128 x 128 Walsh-Hadamard block per group of 128 inputs) and the weight by the same, `(x B)(W B)^T = x W^T`, so the layer is unchanged in exact arithmetic but both operands are flatter when they are quantised.
+Here `W B` is computed once when the weights are quantised (online at load, or in GPTQ with the Hessian rotated to `B^T H B`), and the activation side costs one pass over the activations: inside the INT8
+quantisation kernel above 64 rows (`quantize_rows_rot`: the rotated row waits in shared memory for its scale, bit-identical to rotating and then quantising), as a small kernel below. 2-4 % of the decode step at 1-64 requests, 1-2 % above.
+
+Wikitext-2 perplexity (`benchmarks/vllm_ppl.py`, the kernels vLLM really runs; fake-quantisation of the same experiment: `research/rotation_ppl.py`):
+
+| model | fp16 | W4A8, no rotation | W4A8 rotated |
+|---|--:|--:|--:|
+| Qwen2.5-1.5B, online round-to-nearest | 11.932 | 13.949 | **13.395** |
+| Qwen2.5-0.5B, online round-to-nearest | 18.10 | 23.148 | **21.195** |
+| OLMo-2-0425-1B-Instruct (another family), online round-to-nearest | 17.188 | 20.843 | **18.953** |
+| Qwen2.5-1.5B, GPTQ checkpoint | 11.932 | 12.864 | **12.331** |
+
+What the simulation says and a rotation of 128 does not: the damage done by the INT8 activations (+0.42 / +0.63 on the two models) all but disappears (+0.01 / +0.04 on top of the rotated W4 weights); the effect on the 4-bit weights themselves
+depends on the block size without a clear rule (1.5B, W4 only: no rotation 13.512; blocks of 16 / 32 / 64 / 128 / 256: 13.550 / 13.710 / 13.184 / 13.600 / 13.540), so the block was fixed at 128, the group size of the kernels, rather than tuned on this model.
+`quantization="quantforge_w4a8"` rotates by default; `quantforge_w4a8_plain` is the old method (a different name because vLLM's compile cache is keyed by it, a switch that changes the graph must not be an environment variable);
+a rotated checkpoint says `"rotated": true` in its `quantization_config`. Not applicable to the GPTQ / AWQ W4A16 checkpoints of other people (their weights are not in the rotated basis).
+**Other models, and where the rotation hurts** (vLLM perplexity of the online round-to-nearest W4A8, wikitext-2, window 512; fp16 in the first column where the model fits the 6 GB card):
+
+| model | fp16 | no rotation (`_plain`) | rotated everywhere | rotated, early `down_proj` excluded (the default) |
+|---|--:|--:|--:|--:|
+| Qwen2.5-1.5B | 11.932 | 13.949 | 13.395 | **13.376** |
+| Qwen2.5-0.5B | 18.10 | 23.148 | 21.195 | 21.395 |
+| OLMo-2-0425-1B | 17.188 | 20.843 | 18.953 | 18.987 |
+| Phi-3.5-mini | - | 9.472 | 9.007 | **8.718** |
+| Qwen2.5-3B | - | 12.767 | - | **11.830** |
+| Llama-3.2-1B | 18.353 | 22.930 | 22.257 | **21.539** |
+| Llama-3.2-3B | - | 16.640 | **17.752** (worse) | 16.658 |
+
+The Llama-3.2-3B failure is one layer: the input of the `down_proj` of layer 1 has a token 530 times the median norm (a massive activation, the attention sink) and the rotation, which spreads that single channel over its block of 128, raises that layer's output error from 0.054 to 0.080 and the model's perplexity by 1.1 (rotating only that `down_proj` gives 17.71, rotating everything else 16.74). Nothing in the weights flags such a layer (column norms are ordinary), so the online method, which has no activations, leaves the `down_proj` of the first four decoder layers unrotated (`vllm_plugin._early_down_proj`): the seven models above are the evidence for that rule, not a proof for other families. Quantising with GPTQ has calibration data, so there the decision is made per layer (`gptq._rotation_helps`: the output error of the rotated and the plain quantisation on a few tokens of every window, including the one of largest norm) and the layers that stay plain are listed in `config.json` (`unrotated_layers`; Llama-3.2-3B: layer 1 `down_proj` and layer 23 `o_proj`): GPTQ W4A8 of Llama-3.2-3B 16.537 plain, 16.377 with the per-layer decision.
+
+**Groups of 64** (`quantization="quantforge_w4a8_g64"` online, or `make_w4a8_checkpoint.py --group 64`, the checkpoint carries `"group_size": 64`): the integer group scale of the format (1..16) is its coarse part, and halving the group helps: Qwen2.5-1.5B online 13.395 -> **13.186**; GPTQ checkpoint 12.331 -> **12.253** (the calibrated weights gain less). The INT8 kernel pays 2-3 % for the doubled scale / zero-point traffic (vLLM, 1.5B GPTQ checkpoint, tokens/s at 1 / 16 / 64 / 128 / 256 requests: 131 / 1958 / 5727 / 7390 / 9114 for group 128 against 128 / 1909 / 5624 / 7270 / 8964 for group 64, Marlin 131-141 / 1933-2090 / 5439-5847 / 7043-7242 / 7796-7875 in the two runs, which are noisy). Group 128 stays the default; groups of 32 compile and are exact but cost 4-10 % (CHANGELOG).
+
+Measured on two Qwen2.5 sizes and OLMo-2 1B only; speed at 128 requests and below is 3-4 % under the unrotated W4A8 (the table above).
+
 ### Mixture-of-experts models (`quantization="quantforge"`)
 
 A MoE layer is many small GEMMs with the same shape and different weights. The compiler gets one more feature for it (`ExpertBatchPass.cpp`, pipeline options
@@ -657,7 +698,7 @@ The generated text is identical to the one of vLLM's Marlin MoE on four prompts 
 
 ### Online W4A8 in vLLM (`quantization="quantforge_w4a8"`, experimental)
 
-An ordinary fp16 / bf16 checkpoint (no GPTQ needed) is quantised to W4A8 (round-to-nearest, `quant.w4a8_quantize`) while vLLM loads it: `LLM("Qwen/Qwen2.5-0.5B-Instruct", quantization="quantforge_w4a8", dtype="float16")`.
+An ordinary fp16 / bf16 checkpoint (no GPTQ needed) is quantised to W4A8 (round-to-nearest, `quant.w4a8_quantize`, after the Hadamard rotation of ["Hadamard rotation of W4A8"](#hadamard-rotation-of-w4a8-new-in-050); `quantforge_w4a8_plain` skips it, `quantforge_w4a8_g64` uses groups of 64) while vLLM loads it: `LLM("Qwen/Qwen2.5-0.5B-Instruct", quantization="quantforge_w4a8", dtype="float16")`.
 Every linear layer whose sizes are multiples of 128 calls `torch.ops.quantforge.w4a8_hybrid` (`w4a8_op.py`): above 16 rows the compiled W4A8 kernel on the INT8 tensor cores (the per-token activation quantisation is the compiled
 `_int8_quantize_tokens`; with an eager one the prefill was half as fast), up to 16 rows the W4A16 decode kernels (with K-folding), both from the same weight; the branch is inside the op, so `torch.compile` and CUDA graphs see none.
 Measured on vLLM 0.25.1 (RTX 4050; `benchmarks/vllm_prefill.py`: prefill of 16 prompts of 975 tokens, decode of 1 / 16 requests; tokens/s, best of 3):
@@ -688,7 +729,7 @@ that the prefill GEMMs run on the INT8 tensor cores; its costs are that the weig
 
 ### W4A8 checkpoints for vLLM (GPTQ quality, loads in seconds)
 
-`benchmarks/make_w4a8_checkpoint.py <model> <out_dir> --train <wikitext-2 train parquet>` quantises a Hugging Face model with the GPTQ of this format (`quantize_model_gptq(..., fmt="w4a8")`; `--rtn` for round-to-nearest) and writes it with
+`benchmarks/make_w4a8_checkpoint.py <model> <out_dir> --train <wikitext-2 train parquet>` quantises a Hugging Face model with the GPTQ of this format (`quantize_model_gptq(..., fmt="w4a8")`; `--rtn` for round-to-nearest; `--rotate` for the Hadamard rotation, decided per layer; `--group 64`) and writes it with
 `quantforge.w4a8_checkpoint.save_w4a8`: per decoder linear layer `weight` (int8 `[N, K/2]`, the `pack_k8` layout), `group_scale` / `group_zero` (int8 `[N, K/128]`), `w_scale` (f32 `[N]`), everything else dense fp16, and
 `quantization_config = {"quant_method": "quantforge_w4a8"}` in `config.json`. `LLM("out_dir", quantization="quantforge_w4a8")` then loads the quantised tensors as they are (the loader shards them like any other layer): no fp16 copy, no round-to-nearest
 step. Qwen2.5-3B (GPTQ, perplexity 12.54 against 13.47 for the online round-to-nearest): 1.99 GiB, **loads in 2 s** (25 s online), prefill 6678 tokens/s, decode 65 / 994 at 1 / 16 requests (compact mode), the same speed as the online path.
@@ -748,6 +789,7 @@ are handled, models whose `in_features` is not a multiple of 128 are rejected.
   compute bound and the compiler's mma loop reaches ~29 of the 44 TFLOP/s the hardware peaks at (Marlin ~37). The gap is not DRAM, tile choice or dequantisation
   arithmetic (ablated); a hand-written CUDA prototype that keeps B in registers like Marlin reaches 33-36 TFLOP/s when balanced (`PIPELINE.md`), closing it needs
   that layout (a change of the weight format), which is not done. The W4A8 path (INT8 tensor cores, measured schedules) is what beats Marlin from ~64 rows of GEMM and from 128 concurrent requests end to end (1.04 / 1.13 / 1.18x at 128 / 192 / 256), at W4A8 quality; at 1-32 rows of one GEMM it is 0.8-1.0x of Marlin (the INT8 kernel itself is on par; the activation quantisation and, at 1-16 rows, the decode kernel cost the rest).
+* W4A8 rotation: measured on Qwen2.5 (0.5B, 1.5B), OLMo-2 1B, Phi-3.5-mini and Llama-3.2 (1B, 3B) only; it is not a free win (rotated everywhere, Llama-3.2-3B gets 1.1 perplexity worse because of one massive-activation layer) and the online method relies on a rule (the `down_proj` of the first four layers stays unrotated) that seven models support, not prove. Use `quantforge_w4a8_plain` as the reference when trying a new family; the GPTQ path decides per layer from calibration data.
 * MoE: 4-bit silu-gated experts only, one model run end to end (see "Mixture-of-experts models"), 0.93-0.96 of Marlin MoE at 1-32 concurrent requests, 0.88 in prefill. Not supported: expert parallelism, AMD / Apple GPUs, GPUs older than sm_80, tensor-parallel
   runs were not tested on more than one GPU, act-order layers cannot be written by `save_gptq`. Only one GPU model was measured; the planners measure per GPU, a pack built on
   one GPU carries its decisions (other GPU models fall back to the rule-based schedules without a compiler).

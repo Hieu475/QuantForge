@@ -97,6 +97,48 @@ def gptq_quantize_weight(W: torch.Tensor, H: torch.Tensor, group_size: int = 128
 
 
 @torch.no_grad()
+def rotate_hessian(H: torch.Tensor, block: int = 128) -> torch.Tensor:
+    """Hessian of the inputs after the block-Hadamard rotation x -> x B (B block diagonal, blocks of `block`, symmetric orthonormal): B^T H B."""
+    from .w4a8_op import hadamard_matrix
+
+    n = H.shape[0] // block
+    Hm = hadamard_matrix(block, H.device)
+    return torch.einsum("pi,apbq,qj->aibj", Hm, H.float().reshape(n, block, n, block), Hm).reshape(H.shape)
+
+
+def _rotation_groups(targets: dict) -> list:
+    """Linears that share one input (q / k / v; gate / up) must agree on the rotation: lists of names, in `targets` order."""
+    groups, seen = [], {}
+    for n in targets:
+        key = n.replace("q_proj", "qkv").replace("k_proj", "qkv").replace("v_proj", "qkv").replace("gate_proj", "gate_up").replace("up_proj", "gate_up")
+        if key in seen:
+            groups[seen[key]].append(n)
+        else:
+            seen[key] = len(groups)
+            groups.append([n])
+    return groups
+
+
+@torch.no_grad()
+def _rotation_helps(members: list, group_size: int) -> bool:
+    """True when quantising `members` ([(weight [N, K], sample tokens [T, K])]) in the rotated basis gives the smaller output error on the sample tokens (round-to-nearest 4-bit
+    weights, per-token INT8 activations, squared error summed over the members). The sample holds the token of largest norm of every calibration window: a layer whose input has a
+    massive-activation token (Llama-3 `down_proj` of layer 1: 500x the median norm) is worse rotated, the rotation spreads that one channel over its whole block."""
+    from .w4a8_op import hadamard_matrix, rotate_weight
+
+    err = {False: 0.0, True: 0.0}
+    for W, X in members:
+        W, X = W.float(), X.float()
+        ref = X @ W.t()
+        for rot in (False, True):
+            Wq = quant.w4a8_dequantize(*quant.w4a8_quantize(rotate_weight(W) if rot else W, group_size), group_size)
+            Xr = (X.reshape(X.shape[0], -1, 128) @ hadamard_matrix(128, X.device)).reshape(X.shape) if rot else X
+            sx = (Xr.abs().amax(-1, keepdim=True) / 127).clamp_min(1e-8)
+            Xq = (Xr / sx).round().clamp(-127, 127) * sx
+            err[rot] += (Xq.half().float() @ Wq.t() - ref).square().sum().item()
+    return err[True] <= err[False]
+
+
 def gptq_quantize_weight_w4a8(W: torch.Tensor, H: torch.Tensor, group_size: int = 128, blocksize: int = 128, damp: float = 0.01):
     """GPTQ for the W4A8 format (``quant.w4a8_quantize``): the weight is divided by its per-channel scale (taken from the original
     weight, as round-to-nearest does) so that it lives in int8 steps, and every group of `group_size` columns gets an integer scale
@@ -187,7 +229,7 @@ def _find_layers(model: nn.Module) -> nn.ModuleList:
 def quantize_model_gptq(model: nn.Module, calib_ids: torch.Tensor, group_size: int = 128,
                         damp: float = 0.01, act_order: bool = False, blocksize: int = 128, clip: bool = False,
                         fuse: bool = True, device="cuda", verbose: bool = True, rtn: tuple = (),
-                        token_clip: float = 10.0, fmt: str = "int4") -> dict:
+                        token_clip: float = 10.0, fmt: str = "int4", rotate: bool = False) -> dict:
     """GPTQ-quantise every Linear inside the decoder layers of `model` (fp16, e.g. loaded on the CPU) to
     INT4 and replace them with :class:`QuantLinear`. ``calib_ids`` is ``[nsamples, seqlen]`` token ids
     (see :func:`calibration_ids`); the ``lm_head`` / embeddings are left alone (use
@@ -204,8 +246,12 @@ def quantize_model_gptq(model: nn.Module, calib_ids: torch.Tensor, group_size: i
     with plain round-to-nearest instead of GPTQ (see the note on massive-activation layers in the blog / README).
     ``fmt="w4a8"`` produces :class:`W4A8Linear` layers (INT4 weights with integer group scale and zero point, see ``gptq_quantize_weight_w4a8``;
     layers whose sizes are not multiples of 128 stay dense; ``act_order`` / ``clip`` are not available there).
+    ``rotate`` (``fmt="w4a8"`` only): quantise in the block-Hadamard basis (`w4a8_op.rotate_weight`; the layer's Hessian is rotated with it), the layers then rotate their
+    input (``W4A8Linear.rotate``) and the checkpoint is marked rotated.
     Returns ``{"quantized": n, "seconds": s, "fused_qkv": n, "fused_mlp": n, "act_order": n}``."""
     t0 = time.time()
+    if rotate and fmt != "w4a8":
+        raise ValueError("rotate is available for fmt='w4a8' only")
     model.config.use_cache = False
     layers = _find_layers(model)
     # everything outside the decoder layers (embeddings, rotary, final norm, head) runs on the GPU; the layers
@@ -251,11 +297,15 @@ def quantize_model_gptq(model: nn.Module, calib_ids: torch.Tensor, group_size: i
         hess = {n: torch.zeros(m.in_features, m.in_features, device=device) for n, m in targets.items()}
 
         ratio = {}                              # largest token norm / median token norm seen at each Linear input
+        samples = {n: [] for n in targets} if (rotate and fmt == "w4a8") else None     # a few tokens of every window (the two of largest norm, four random) for the rotation decision
 
         def make_hook(n):
             def hook(_, args):
                 x = args[0].reshape(-1, args[0].shape[-1]).float()
                 nrm = x.norm(dim=1)
+                if samples is not None:
+                    pick = torch.cat([nrm.topk(min(2, nrm.numel())).indices, torch.randint(0, nrm.numel(), (4,), device=x.device)])
+                    samples[n].append(x[pick].detach().clone())
                 ratio[n] = max(ratio.get(n, 0.0), (nrm.max() / nrm.median().clamp(min=1e-6)).item())
                 if token_clip > 0:
                     cap = token_clip * nrm.median().clamp(min=1e-6)
@@ -271,16 +321,35 @@ def quantize_model_gptq(model: nn.Module, calib_ids: torch.Tensor, group_size: i
         for h in handles:
             h.remove()
         rtn_set = set(rtn)
+        rot_here = {n: rotate for n in targets}
+        if samples is not None:
+            for grp in _rotation_groups(targets):
+                use = _rotation_helps([(targets[n].weight.data.to(device), torch.cat(samples[n])) for n in grp], group_size)
+                for n in grp:
+                    rot_here[n] = use
+                    if not use:
+                        stats.setdefault("unrotated", []).extend(f"{li}.{n}" for n in grp)
+            del samples
         for n, m in targets.items():
+            rotate_n = rot_here[n]
             if fmt == "w4a8":
                 if m.in_features % 128 or m.out_features % 128:
                     continue                                    # stays dense (the kernel needs multiples of 128)
+                from .w4a8_op import rotate_weight
+
                 if f"{li}.{n}" in rtn_set:
-                    ql = W4A8Linear.from_linear(m, device)
+                    if rotate_n:
+                        packed, gs, zp, sw = quant.w4a8_quantize(rotate_weight(m.weight.data.to(device)), group_size)
+                        ql = W4A8Linear(packed, gs, zp, sw, None if m.bias is None else m.bias.data.to(device, torch.float16))
+                    else:
+                        ql = W4A8Linear.from_linear(m, device, group=group_size)
                 else:
-                    packed, gs, zp, sw = gptq_quantize_weight_w4a8(m.weight.data.to(device), hess[n], group_size, blocksize, damp)
+                    W = m.weight.data.to(device)
+                    packed, gs, zp, sw = (gptq_quantize_weight_w4a8(rotate_weight(W), rotate_hessian(hess[n]), group_size, blocksize, damp) if rotate_n
+                                          else gptq_quantize_weight_w4a8(W, hess[n], group_size, blocksize, damp))
                     bias = None if m.bias is None else m.bias.data.to(device, torch.float16)
                     ql = W4A8Linear(packed, gs, zp, sw, bias)
+                ql.rotate = rotate_n
                 parent = layer.get_submodule(n.rsplit(".", 1)[0]) if "." in n else layer
                 setattr(parent, n.rsplit(".", 1)[-1], ql)
                 stats["quantized"] += 1
