@@ -36,6 +36,16 @@ def load_config(model: str) -> dict:
     return json.loads(Path(hf_hub_download(model, "config.json")).read_text())
 
 
+def moe_dims(cfg: dict, tp: int = 1):
+    """``(experts, top_k, hidden, expert_intermediate)`` per tensor-parallel rank of a mixture-of-experts config, else None."""
+    cfg = cfg.get("text_config", cfg)
+    E = cfg.get("num_experts") or cfg.get("num_local_experts") or cfg.get("n_routed_experts")
+    if not E:
+        return None
+    I = cfg.get("moe_intermediate_size") or cfg.get("intermediate_size")
+    return int(E), int(cfg.get("num_experts_per_tok") or cfg.get("top_k") or 2), int(cfg["hidden_size"]), int(I) // tp
+
+
 def layer_shapes(cfg: dict, tp: int = 1) -> list[tuple[str, int, int, bool]]:
     """``(name, K, N, has_bias)`` of the four GEMMs of a decoder layer, per tensor-parallel rank (fused qkv and gate/up, as vLLM runs them)."""
     cfg = cfg.get("text_config", cfg)
@@ -43,14 +53,31 @@ def layer_shapes(cfg: dict, tp: int = 1) -> list[tuple[str, int, int, bool]]:
     nh = cfg["num_attention_heads"]
     nkv = cfg.get("num_key_value_heads", nh)
     hd = cfg.get("head_dim") or h // nh
-    inter = cfg["intermediate_size"]
+    moe = moe_dims(cfg, tp)
+    inter = cfg.get("shared_expert_intermediate_size") or cfg.get("intermediate_size") or (moe[3] * tp if moe else 0)
     mt = cfg.get("model_type", "")
     qkv_bias = bool(cfg.get("attention_bias", mt.startswith("qwen2")))
     out = [("qkv", h, (nh + 2 * nkv) * hd // tp, qkv_bias),
-           ("o", nh * hd // tp, h, False),
-           ("gate_up", h, 2 * inter // tp, bool(cfg.get("mlp_bias", False))),
-           ("down", inter // tp, h, bool(cfg.get("mlp_bias", False)))]
+           ("o", nh * hd // tp, h, False)]
+    # a mixture-of-experts layer's experts run through the grouped kernels (`sweep_moe`); a dense MLP stays only when the model has one next to it
+    # (shared experts, dense layers of another width)
+    if moe is None or cfg.get("shared_expert_intermediate_size") or (cfg.get("intermediate_size") and cfg["intermediate_size"] != moe[3] * tp):
+        out += [("gate_up", h, 2 * inter // tp, bool(cfg.get("mlp_bias", False))),
+                ("down", inter // tp, h, bool(cfg.get("mlp_bias", False)))]
     return out
+
+
+def sweep_moe(dims, group: int = 128, log=print) -> None:
+    """The grouped kernels of a mixture-of-experts layer for every token bucket (`moe.prepare`)."""
+    from . import moe
+
+    E, k, H, I = dims
+    if H % group or I % group or I % 128 or H % 128:
+        log(f"  moe E={E} H={H} I={I}: sizes are not multiples of 128 / the group size, no grouped kernel")
+        return
+    t0 = time.time()
+    moe.prepare(E, H, I, k, group)
+    log(f"  moe     E={E:4d} top-{k} H={H:6d} I={I:6d}: {time.time() - t0:5.1f} s")
 
 
 def sweep_layers(shapes, group: int = 128, rows=ROWS, log=print) -> None:
@@ -141,6 +168,8 @@ def cmd_record(a) -> None:
     from . import torch_ops  # noqa: F401
 
     sweep_layers([tuple(x) for x in json.loads(a.shapes)], a.group, log=lambda s: print(s, flush=True))
+    for d in json.loads(a.moe):
+        sweep_moe(tuple(d), a.group, log=lambda s: print(s, flush=True))
     if a.w4a8:
         sweep_w4a8([tuple(x) for x in json.loads(a.shapes)], log=lambda s: print(s, flush=True))
 
@@ -156,10 +185,15 @@ def cmd_build(a) -> None:
 
     models = []
     shapes = []
+    moes = []
     for m in a.model:
         cfg = load_config(m)
         for tp in a.tp:
             sh = layer_shapes(cfg, tp)
+            md = moe_dims(cfg, tp)
+            if md and list(md) not in moes:
+                moes.append(list(md))
+                print(f"{m} (tp={tp}): mixture of experts E={md[0]} top-{md[1]} H={md[2]} I={md[3]}", flush=True)
             print(f"{m} (tp={tp}): " + ", ".join(f"{n} {K}x{N}" for n, K, N, _ in sh), flush=True)
             shapes += sh
         models.append(m)
@@ -173,8 +207,11 @@ def cmd_build(a) -> None:
     # this process, so a recording made here would miss them: pass 2 runs in a fresh process with every plan cached and records everything.
     print("pass 1: plans", flush=True)
     sweep_layers(uniq, a.group, log=lambda s: print(s, flush=True))
+    for d in moes:
+        sweep_moe(tuple(d), a.group, log=lambda s: print(s, flush=True))
     print("pass 2: recording kernels", flush=True)
-    r = subprocess.run([sys.executable, "-m", "quantforge.pack", "_record", "--out", str(out), "--group", str(a.group), "--shapes", json.dumps(uniq)] + (["--w4a8"] if a.w4a8 else []))
+    r = subprocess.run([sys.executable, "-m", "quantforge.pack", "_record", "--out", str(out), "--group", str(a.group), "--shapes", json.dumps(uniq),
+                        "--moe", json.dumps(moes)] + (["--w4a8"] if a.w4a8 else []))
     if r.returncode:
         raise SystemExit(r.returncode)
     n = _pack_plans_from_cache(out, uniq, a.group)
@@ -205,6 +242,12 @@ def cmd_check(a) -> None:
         f"    for tp in {a.tp!r}:\n"
         "        shapes += pack.layer_shapes(pack.load_config(m), tp)\n"
         f"pack.sweep_layers(shapes, {a.group}, rows=tuple(range(1, {a.max_rows + 1})) + pack.ROWS)\n"
+        f"for m in {a.model!r}:\n"
+        f"    for tp in {a.tp!r}:\n"
+        "        d = pack.moe_dims(pack.load_config(m), tp)\n"
+        "        if d:\n"
+        "            try: pack.sweep_moe(d, " + str(a.group) + ")\n"
+        "            except Exception as e: torch_ops.PACK_MISSES.append(('moe', d, type(e).__name__, str(e)[:80]))\n"
         f"if {a.w4a8!r}:\n"
         "    from quantforge import w4a8_op\n"
         f"    pack.sweep_w4a8(shapes, rows=tuple(range(1, {a.max_rows + 1})) + pack.ROWS)\n"
@@ -217,26 +260,41 @@ def cmd_check(a) -> None:
     sys.exit(r.returncode)
 
 
+def _cuda_home_for(torch_cuda: str, given: str | None) -> str:
+    """The toolkit to compile the runtime with: the one named by ``--cuda-home`` / ``CUDA_HOME``, else an installed toolkit
+    that matches the CUDA of this torch (``/usr/local/cuda-12.8`` for a cu128 torch), else ``/usr/local/cuda``."""
+    if given:
+        return given
+    if os.environ.get("CUDA_HOME"):
+        return os.environ["CUDA_HOME"]
+    for cand in (f"/usr/local/cuda-{torch_cuda}", f"/usr/local/cuda-{torch_cuda.split('.')[0]}"):
+        if Path(cand, "bin", "nvcc").exists():
+            return cand
+    return "/usr/local/cuda"
+
+
 def cmd_ext(a) -> None:
     """Build the C++ torch runtime once for this torch / CUDA / Python and store it in the pack (hosts without nvcc / a compiler then load it)."""
     import shutil
     import tempfile
 
     import torch
-    from torch.utils import cpp_extension
 
     from .e2e import ext_tag
+
+    cuda = _cuda_home_for(torch.version.cuda or "", a.cuda_home)
+    os.environ["CUDA_HOME"] = cuda                         # torch reads it when cpp_extension is imported
+    from torch.utils import cpp_extension
 
     out = Path(a.out).resolve() / "ext" / ext_tag()
     out.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("TORCH_CUDA_ARCH_LIST", a.arch)
     rt = Path(__file__).resolve().parent / "runtime"
-    cuda = os.environ.get("CUDA_HOME", "/usr/local/cuda")
     with tempfile.TemporaryDirectory() as tmp:
-        cpp_extension.load(name="quantforge_rt", sources=[str(rt / "torch_runtime.cpp"), str(rt / "kfold_reduce.cu")], with_cuda=True,
+        cpp_extension.load(name="quantforge_rt", sources=[str(rt / "torch_runtime.cpp"), str(rt / "kfold_reduce.cu"), str(rt / "moe_kernels.cu")], with_cuda=True,
                            extra_include_paths=[f"{cuda}/include"], build_directory=tmp, verbose=False)
         shutil.copy2(Path(tmp) / "quantforge_rt.so", out / "quantforge_rt.so")
-    print(f"{out / 'quantforge_rt.so'}  (TORCH_CUDA_ARCH_LIST={os.environ['TORCH_CUDA_ARCH_LIST']}, torch {torch.__version__})")
+    print(f"{out / 'quantforge_rt.so'}  (TORCH_CUDA_ARCH_LIST={os.environ['TORCH_CUDA_ARCH_LIST']}, torch {torch.__version__}, CUDA toolkit {cuda})")
 
 
 def cmd_archive(a) -> None:
@@ -281,6 +339,27 @@ def cmd_install(a) -> None:
                     shutil.copy2(f, t)
     n = len(list((dest / "kernels").glob("*.so")))
     print(f"installed into {dest}: {n} kernels in total")
+    _report_ext(dest, build=a.build_ext)
+
+
+def _report_ext(dest: Path, build: bool = False) -> None:
+    """Say whether the C++ runtime of this torch is in the pack; with ``build`` and a toolkit, build it now."""
+    try:
+        import torch
+
+        from .e2e import ext_tags
+    except Exception:  # noqa: BLE001 - torch missing: nothing to say
+        return
+    if any((dest / "ext" / t / "quantforge_rt.so").exists() for t in ext_tags()):
+        print("the C++ runtime for this torch is in the pack")
+        return
+    have = sorted(p.name for p in (dest / "ext").glob("*") if p.is_dir()) if (dest / "ext").exists() else []
+    print(f"the pack has no C++ runtime for this torch ({ext_tags()[0]}); it has: {', '.join(have) or 'none'}.")
+    if build:
+        cmd_ext(argparse.Namespace(out=str(dest), arch="8.0;8.6;8.9+PTX", cuda_home=None))
+    else:
+        print("QuantForge still works (a Python op, a little slower per call). To build it, once, with a CUDA toolkit installed:\n"
+              f"  quantforge-pack ext --out {dest}      (or rerun install with --build-ext)")
 
 
 def main(argv=None) -> None:
@@ -298,13 +377,16 @@ def main(argv=None) -> None:
     ins = sub.add_parser("install", help="unpack a pack archive (file or URL) into ~/.cache/quantforge/pack")
     ins.add_argument("source")
     ins.add_argument("--dest", help="another directory (then point QUANTFORGE_PACK at it)")
+    ins.add_argument("--build-ext", action="store_true", help="when the pack has no C++ runtime for this torch, build it now (needs a CUDA toolkit)")
     rc = sub.add_parser("_record", help=argparse.SUPPRESS)
     rc.add_argument("--out", required=True)
     rc.add_argument("--group", type=int, default=128)
     rc.add_argument("--shapes", required=True)
+    rc.add_argument("--moe", default="[]")
     rc.add_argument("--w4a8", action="store_true")
     e = sub.add_parser("ext", help="build the C++ torch runtime for this torch into the pack")
     e.add_argument("--out", required=True)
+    e.add_argument("--cuda-home", help="CUDA toolkit to compile with (default: CUDA_HOME, or an installed toolkit matching the CUDA of this torch)")
     e.add_argument("--arch", default="8.0;8.6;8.9+PTX", help="TORCH_CUDA_ARCH_LIST of the one CUDA kernel of the runtime")
     c = sub.add_parser("check", help="run every row count with JIT off and fail on a dense fallback")
     c.add_argument("pack")
