@@ -40,8 +40,35 @@ for _r in _MID_ROWS:
     _CANDIDATES[_r] = []          # candidates come from `_mid_candidates`
 
 
+# 96 .. 256 rows on a grid with fewer blocks than the GPU has SMs (`underfilled`: narrow N on a large GPU): narrower column blocks give the grid more
+# blocks. (block-tile-m, block-tile-n, warp-tile-m, warp-tile-n, block-tile-k), the winners of `benchmarks/splitk_probe.py` on an RTX 3090 (82 SMs),
+# where the 128-column rule left most SMs idle: the time stayed flat from 128 to 256 rows (8960 x 1536: 264 us, Marlin 74 .. 123).
+_MID_NARROW64 = [(64, 64, 32, 32, 64), (64, 32, 32, 16, 64)]
+_MID_NARROW32 = [(32, 64, 16, 32, 64), (32, 64, 32, 16, 64), (32, 32, 16, 16, 128)]
+
+
 def _mid_candidates(rows: int) -> list:
     return (_MID_BM64 if rows % 64 == 0 else []) + _MID_BM32
+
+
+def _narrow_candidates(rows: int) -> list:
+    return (_MID_NARROW64 if rows % 64 == 0 else []) + _MID_NARROW32
+
+
+def _opts_narrow(bm: int, bn: int, wm: int, wn: int, bk: int) -> str:
+    return f"block-tile-m={bm} warp-tile-m={wm} warp-tile-n={wn} block-tile-n={bn} smem-stages=1 prefetch-distance=1 block-tile-k={bk}"
+
+
+def underfilled(rows: int, K: int, N: int, device: Optional[int] = None) -> bool:
+    """96 .. 256 rows whose rule-based grid has fewer blocks than the GPU has SMs: each block then walks the whole K while SMs are idle."""
+    if rows not in _MID_ROWS or N % 128 or not torch.cuda.is_available():
+        return False
+    from . import torch_ops
+    from .e2e import tile_sizes
+
+    bm, bn, _ = tile_sizes(torch_ops._mid_opts(rows, K, N))
+    device = torch.cuda.current_device() if device is None else device
+    return -(-rows // bm) * -(-N // bn) < torch.cuda.get_device_properties(device).multi_processor_count
 
 
 def _opts(rows: int, wm: int, wn: int, bk: int) -> str:
@@ -56,8 +83,9 @@ def _opts16(bn: int, wn: int, bk: int) -> str:
     return f"decode=true block-tile-n={bn} warp-tile-n={wn} block-tile-k={bk} smem-stages=1 prefetch-distance=1"
 
 
-def _key(rows: int, K: int, N: int, gpu: str) -> str:
-    return f"tile{_KEY_VERSION}|{gpu}|r{rows}|K{K}|N{N}"
+def _key(rows: int, K: int, N: int, gpu: str, narrow: bool = False) -> str:
+    # "n": decided with the narrow candidates too (underfilled grids). A separate key, so plans without it (older packs) stay usable.
+    return f"tile{_KEY_VERSION}{'n' if narrow else ''}|{gpu}|r{rows}|K{K}|N{N}"
 
 
 def _gpu(device: Optional[int] = None) -> str:
@@ -71,7 +99,10 @@ def lookup(rows: int, K: int, N: int) -> Optional[str]:
         return None
     from . import autotune as at
 
-    v = at._load().get(_key(rows, K, N, _gpu()))
+    cache, gpu = at._load(), _gpu()
+    v = cache.get(_key(rows, K, N, gpu, True)) if underfilled(rows, K, N) else None
+    if v is None:
+        v = cache.get(_key(rows, K, N, gpu))
     if v == "default":
         from . import torch_ops
 
@@ -90,7 +121,8 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
     from . import torch_ops
     from .e2e import W4A16Gemm, _toolchain_available, pack_int4
 
-    key = _key(rows, K, N, _gpu(device))
+    narrow = underfilled(rows, K, N, device)
+    key = _key(rows, K, N, _gpu(device), narrow)
     cache = at._load()
     if key in cache:
         return cache[key] or None
@@ -121,6 +153,8 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
     if rows in _MID_ROWS:
         cands = [_opts_mid(*c) for c in _mid_candidates(rows) if K % c[3] == 0]
         cands.append(torch_ops._prefill_opts(rows, K, N))                 # the 128-row default tile
+        if narrow:
+            cands += [_opts_narrow(*c) for c in _narrow_candidates(rows) if K % c[4] == 0 and N % c[1] == 0]
     else:
         cands = [_opts(rows, wm, wn, bk) for wm, wn, bk in _CANDIDATES[rows] if K % bk == 0 and wm <= rows]
     for opts in cands:

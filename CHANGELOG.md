@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* W4A16 at 96..256 rows on narrow outputs of a large GPU: first run on an RTX 3090 (sm_86, 82 SMs) showed a time that stayed flat from 128 to 256 rows (8960 x 1536: 264 us, Marlin 74..123; vLLM Qwen2.5-1.5B at 128 requests 0.58x of Marlin). Cause: the 128-column rule gives 24..48 blocks, fewer than the SMs, and every block walks the whole K (`benchmarks/splitk_probe.py`: 1.2-3.4x from more blocks on N <= 2048, 1.00-1.11x on the N = 17920 control). `tile_plan` now adds 32 / 64-column candidates for such grids (`underfilled`: fewer blocks than SMs) and `preplan` measures those rows at load time; the decisions use their own cache key, so older packs stay usable. On the RTX 4050 only very narrow layers qualify (1536 x 896 at 128 rows through the op: 30.1 -> 19.6 us, Marlin 21.6-23.0). Not yet re-measured on the 3090. Split-K above 64 rows is not wired into the planner (the probe suggests it matters for long K); `W4A16GemmAtomic` accepts up to 256 rows for the probe.
+* `benchmarks/mma_peak.cu` builds and runs for architectures below sm_89 (the FP8 kernel is skipped).
+
 ## 0.5.0 - 2026-11-23
 
 Mixture-of-experts support, extensions for many torch / Python versions.

@@ -120,7 +120,9 @@ def preplan(K: int, N: int, group_size: int) -> None:
         return
     from . import tile_plan
 
-    mid = tile_plan._MID_ROWS if os.environ.get("QUANTFORGE_PLAN_MID") == "1" else ()      # 96..256 rows: planned when a pack is built (many kernels)
+    # 96..256 rows (many kernels): planned when a pack is built, and for the layers whose rule-based grid leaves SMs idle (narrow N on a large GPU)
+    every = os.environ.get("QUANTFORGE_PLAN_MID") == "1"
+    mid = tuple(r for r in tile_plan._MID_ROWS if every or tile_plan.underfilled(r, K, N))
     for rows in (16, 32, 64) + tuple(mid):      # the tile of the plain kernel first: the atomic plans are measured against it
         try:
             tile_plan.plan_tile(rows, K, N, group_size=group_size)

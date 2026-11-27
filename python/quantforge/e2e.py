@@ -1081,8 +1081,8 @@ class W4A16GemmAtomic:
     def build(cls, M: int, K: int, N: int, group_size: int = 128, split_k: int = 2, workdir=None, chip: str = "sm_80",
               pipeline_opts: str = "", valid_rows: int = 0) -> "W4A16GemmAtomic":
         _check_shape(M, K, N, tile_sizes(pipeline_opts))
-        if M > 64 or split_k < 2 or K % (split_k * group_size):
-            raise ValueError("W4A16GemmAtomic: M <= 64, split_k >= 2 and K a multiple of split_k * group_size")
+        if M > 256 or split_k < 2 or K % (split_k * group_size):     # the planner uses M <= 64; more rows: benchmarks/splitk_probe.py
+            raise ValueError("W4A16GemmAtomic: M <= 256, split_k >= 2 and K a multiple of split_k * group_size")
         if valid_rows:
             if not 0 < valid_rows < M:
                 raise ValueError("valid_rows must satisfy 0 < valid_rows < M")
