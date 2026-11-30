@@ -68,6 +68,28 @@ def test_dense_fallback_matches_the_kernel(activation):
     assert (got.float() - want.float()).abs().max().item() < 2e-2 * want.float().abs().max().item() + 1e-2, activation
 
 
+def test_pack_exports_every_decision(tmp_path, monkeypatch):
+    """Every kind of decision a planner caches for a shape goes into the pack. One that is left out breaks the pack: its kernels are recorded as decided,
+    and without the plan the op asks for others (the pipeline-depth stage did exactly that when it was added)."""
+    from quantforge import atomic_plan, int8_plan, kfold, pack, tile_plan
+
+    gpu, K, N = "Some_GPU", 512, 1024
+    keys = [tile_plan._key(rows, K, N, gpu, narrow) for rows in (16, 32, 160) for narrow in (False, True)]
+    keys += [tile_plan._pipe_key(rows, K, N, gpu) for rows in (16, 32, 160)]
+    keys += [int8_plan._key(rows, K, N, gpu) for rows in (32, 256)]
+    keys += [f"atomic{atomic_plan._KEY_VERSION}|{gpu}|g128|K{K}|N{N}", f"atomic{atomic_plan._KEY_VERSION}|{gpu}|g128|r64|K{K}|N{N}",
+             f"kfold{kfold._KEY_VERSION}|{gpu}|k4|g128|K{K}|N{N}"]
+    other_shape = tile_plan._pipe_key(32, K, 2 * N, gpu)
+    cache = tmp_path / "tune.json"
+    cache.write_text(json.dumps({k: f"decision of {k}" for k in keys + [other_shape]}))
+    monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(cache))
+    monkeypatch.setattr("quantforge.autotune._pack_plans", dict)
+    monkeypatch.setattr(tile_plan, "padded_rule", lambda *a: False)
+    assert pack._pack_plans_from_cache(tmp_path, [("layer", K, N, False)], 128) == len(set(keys))
+    exported = json.loads((tmp_path / "plans.json").read_text())
+    assert set(exported) == set(keys) and all(exported[k] == f"decision of {k}" for k in keys)
+
+
 def test_op_serves_a_shape_that_is_not_in_any_pack_with_the_dense_fallback(tmp_path, monkeypatch):
     _require_gpu()
     import quantforge.torch_ops as qt

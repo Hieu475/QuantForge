@@ -147,7 +147,8 @@ def sweep_w4a8(shapes, rows=ROWS, log=print, modes=("dual", "compact")) -> None:
 
 
 def _pack_plans_from_cache(dest: Path, shapes, group: int) -> int:
-    """Copy the planner decisions (fold factors, atomic plans) of these shapes from the autotune cache into the pack."""
+    """Copy every planner decision of these shapes from the autotune cache into the pack. A kind of decision left out here is a broken pack: the kernels
+    are recorded as decided, and on a machine without the plan the op asks for others, which the pack does not have (`test_pack_exports_every_decision`)."""
     from . import autotune as at
 
     cache = at._load()
@@ -156,7 +157,7 @@ def _pack_plans_from_cache(dest: Path, shapes, group: int) -> int:
         for k, v in cache.items():
             if k.startswith(("kfold", "atomic")) and f"|g{group}|" in k and k.endswith(f"|K{K}|N{N}"):
                 keep[k] = v
-            elif k.startswith("tile") and k.endswith(f"|K{K}|N{N}"):       # per-shape tile schedules (group independent)
+            elif k.startswith(("tile", "pipe")) and k.endswith(f"|K{K}|N{N}"):       # per-shape tile and pipeline-depth schedules (group independent)
                 keep[k] = v
     old = {}
     if (dest / "plans.json").exists():
