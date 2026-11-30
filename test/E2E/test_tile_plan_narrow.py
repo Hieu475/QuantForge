@@ -1,4 +1,4 @@
-"""96..256 rows on an underfilled grid (fewer blocks than SMs: narrow N on a large GPU): the narrow-column-block candidates of `tile_plan` are
+"""32..256 rows on an underfilled grid (few blocks per SM: narrow N on a large GPU): the narrow-column-block candidates of `tile_plan` are
 correct in every kernel the op builds from `default_opts`, the planner adds them only there, and plans without them (older packs) stay usable."""
 import sys
 from pathlib import Path
@@ -21,7 +21,7 @@ def _narrow(rows):
     return [tile_plan._opts_narrow(*c) for c in tile_plan._narrow_candidates(rows)]
 
 
-@pytest.mark.parametrize("rows,index", [(r, i) for r, n in ((96, 3), (128, 5), (256, 5)) for i in range(n)])
+@pytest.mark.parametrize("rows,index", [(r, i) for r, n in ((32, 3), (64, 5), (96, 3), (128, 5), (256, 5)) for i in range(n)])
 def test_narrow_candidate_through_the_op(rows, index, monkeypatch):
     """f16-store kernel (with and without bias), the f32 overwrite path with SiLU and SwiGLU, through the registered torch op."""
     _require_gpu()
@@ -75,9 +75,75 @@ def test_underfilled_depends_on_the_sm_count(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_: Props)
     assert tile_plan.underfilled(128, 8960, 1536) and tile_plan.underfilled(256, 1536, 2048)
     assert not tile_plan.underfilled(128, 1536, 17920)      # 280 blocks
-    assert not tile_plan.underfilled(64, 1536, 1536)        # the 17..64-row kernels have their own planners
+    assert tile_plan.underfilled(32, 3584, 3584) and tile_plan.underfilled(64, 18944, 3584)   # 28 blocks
+    assert tile_plan.underfilled(192, 3584, 3584)           # 84 blocks: just over one per SM, and slow on the RTX 3090
+    assert not tile_plan.underfilled(32, 3584, 37888)       # 296 blocks
+    assert not tile_plan.underfilled(16, 3584, 3584)        # the decode tile has its own planner
     Props.multi_processor_count = 20
-    assert not tile_plan.underfilled(128, 8960, 1536)       # 24 blocks fill 20 SMs
+    assert not tile_plan.underfilled(192, 3584, 3584)       # 84 blocks are plenty for 20 SMs
+
+
+def test_atomic_limits_grow_with_the_sm_count(monkeypatch):
+    _require_gpu()
+    from quantforge import atomic_plan
+
+    class Props:
+        multi_processor_count = 20
+
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_: Props)
+    assert atomic_plan.sm_scale() == 1.0
+    Props.multi_processor_count = 8
+    assert atomic_plan.sm_scale() == 1.0                    # a small GPU keeps the measured limits
+    Props.multi_processor_count = 82
+    assert atomic_plan.sm_scale() == pytest.approx(4.1)
+    assert 4608 <= atomic_plan.MAX_N * atomic_plan.sm_scale()
+
+
+@pytest.mark.parametrize("rows,kk,split,tile", [(32, 3584, 4, (32, 16, 64)), (64, 3584, 4, (32, 16, 64)), (32, 3584, 7, (64, 32, 64)),
+                                                (16, 18944, 4, (64, 16, 128))])          # 16 rows: only K >= 2.5 N
+def test_atomic_plan_of_a_wide_layer_through_the_op(rows, kk, split, tile, monkeypatch, tmp_path):
+    """N = 3584 (beyond the 20-SM limits) with the many-block grids of a large GPU: the op takes the cached split-K plan and is correct."""
+    _require_gpu()
+    import quantforge.torch_ops as qt
+    from quantforge import atomic_plan, autotune, tile_plan
+    from quantforge.e2e import W4A16GemmAtomic
+
+    if not qt.CPP_RUNTIME:
+        pytest.skip("the split-K path is in the C++ runtime")
+    nn = 3584
+    monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
+    monkeypatch.delenv("QUANTFORGE_NO_ATOMIC", raising=False)
+    monkeypatch.setattr(autotune, "_pack_plans", dict)
+    opts = atomic_plan.tile_opts(*tile, rows)
+    gpu = tile_plan._gpu()
+    key = f"atomic{atomic_plan._KEY_VERSION}|{gpu}|g{G}|" + (f"r{rows}|" if rows > 16 else "") + f"K{kk}|N{nn}"
+    autotune._store({key: f"{split}|{opts}"})
+    monkeypatch.setattr(atomic_plan, "sm_scale", lambda *_: 4.1)
+    built = []
+    real = W4A16GemmAtomic.build.__func__
+
+    def spy(c, *a, **kw):
+        built.append(kw.get("pipeline_opts", ""))
+        return real(c, *a, **kw)
+
+    monkeypatch.setattr(W4A16GemmAtomic, "build", classmethod(spy))
+    g = torch.Generator(device="cuda").manual_seed(rows + split)
+    q = torch.randint(0, 16, (kk, nn), device="cuda", dtype=torch.int8, generator=g)
+    scale = (torch.rand(kk // G, nn, device="cuda", generator=g) * 0.02 + 0.002).half()
+    zero = torch.randint(6, 10, (kk // G, nn), device="cuda", dtype=torch.int8, generator=g)
+    x = torch.randn(rows, kk, device="cuda", generator=g).half()
+    bias = torch.randn(nn, device="cuda", generator=g).half()
+    ref = x.float() @ dequant_reference(q, scale, zero).float()
+    qt.clear_cache()
+    try:
+        before = qt.DENSE_FALLBACKS
+        for b in (None, bias):
+            y = torch.ops.quantforge.w4a16_gemm(x, pack_int4(q), scale, zero, G, b, "none").float()
+            want = ref if b is None else ref + b.float()
+            assert (y - want).abs().max() < 2e-3 * want.abs().max() + 1e-2
+        assert built == [opts] and qt.DENSE_FALLBACKS == before
+    finally:
+        qt.clear_cache()
 
 
 def test_lookup_prefers_the_narrow_plan_and_keeps_older_plans(monkeypatch, tmp_path):

@@ -78,6 +78,8 @@ def clear_cache() -> None:
     with _lock:
         _kernels.clear()
         _kernels_f16.clear()
+        _kernels_atomic.clear()      # keyed by shape only: a kernel of an earlier plan must not outlive the reset
+        _kernels_fold.clear()
     if _cpp is not None:
         _cpp.clear_kernels()
 

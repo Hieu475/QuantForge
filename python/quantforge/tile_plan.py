@@ -40,9 +40,13 @@ for _r in _MID_ROWS:
     _CANDIDATES[_r] = []          # candidates come from `_mid_candidates`
 
 
-# 96 .. 256 rows on a grid with fewer blocks than the GPU has SMs (`underfilled`: narrow N on a large GPU): narrower column blocks give the grid more
+# 32 .. 256 rows on a grid with few blocks for the GPU's SMs (`underfilled`: narrow N on a large GPU): narrower column blocks give the grid more
 # blocks. (block-tile-m, block-tile-n, warp-tile-m, warp-tile-n, block-tile-k), the winners of `benchmarks/splitk_probe.py` on an RTX 3090 (82 SMs),
 # where the 128-column rule left most SMs idle: the time stayed flat from 128 to 256 rows (8960 x 1536: 264 us, Marlin 74 .. 123).
+# "Fewer blocks than SMs" was too strict: 84 blocks on 82 SMs took 152 us at 192 rows (3584 x 3584) against 84 us for the 140 blocks of 160 rows,
+# and the probe still gained 1.2 - 1.25x at 1.4 - 2.2 blocks per SM. The planner measures and keeps the rule unless a candidate beats it.
+_NARROW_ROWS = (32, 64) + _MID_ROWS
+NARROW_BLOCKS_PER_SM = 3
 _MID_NARROW64 = [(64, 64, 32, 32, 64), (64, 32, 32, 16, 64)]
 _MID_NARROW32 = [(32, 64, 16, 32, 64), (32, 64, 32, 16, 64), (32, 32, 16, 16, 128)]
 
@@ -60,15 +64,15 @@ def _opts_narrow(bm: int, bn: int, wm: int, wn: int, bk: int) -> str:
 
 
 def underfilled(rows: int, K: int, N: int, device: Optional[int] = None) -> bool:
-    """96 .. 256 rows whose rule-based grid has fewer blocks than the GPU has SMs: each block then walks the whole K while SMs are idle."""
-    if rows not in _MID_ROWS or N % 128 or not torch.cuda.is_available():
+    """32 .. 256 rows whose rule-based grid has fewer than `NARROW_BLOCKS_PER_SM` blocks per SM: the narrow-block candidates are worth measuring."""
+    if rows not in _NARROW_ROWS or N % 128 or not torch.cuda.is_available():
         return False
     from . import torch_ops
     from .e2e import tile_sizes
 
-    bm, bn, _ = tile_sizes(torch_ops._mid_opts(rows, K, N))
+    bm, bn, _ = tile_sizes(torch_ops._default_skinny(rows, K, N))
     device = torch.cuda.current_device() if device is None else device
-    return -(-rows // bm) * -(-N // bn) < torch.cuda.get_device_properties(device).multi_processor_count
+    return -(-rows // bm) * -(-N // bn) < NARROW_BLOCKS_PER_SM * torch.cuda.get_device_properties(device).multi_processor_count
 
 
 def _opts(rows: int, wm: int, wn: int, bk: int) -> str:
@@ -153,10 +157,10 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
     if rows in _MID_ROWS:
         cands = [_opts_mid(*c) for c in _mid_candidates(rows) if K % c[3] == 0]
         cands.append(torch_ops._prefill_opts(rows, K, N))                 # the 128-row default tile
-        if narrow:
-            cands += [_opts_narrow(*c) for c in _narrow_candidates(rows) if K % c[4] == 0 and N % c[1] == 0]
     else:
         cands = [_opts(rows, wm, wn, bk) for wm, wn, bk in _CANDIDATES[rows] if K % bk == 0 and wm <= rows]
+    if narrow:
+        cands += [_opts_narrow(*c) for c in _narrow_candidates(rows) if K % c[4] == 0 and N % c[1] == 0]
     for opts in cands:
         if opts == base_opts:
             continue

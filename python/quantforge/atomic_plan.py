@@ -26,7 +26,17 @@ _TILES = [(64, 16, 128), (128, 16, 128), (64, 16, 64), (128, 16, 64), (64, 8, 64
 # that overlap (8960 x 1536: 96 -> 75 us at 64 rows, 83 -> 52 us at 32). Wide outputs lose to the atomics (4096 x 4096 0.80-0.93x), the planner measures.
 MAX_N_SKINNY = 3072
 _TILES_SKINNY = [(32, 16, 64), (64, 16, 64), (64, 32, 64), (64, 16, 128), (128, 16, 64), (128, 16, 128), (128, 32, 64)]
-_SPLITS_SKINNY = (2, 3, 4, 5, 6, 8)
+_SPLITS_SKINNY = (2, 3, 4, 5, 6, 7, 8)
+# MAX_N, MAX_N_SKINNY and the largest grid (MAX_BLOCKS) were measured on an RTX 4050 (20 SMs) and grow with the SM count: on an RTX 3090 (82 SMs)
+# the N = 3584 / 4608 layers of a 7B model have only 28 / 36 column blocks and split-K is 1.6 - 3.2x faster than the 128-column rule at 32 / 64 rows.
+MAX_BLOCKS = 200
+BASE_SMS = 20
+
+
+def sm_scale(device: Optional[int] = None) -> float:
+    """How much wider (and larger) a grid this GPU takes than the 20-SM one the limits were measured on; never below 1."""
+    device = torch.cuda.current_device() if device is None else device
+    return max(1.0, torch.cuda.get_device_properties(device).multi_processor_count / BASE_SMS)
 
 
 from .e2e import recording_paused  # noqa: E402
@@ -52,9 +62,10 @@ def plan_atomic(K: int, N: int, group_size: int, device: Optional[int] = None, r
     when they are built (`preplan`)."""
     if os.environ.get("QUANTFORGE_NO_ATOMIC") or not group_size or K % group_size or rows not in (16, 32, 64):
         return None
-    if rows == 16 and (N > MAX_N or K < MIN_RATIO * N or N % 64):
+    if (rows == 16 and (K < MIN_RATIO * N or N % 64)) or (rows > 16 and N % 32):
         return None
-    if rows > 16 and (N > MAX_N_SKINNY or N % 32):
+    scale_sms = sm_scale(device)
+    if N > (MAX_N if rows == 16 else MAX_N_SKINNY) * scale_sms:
         return None
     from . import autotune as at
     from .e2e import W4A16GemmAtomic, pack_int4
@@ -95,8 +106,8 @@ def plan_atomic(K: int, N: int, group_size: int, device: Optional[int] = None, r
             continue
         opts = tile_opts(bn, wn, bk, rows)
         blocks_n = N // bn
-        # splits that give about 24-200 blocks in total (the GPU holds 80-100 resident blocks)
-        for S in (s for s in splits if groups % s == 0 and (K // s) % bk == 0 and lo <= blocks_n * s <= 200):
+        # splits that give about 24-200 blocks in total on 20 SMs (that GPU holds 80-100 resident blocks); more on a larger one
+        for S in (s for s in splits if groups % s == 0 and (K // s) % bk == 0 and lo <= blocks_n * s <= MAX_BLOCKS * scale_sms):
             try:
                 k = W4A16GemmAtomic.build(rows, K, N, group_size, S, pipeline_opts=opts)
             except Exception:  # noqa: BLE001 - not buildable: next candidate
