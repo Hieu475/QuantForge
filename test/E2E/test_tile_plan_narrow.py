@@ -23,12 +23,15 @@ def _narrow(rows):
 
 @pytest.mark.parametrize("rows,index", [(r, i) for r, n in ((32, 3), (64, 5), (96, 3), (128, 5), (256, 5)) for i in range(n)])
 def test_narrow_candidate_through_the_op(rows, index, monkeypatch):
+    _check_through_the_op(rows, K, N, _narrow(rows)[index], monkeypatch)
+
+
+def _check_through_the_op(rows, K, N, opts, monkeypatch):
     """f16-store kernel (with and without bias), the f32 overwrite path with SiLU and SwiGLU, through the registered torch op."""
     _require_gpu()
     import quantforge.torch_ops as qt
     from quantforge import tile_plan
 
-    opts = _narrow(rows)[index]
     built = []                                       # the options of every kernel the op builds (the C++ runtime asks Python for them)
     for cls in (W4A16Gemm, W4A16GemmF16):
         real = cls.build.__func__
@@ -39,7 +42,7 @@ def test_narrow_candidate_through_the_op(rows, index, monkeypatch):
 
         monkeypatch.setattr(cls, "build", classmethod(spy))
     monkeypatch.setattr(tile_plan, "lookup", lambda r, k, n: opts if r == rows else None)
-    g = torch.Generator(device="cuda").manual_seed(rows + index)
+    g = torch.Generator(device="cuda").manual_seed(rows + len(opts))
     q = torch.randint(0, 16, (K, N), device="cuda", dtype=torch.int8, generator=g)
     scale = (torch.rand(K // G, N, device="cuda", generator=g) * 0.02 + 0.002).half()
     zero = torch.randint(6, 10, (K // G, N), device="cuda", dtype=torch.int8, generator=g)
@@ -171,6 +174,55 @@ def test_atomic_plan_of_a_wide_layer_through_the_op(rows, kk, split, tile, monke
         assert built == [opts] and qt.DENSE_FALLBACKS == before
     finally:
         qt.clear_cache()
+
+
+# the candidates that won for 3584 x 37888 on an RTX 3090: (rows, block-tile-m, warp-tile-m, warp-tile-n, block-tile-k)
+@pytest.mark.parametrize("rows,tile", [(96, (32, 16, 32, 64)), (160, (32, 32, 64, 32)), (192, (64, 32, 64, 64)), (224, (32, 16, 32, 64)),
+                                       (256, (64, 32, 64, 64))])
+def test_wide_candidate_through_the_op(rows, tile, monkeypatch):
+    """N >= 20000 with a 32- / 64-row tile instead of the 128-row rule: correct in the kernels the op builds."""
+    from quantforge import tile_plan
+
+    bm, wm, wn, bk = tile
+    assert tile in (tile_plan._MID_BM32 + tile_plan._MID_BM64)
+    _check_through_the_op(rows, 256, 20480, tile_plan._opts_mid(bm, wm, wn, bk), monkeypatch)
+
+
+@pytest.mark.parametrize("sms,planned", [(82, True), (20, False)])
+def test_preplan_covers_the_padded_rule_on_a_large_gpu(sms, planned, monkeypatch):
+    _require_gpu()
+    from quantforge import atomic_plan, tile_plan
+
+    class Props:
+        multi_processor_count = sms
+
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_: Props)
+    monkeypatch.delenv("QUANTFORGE_PLAN_MID", raising=False)
+    monkeypatch.delenv("QUANTFORGE_NO_ATOMIC", raising=False)
+    rows = []
+    monkeypatch.setattr(tile_plan, "plan_tile", lambda r, *a, **k: rows.append(r))
+    monkeypatch.setattr(atomic_plan, "plan_atomic", lambda *a, **k: None)
+    atomic_plan.preplan(3584, 37888, G)
+    assert rows == [16, 32, 64] + (list(tile_plan._MID_ROWS) if planned else [])
+
+
+def test_plans_of_a_padded_rule_do_not_come_from_the_old_keys(monkeypatch, tmp_path):
+    """Plans of N >= 20000 cached before the rule was timed with its padded rows can be slower than the rule."""
+    _require_gpu()
+    from quantforge import autotune, tile_plan
+
+    monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
+    monkeypatch.delenv("QUANTFORGE_NO_TILE_PLAN", raising=False)
+    monkeypatch.setattr(autotune, "_pack_plans", dict)
+    monkeypatch.setattr(tile_plan, "underfilled", lambda *a, **k: False)
+    gpu = tile_plan._gpu()
+    key = tile_plan._key(160, 3584, 37888, gpu)
+    assert key.startswith("tile1p|") and key.endswith("|K3584|N37888")                    # `pack` copies plans by these
+    assert tile_plan._key(64, 3584, 37888, gpu).startswith("tile1|") and tile_plan._key(160, K, N, gpu).startswith("tile1|")
+    autotune._store({f"tile1|{gpu}|r160|K3584|N37888": "old-plan"})
+    assert tile_plan.lookup(160, 3584, 37888) is None
+    autotune._store({key: "new-plan"})
+    assert tile_plan.lookup(160, 3584, 37888) == "new-plan"
 
 
 def test_lookup_prefers_the_narrow_plan_and_keeps_older_plans(monkeypatch, tmp_path):

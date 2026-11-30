@@ -75,6 +75,17 @@ def underfilled(rows: int, K: int, N: int, device: Optional[int] = None) -> bool
     return -(-rows // bm) * -(-N // bn) < NARROW_BLOCKS_PER_SM * torch.cuda.get_device_properties(device).multi_processor_count
 
 
+def padded_rule(rows: int, K: int, N: int) -> bool:
+    """96 .. 256 rows whose rule is the 128-row default tile (N >= 20000): 160 .. 224 rows compute 256. On an RTX 3090, 3584 x 37888 took the same
+    ~1150 us from 160 to 256 rows, and 32- / 64-row candidates of `_mid_candidates` 710 us at 160 rows, 745 at 192, 1020 at 256."""
+    if rows not in _MID_ROWS:
+        return False
+    from . import torch_ops
+    from .e2e import tile_sizes
+
+    return tile_sizes(torch_ops._default_skinny(rows, K, N))[0] == 128
+
+
 def _opts(rows: int, wm: int, wn: int, bk: int) -> str:
     return f"block-tile-m={rows} warp-tile-m={wm} warp-tile-n={wn} {_BASE} block-tile-k={bk}"
 
@@ -89,7 +100,9 @@ def _opts16(bn: int, wn: int, bk: int) -> str:
 
 def _key(rows: int, K: int, N: int, gpu: str, narrow: bool = False) -> str:
     # "n": decided with the narrow candidates too (underfilled grids). A separate key, so plans without it (older packs) stay usable.
-    return f"tile{_KEY_VERSION}{'n' if narrow else ''}|{gpu}|r{rows}|K{K}|N{N}"
+    # "p": decided against the rule timed with its padded rows (`padded_rule`). Older plans of those shapes were not and are never read: they can be
+    # slower than the rule.
+    return f"tile{_KEY_VERSION}{'n' if narrow else ''}{'p' if padded_rule(rows, K, N) else ''}|{gpu}|r{rows}|K{K}|N{N}"
 
 
 def _gpu(device: Optional[int] = None) -> str:
