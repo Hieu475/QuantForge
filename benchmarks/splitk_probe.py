@@ -72,7 +72,7 @@ def main():
                     errors.setdefault(f"{kind}: {str(e).splitlines()[0][:150]}", opts)
                     return None
                 err = ((out - ref).abs().max() / ref.abs().max()).item()
-                if err > 5e-3:
+                if not err <= 5e-3:          # also catches a NaN error
                     print(f"  WRONG RESULT {kind} S={S} {opts}: relative error {err:.2e}", flush=True)
                     return None
                 return t, (M // bm) * (N // bn) * S
