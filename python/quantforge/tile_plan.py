@@ -141,18 +141,25 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
     zero = torch.randint(0, 16, (K // group_size, N), device=dev, dtype=torch.int8, generator=g)
     out = torch.empty(rows, N, device=dev, dtype=torch.float32)
 
-    def time_of(opts: str) -> float:
+    def time_of(opts: str, pad_rows: bool = False) -> float:
+        """`pad_rows`: as the op runs a schedule whose row tile does not divide `rows` (the kernel computes the next multiple on zero-padded rows)."""
         try:
-            k = W4A16Gemm.build(rows, K, N, group_size=group_size, pad=False, pipeline_opts=opts, accumulate=False)
+            k = W4A16Gemm.build(rows, K, N, group_size=group_size, pad=pad_rows, pipeline_opts=opts, accumulate=False)
         except Exception:  # noqa: BLE001 - not buildable for this shape: not a candidate
             return float("inf")
-        return at.event_time(lambda: k.launch(x, packed, scale, zero, out))
+        if (k.Kp, k.Np) != (K, N):
+            return float("inf")
+        xk, outk = x, out
+        if k.Mp != rows:
+            xk = torch.nn.functional.pad(x, (0, 0, 0, k.Mp - rows))
+            outk = torch.empty(k.Mp, N, device=dev, dtype=torch.float32)
+        return at.event_time(lambda: k.launch(xk, packed, scale, zero, outk))
 
     if rows == 16:
         return _plan_decode(K, N, group_size, dev, key, cache, x, packed, scale, zero)
 
     base_opts = torch_ops._default_skinny(rows, K, N)
-    base = time_of(base_opts)
+    base = time_of(base_opts, pad_rows=True)      # the 128-row default tile of N >= 20000 computes 256 rows for 160
     best, best_t = None, float("inf")
     if rows in _MID_ROWS:
         cands = [_opts_mid(*c) for c in _mid_candidates(rows) if K % c[3] == 0]
@@ -167,7 +174,7 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
         t = time_of(opts)
         if t < best_t:
             best, best_t = opts, t
-    choice = best if best is not None and best_t <= MIN_GAIN * base else None
+    choice = best if best is not None and base < float("inf") and best_t <= MIN_GAIN * base else None      # no rule time, no comparison
     if choice == "":
         choice = "default"                       # the 128-row default tile (empty options) is stored under a name
     if os.environ.get("QUANTFORGE_PLAN_VERBOSE"):

@@ -83,6 +83,33 @@ def test_underfilled_depends_on_the_sm_count(monkeypatch):
     assert not tile_plan.underfilled(192, 3584, 3584)       # 84 blocks are plenty for 20 SMs
 
 
+@pytest.mark.parametrize("rows", [160, 224])
+def test_the_rule_is_timed_with_its_padded_rows(rows, monkeypatch, tmp_path):
+    """N >= 20000: the rule is the 128-row tile, which the op pads to 256 rows here. The planner used to build it without padding, got no time for it
+    and took any candidate, also a slower one. With every kernel "equally fast" it must keep the rule."""
+    _require_gpu()
+    from quantforge import autotune, tile_plan
+
+    monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
+    monkeypatch.delenv("QUANTFORGE_NO_TILE_PLAN", raising=False)
+    monkeypatch.setattr(autotune, "_pack_plans", dict)
+    kk, nn = 256, 20480
+    timed = []
+    monkeypatch.setattr(autotune, "event_time", lambda fn, *a, **k: (fn(), timed.append(1), 1.0)[2])
+    real = W4A16Gemm.build.__func__
+    padded = []
+
+    def spy(c, *a, **kw):
+        k = real(c, *a, **kw)
+        if kw.get("pad"):
+            padded.append(k.Mp)
+        return k
+
+    monkeypatch.setattr(W4A16Gemm, "build", classmethod(spy))
+    assert tile_plan.plan_tile(rows, kk, nn) is None
+    assert padded == [256] and len(timed) >= 2          # the rule and at least one candidate were run
+
+
 def test_atomic_limits_grow_with_the_sm_count(monkeypatch):
     _require_gpu()
     from quantforge import atomic_plan
