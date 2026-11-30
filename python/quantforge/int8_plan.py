@@ -77,7 +77,7 @@ def plan_int8(rows: int, K: int, N: int, rule: str, device: Optional[int] = None
     if os.environ.get("QUANTFORGE_NO_TILE_PLAN") or rows not in ROWS or K % 128 or N % 64:
         return None
     from . import autotune as at
-    from .e2e import W4A8GemmDq, _toolchain_available
+    from .e2e import W4A8GemmDq, _toolchain_available, prebuild
 
     key = _key(rows, K, N, _gpu(device))
     cache = at._load()
@@ -105,6 +105,8 @@ def plan_int8(rows: int, K: int, N: int, rule: str, device: Optional[int] = None
             return float("inf")
         return at.event_time(lambda: k.launch(a, bp, gs, zp, sx, sw, None, y))
 
+    prebuild([lambda o=opts: W4A8GemmDq.build(rows, K, N, bias=False, pipeline_opts=o, kmajor=True)
+              for opts in [rule] + [c for c in candidates(rows, K, N)[:max_candidates] if c != rule]])      # compile in parallel
     base = time_of(rule)
     best, best_t = None, float("inf")
     for opts in candidates(rows, K, N)[:max_candidates]:

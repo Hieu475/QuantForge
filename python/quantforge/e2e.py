@@ -298,6 +298,75 @@ def _record_to_pack(key: str, compiled: "Compiled") -> None:
             os.replace(tmp, dst)
 
 
+# Parallel compilation for the planners (`prebuild`). A planner builds all its candidates before it times the first one, and about 60 % of a first planning
+# was compilation, one kernel after another on one core.
+_prefetching = threading.local()
+_prefetched: dict = {}                      # (ir, chip, opts) -> Compiled, or the exception of a failed compile; handed to the next `compile_ir`
+_prefetch_locks: dict = {}
+_prefetch_guard = threading.Lock()
+_prefetch_dir = None                        # holds the compiled libraries for the life of the process
+
+
+class _Prefetched(BaseException):
+    """Ends a build call after its compile step on a prebuild thread (not an Exception: the planners' `except Exception` must not swallow it)."""
+
+
+def compile_jobs() -> int:
+    """How many compilations `prebuild` runs at once: `QUANTFORGE_COMPILE_JOBS`, else half the CPUs this process may use, at most 8."""
+    v = os.environ.get("QUANTFORGE_COMPILE_JOBS")
+    if v:
+        return max(1, int(v))
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except AttributeError:
+        cpus = os.cpu_count() or 1
+    return max(1, min(8, cpus // 2))
+
+
+def prebuild(calls) -> None:
+    """Compile, several at a time, the kernels that these zero-argument build calls (`lambda: W4A16Gemm.build(...)`) need. Each call is abandoned right
+    after its compile step, so nothing is loaded and the GPU is not touched; the caller then makes the same calls again, which find their libraries
+    ready. A compile that fails is remembered and raised by that second call. With one job this does nothing."""
+    calls = list(calls)
+    jobs = min(compile_jobs(), len(calls))
+    if jobs < 2:
+        return
+
+    def one(call):
+        _prefetching.on = True
+        try:
+            call()
+        except _Prefetched:
+            pass
+        except Exception:  # noqa: BLE001 - whatever is wrong with this candidate, the caller's own call reports it
+            pass
+        finally:
+            _prefetching.on = False
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(jobs) as pool:
+        list(pool.map(one, calls))
+
+
+def _prefetch_compile(ir: str, chip: str, opts: str, pkey: str) -> None:
+    global _prefetch_dir
+    if any((d / "kernels" / f"{pkey}.so").exists() for d in pack_dirs()) or not _toolchain_available():
+        return                                                      # nothing to compile
+    key = (ir, chip, opts)
+    with _prefetch_guard:
+        lock = _prefetch_locks.setdefault(key, threading.Lock())
+        if _prefetch_dir is None:
+            _prefetch_dir = tempfile.TemporaryDirectory(prefix="qf_prebuild_")
+    with lock:
+        if key in _prefetched:
+            return
+        try:
+            _prefetched[key] = _compile_ir_cached(ir, tempfile.mkdtemp(dir=_prefetch_dir.name), chip, opts)
+        except Exception as e:  # noqa: BLE001
+            _prefetched[key] = e
+
+
 def compile_ir(
     ir: str,
     workdir: str | os.PathLike,
@@ -307,6 +376,9 @@ def compile_ir(
     """Run the full pipeline on `ir` and return the shared library + PTX (or the ready-made kernel of a pack)."""
     opts = f"chip={chip}" + (f" {pipeline_opts}" if pipeline_opts else "")
     pkey = pack_key(ir, chip, opts)
+    if getattr(_prefetching, "on", False):                          # on a prebuild thread: compile only (and record nothing)
+        _prefetch_compile(ir, chip, opts, pkey)
+        raise _Prefetched
     for d in pack_dirs():
         so = d / "kernels" / f"{pkey}.so"
         if so.exists():
@@ -317,7 +389,11 @@ def compile_ir(
         raise KernelUnavailable(
             f"no kernel for this shape in a kernel pack (QUANTFORGE_PACK, ~/.cache/quantforge/pack) and no toolchain to compile it "
             f"(quantforge-opt / mlir-translate / llc / gcc not found, or QUANTFORGE_NO_JIT is set); options: {opts}")
-    compiled = _compile_ir_cached(ir, workdir, chip, opts)
+    compiled = _prefetched.pop((ir, chip, opts), None)
+    if isinstance(compiled, Exception):
+        raise compiled
+    if compiled is None:
+        compiled = _compile_ir_cached(ir, workdir, chip, opts)
     _record_to_pack(pkey, compiled)
     return compiled
 
@@ -333,7 +409,7 @@ def _compile_ir_cached(ir: str, workdir, chip: str, opts: str) -> Compiled:
     compiled = _compile_ir_uncached(ir, workdir, chip, opts)
     if entry is not None:
         try:  # publish atomically: concurrent processes see a complete entry or none
-            tmp = cache_root / f".tmp-{entry.name}-{os.getpid()}"
+            tmp = cache_root / f".tmp-{entry.name}-{os.getpid()}-{threading.get_ident()}"
             tmp.mkdir(parents=True, exist_ok=True)
             for f in _CACHED_FILES:
                 shutil.copy2(Path(workdir) / f, tmp / f)

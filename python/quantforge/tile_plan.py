@@ -193,7 +193,7 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
         return None
     from . import autotune as at
     from . import torch_ops
-    from .e2e import W4A16Gemm, _toolchain_available, pack_int4
+    from .e2e import W4A16Gemm, _toolchain_available, pack_int4, prebuild
 
     narrow = underfilled(rows, K, N, device)
     key = _key(rows, K, N, _gpu(device), narrow)
@@ -237,6 +237,7 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
         cands = [_opts(rows, wm, wn, bk) for wm, wn, bk in _CANDIDATES[rows] if K % bk == 0 and wm <= rows]
     if narrow:
         cands += [_opts_narrow(*c) for c in _narrow_candidates(rows) if K % c[4] == 0 and N % c[1] == 0]
+    prebuild([lambda: prepare(base_opts, pad_rows=True)] + [lambda o=opts: prepare(o) for opts in cands if opts != base_opts])      # compile in parallel
     rule = prepare(base_opts, pad_rows=True)      # the 128-row default tile of N >= 20000 computes 256 rows for 160
     runs = [(base_opts, rule)] + [(opts, prepare(opts)) for opts in cands if opts != base_opts]      # build everything before the first timing
     runs = [(opts, run) for opts, run in runs if run is not None]
@@ -290,11 +291,14 @@ def _plan_decode(K, N, G, dev, key, cache, x, packed, scale, zero):
     """16 rows: time each schedule as the op runs it for one row (`_decode_runs`)."""
     from . import autotune as at
     from . import torch_ops
+    from .e2e import prebuild
 
     make = _decode_runs(K, N, G, dev, x, packed, scale, zero)
     rule = torch_ops._decode_opts(N)
     cands = [_opts16(bn, wn, bk) for bn, wn, bk in _CANDIDATES_DECODE if not (N % bn or K % bk)]
-    runs = [(opts, make(opts)) for opts in [rule] + [c for c in cands if c != rule]]      # build everything before the first timing
+    everything = [rule] + [c for c in cands if c != rule]
+    prebuild([lambda o=opts: make(o) for opts in everything])
+    runs = [(opts, make(opts)) for opts in everything]      # build everything before the first timing
     runs = [(opts, run) for opts, run in runs if run is not None]
     timed = dict(zip((opts for opts, _ in runs), _time_two_passes([run for _, run in runs], hot=(x[:1],))))
     base = timed.get(rule, float("inf"))
@@ -320,7 +324,7 @@ def plan_pipeline(rows: int, K: int, N: int, device: Optional[int] = None, group
         return None
     from . import autotune as at
     from . import torch_ops
-    from .e2e import W4A16GemmF16, _toolchain_available, pack_int4
+    from .e2e import W4A16GemmF16, _toolchain_available, pack_int4, prebuild
 
     key = _pipe_key(rows, K, N, _gpu(device))
     cache = at._load()
@@ -354,7 +358,9 @@ def plan_pipeline(rows: int, K: int, N: int, device: Optional[int] = None, group
             xk = x if Mp == rows else padded_x[:Mp].contiguous()
             return lambda: k.launch(xk, packed, scale, zero, None, y[:Mp])
 
-    runs = [(opts, make(opts)) for opts in pipeline_candidates(planned, K)]      # build everything before the first timing
+    deeper = pipeline_candidates(planned, K)
+    prebuild([lambda o=opts: make(o) for opts in deeper])
+    runs = [(opts, make(opts)) for opts in deeper]      # build everything before the first timing
     runs = [(opts, run) for opts, run in runs if run is not None]
     choice = None
     if runs and runs[0][0] == planned and len(runs) > 1:

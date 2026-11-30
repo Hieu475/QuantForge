@@ -82,7 +82,7 @@ def plan_atomic(K: int, N: int, group_size: int, device: Optional[int] = None, r
     if N > (MAX_N if rows == 16 else MAX_N_SKINNY) * scale_sms:
         return None
     from . import autotune as at
-    from .e2e import W4A16GemmAtomic, pack_int4
+    from .e2e import W4A16GemmAtomic, pack_int4, prebuild
 
     device = torch.cuda.current_device() if device is None else device
     gpu = torch.cuda.get_device_name(device).replace(" ", "_")
@@ -132,23 +132,26 @@ def plan_atomic(K: int, N: int, group_size: int, device: Optional[int] = None, r
         base = _TILES if rows == 16 else _TILES_SKINNY
         tiles = [(bn, bk, tile_opts(bn, wn, bk, rows), rows) for bn, wn, bk in base]
         splits, lo = ((2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16), 24) if rows == 16 else (_SPLITS_SKINNY, 20)
+    wanted = []                                       # (split, options) of every candidate
     for bn, bk, opts, bm in tiles:
         if N % bn:
             continue
         blocks = N // bn * (rows // bm if mid else 1)
         # splits that give about 24-200 blocks in total on 20 SMs (that GPU holds 80-100 resident blocks); more on a larger one, and with more row blocks
         top = MAX_BLOCKS * scale_sms * (max(1, rows // 64) if mid else 1)
-        for S in (s for s in splits if groups % s == 0 and (K // s) % bk == 0 and lo <= blocks * s <= top):
-            try:
-                k = W4A16GemmAtomic.build(rows, K, N, group_size, S, pipeline_opts=opts)
-            except Exception:  # noqa: BLE001 - not buildable: next candidate
-                continue
-            runs.append(split_run(k))
-            labels.append((S, opts))
-            add = 0.0 if mid else CONVERT_US * 1e-6
-            if rows == 16 and not cp_async_ok(opts):
-                add += 1.2e-6                       # the padded activation copy of the non-exact kernel
-            extra.append(add)
+        wanted += [(S, opts) for S in splits if groups % S == 0 and (K // S) % bk == 0 and lo <= blocks * S <= top]
+    prebuild([lambda S=S, o=opts: W4A16GemmAtomic.build(rows, K, N, group_size, S, pipeline_opts=o) for S, opts in wanted])      # compile in parallel
+    for S, opts in wanted:
+        try:
+            k = W4A16GemmAtomic.build(rows, K, N, group_size, S, pipeline_opts=opts)
+        except Exception:  # noqa: BLE001 - not buildable: next candidate
+            continue
+        runs.append(split_run(k))
+        labels.append((S, opts))
+        add = 0.0 if mid else CONVERT_US * 1e-6
+        if rows == 16 and not cp_async_ok(opts):
+            add += 1.2e-6                       # the padded activation copy of the non-exact kernel
+        extra.append(add)
     times = [t + e for t, e in zip(tile_plan._time_two_passes(runs, hot=(x,)), extra)]      # everything is built: no compile between two timings
     plain = times[0]
     best = min(zip(times[1:], labels[1:]), key=lambda v: v[0], default=(float("inf"), None))
