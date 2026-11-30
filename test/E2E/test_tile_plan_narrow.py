@@ -113,6 +113,42 @@ def test_the_rule_is_timed_with_its_padded_rows(rows, monkeypatch, tmp_path):
     assert padded == [256] and len(timed) >= 2          # the rule and at least one candidate were run
 
 
+def test_slow_first_timings_do_not_decide_the_plan(monkeypatch, tmp_path):
+    """RTX 3090: the first two timings of a process read ~10 % slow. Here the rule and the first candidate, the really fastest one, get such readings."""
+    _require_gpu()
+    from quantforge import autotune, tile_plan
+
+    monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
+    monkeypatch.delenv("QUANTFORGE_NO_TILE_PLAN", raising=False)
+    monkeypatch.setattr(autotune, "_pack_plans", dict)
+    real_build, real_launch = W4A16Gemm.build.__func__, W4A16Gemm.launch
+    launched, order, calls = [None], [], []
+
+    def build(c, *a, **kw):
+        k = real_build(c, *a, **kw)
+        k.test_opts = kw.get("pipeline_opts", "")
+        return k
+
+    def launch(self, *a):
+        launched[0] = self.test_opts
+        return real_launch(self, *a)
+
+    def fake_time(fn, *a, **k):
+        fn()
+        opts = launched[0]
+        if opts not in order:
+            order.append(opts)                     # order[0] is the rule, order[1] the first candidate
+        calls.append(opts)
+        true = {0: 1.00, 1: 0.90, 2: 0.94}.get(order.index(opts), 1.2)
+        return true * (1.10 if len(calls) <= 2 else 1.0)
+
+    monkeypatch.setattr(W4A16Gemm, "build", classmethod(build))
+    monkeypatch.setattr(W4A16Gemm, "launch", launch)
+    monkeypatch.setattr(autotune, "event_time", fake_time)
+    choice = tile_plan.plan_tile(160, 256, 20480)
+    assert len(order) >= 3 and choice == order[1], (choice, order[:3])
+
+
 def test_atomic_limits_grow_with_the_sm_count(monkeypatch):
     _require_gpu()
     from quantforge import atomic_plan

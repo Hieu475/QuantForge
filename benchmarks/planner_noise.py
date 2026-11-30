@@ -34,32 +34,37 @@ def gpu_state():
 
 
 def planner_kernels(rows, K, N):
-    """Run the planner on an empty cache and keep (label, closure) of every kernel it times; returns them with its choice."""
-    timed, last = [], [None]
-    real_time, real_build = at.event_time, W4A16Gemm.build.__func__
+    """Run the planner on an empty cache and keep (label, closure, first timing) of every kernel it times; returns them with its choice."""
+    timed, launched = {}, [None]
+    real_time, real_build, real_launch = at.event_time, W4A16Gemm.build.__func__, W4A16Gemm.launch
 
     def build(cls, *a, **kw):
-        last[0] = kw.get("pipeline_opts", "")
-        return real_build(cls, *a, **kw)
+        k = real_build(cls, *a, **kw)
+        k.planner_opts = kw.get("pipeline_opts", "")
+        return k
+
+    def launch(self, *a):
+        launched[0] = getattr(self, "planner_opts", None)
+        return real_launch(self, *a)
 
     def record(fn, *a, **kw):
         t = real_time(fn, *a, **kw)
-        timed.append((last[0], fn, t))
+        timed.setdefault(fn, (launched[0], fn, t))          # the planner may time a closure more than once: keep its first reading
         return t
 
     with tempfile.TemporaryDirectory() as tmp:
         old = os.environ.get("QUANTFORGE_TUNE_CACHE")
         os.environ["QUANTFORGE_TUNE_CACHE"] = os.path.join(tmp, "tune.json")
-        at.event_time, W4A16Gemm.build = record, classmethod(build)
+        at.event_time, W4A16Gemm.build, W4A16Gemm.launch = record, classmethod(build), launch
         try:
             choice = tile_plan.plan_tile(rows, K, N)
         finally:
-            at.event_time, W4A16Gemm.build = real_time, classmethod(real_build)
+            at.event_time, W4A16Gemm.build, W4A16Gemm.launch = real_time, classmethod(real_build), real_launch
             if old is None:
                 del os.environ["QUANTFORGE_TUNE_CACHE"]
             else:
                 os.environ["QUANTFORGE_TUNE_CACHE"] = old
-    return timed, choice
+    return list(timed.values()), choice
 
 
 def short(opts):

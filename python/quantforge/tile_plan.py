@@ -127,6 +127,19 @@ def lookup(rows: int, K: int, N: int) -> Optional[str]:
     return v or None
 
 
+def _time_two_passes(runs: list) -> list:
+    """Best time of each closure over two passes, the second in reverse order. One timing each is not enough to decide a 4 % margin: on an RTX 3090 the
+    first one or two timings of a process read 7 - 10 % slow, and a plan made from such a reading was 4.6 % slower in vLLM than the one it rejected
+    (`benchmarks/planner_noise.py`). With the reverse pass, what was timed first is timed again last."""
+    from . import autotune as at
+
+    times = [float("inf")] * len(runs)
+    for order in (range(len(runs)), range(len(runs) - 1, -1, -1)):
+        for i in order:
+            times[i] = min(times[i], at.event_time(runs[i]))
+    return times
+
+
 @recording_paused
 def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_size: int = 128) -> Optional[str]:
     """Measure the candidate schedules of a `rows`-row GEMM and cache the winner (returns its options, or None when the default stays)."""
@@ -154,26 +167,25 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
     zero = torch.randint(0, 16, (K // group_size, N), device=dev, dtype=torch.int8, generator=g)
     out = torch.empty(rows, N, device=dev, dtype=torch.float32)
 
-    def time_of(opts: str, pad_rows: bool = False) -> float:
-        """`pad_rows`: as the op runs a schedule whose row tile does not divide `rows` (the kernel computes the next multiple on zero-padded rows)."""
+    def prepare(opts: str, pad_rows: bool = False):
+        """A closure that launches the kernel of `opts`, or None when it cannot be built for this shape. `pad_rows`: as the op runs a schedule whose row
+        tile does not divide `rows` (the kernel computes the next multiple on zero-padded rows)."""
         try:
             k = W4A16Gemm.build(rows, K, N, group_size=group_size, pad=pad_rows, pipeline_opts=opts, accumulate=False)
         except Exception:  # noqa: BLE001 - not buildable for this shape: not a candidate
-            return float("inf")
+            return None
         if (k.Kp, k.Np) != (K, N):
-            return float("inf")
+            return None
         xk, outk = x, out
         if k.Mp != rows:
             xk = torch.nn.functional.pad(x, (0, 0, 0, k.Mp - rows))
             outk = torch.empty(k.Mp, N, device=dev, dtype=torch.float32)
-        return at.event_time(lambda: k.launch(xk, packed, scale, zero, outk))
+        return lambda: k.launch(xk, packed, scale, zero, outk)
 
     if rows == 16:
         return _plan_decode(K, N, group_size, dev, key, cache, x, packed, scale, zero)
 
     base_opts = torch_ops._default_skinny(rows, K, N)
-    base = time_of(base_opts, pad_rows=True)      # the 128-row default tile of N >= 20000 computes 256 rows for 160
-    best, best_t = None, float("inf")
     if rows in _MID_ROWS:
         cands = [_opts_mid(*c) for c in _mid_candidates(rows) if K % c[3] == 0]
         cands.append(torch_ops._prefill_opts(rows, K, N))                 # the 128-row default tile
@@ -181,10 +193,13 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
         cands = [_opts(rows, wm, wn, bk) for wm, wn, bk in _CANDIDATES[rows] if K % bk == 0 and wm <= rows]
     if narrow:
         cands += [_opts_narrow(*c) for c in _narrow_candidates(rows) if K % c[4] == 0 and N % c[1] == 0]
-    for opts in cands:
-        if opts == base_opts:
-            continue
-        t = time_of(opts)
+    rule = prepare(base_opts, pad_rows=True)      # the 128-row default tile of N >= 20000 computes 256 rows for 160
+    runs = [(base_opts, rule)] + [(opts, prepare(opts)) for opts in cands if opts != base_opts]      # build everything before the first timing
+    runs = [(opts, run) for opts, run in runs if run is not None]
+    times = _time_two_passes([run for _, run in runs])
+    base = times[0] if rule is not None else float("inf")
+    best, best_t = None, float("inf")
+    for (opts, _), t in list(zip(runs, times))[1 if rule is not None else 0:]:
         if t < best_t:
             best, best_t = opts, t
     choice = best if best is not None and base < float("inf") and best_t <= MIN_GAIN * base else None      # no rule time, no comparison
