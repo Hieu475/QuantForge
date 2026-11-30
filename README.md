@@ -16,8 +16,8 @@ them while staging tiles into shared memory, and feeds Tensor Cores
 
 > **Status: alpha (v0.5).** Beyond the compiler this repository ships what is needed to *use* the kernels: a **vLLM plugin** (`quantization="quantforge"` for 4-bit GPTQ / AWQ
 > checkpoints, **including mixture-of-experts models**, `quantization="quantforge_w4a8"` for INT4 weights with INT8 activations), PyTorch integration (`quantize_model`, GPTQ, `torch.ops.quantforge.*`,
-> `save_gptq` to write a standard GPTQ checkpoint), and **kernel packs**, ready-made kernels that run without LLVM or `nvcc`. NVIDIA sm_80+, Linux, measured on one
-> RTX 4050 laptop GPU only. See [Limitations](#limitations).
+> `save_gptq` to write a standard GPTQ checkpoint), and **kernel packs**, ready-made kernels that run without LLVM or `nvcc`. NVIDIA sm_80+, Linux, measured mostly on an
+> RTX 4050 laptop GPU, plus [one set of runs on an RTX 3090](#rtx-3090-sm_86-82-sms), where the ratios against Marlin differ. See [Limitations](#limitations).
 
 ## Quick start
 
@@ -89,6 +89,34 @@ waiting on global loads, long-scoreboard 67 % of the stalls, and a 64 x 64 block
 Prefill (vLLM, 16 prompts of ~1000 tokens, Qwen2.5-1.5B, two runs): W4A16 0.90-0.92x of Marlin (11445 / 11068 tokens/s for Marlin, 10289 / 10188 here; an earlier claim of 1.1-1.15x does not hold on this model: the GEMMs take 1162 ms against Marlin's 1050 and a padded tail chunk still copies), W4A8 1.07-1.14x. The W4A8 path is not the same numerics as Marlin's W4A16 (INT8 activations; weights quantised by round-to-nearest on load, or GPTQ-quantised into a
 W4A8 checkpoint: wikitext-2 perplexity of Qwen2.5-0.5B 23.7 / 21.1 against 20.5 for GPTQ W4A16). Qwen2.5-3B reaches 0.93 / 0.87 / 0.78 / 0.76-0.82 of Marlin at 1 / 32 / 64 / 96-256 requests with W4A16;
 Llama-3.2-1B (checkpoint made with this repository) gives the same greedy text as Hugging Face.
+
+## RTX 3090 (sm_86, 82 SMs)
+
+One session on one of the two cards of a shared server (driver 535.183.01, torch 2.11.0+cu129, vLLM 0.25.1+cu129), an empty plan cache (the plugin planned its own schedules while loading), two interleaved
+rounds (spread at most 2.5 %), every run with no other process seen on that GPU (sampled every 5 s). Throughput: `benchmarks/vllm_batch_sweep.py` (generated tokens/s over the concurrent requests, short prompts, 128 new tokens,
+best of 3, `QF_GPU_UTIL=0.8`). `quantforge` and Marlin serve the same GPTQ-Int4 checkpoint; `quantforge_w4a8` quantises the fp16 checkpoint online, so **its 4-bit weights are not Marlin's** (and its activations are INT8).
+
+| concurrent requests | 1 | 16 | 32 | 64 | 96 | 128 | 160 | 192 | 224 | 256 |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| **Qwen2.5-7B**: Marlin, tokens/s | 154 | 2110 | 3046 | 3544 | 3480 | 3908 | 3748 | 3942 | 3885 | 4043 |
+| `quantforge` (W4A16) / Marlin | 0.71 | 0.75 | 0.77 | 0.84 | 0.79 | 0.81 | 0.82 | 0.83 | 0.83 | 0.87 |
+| `quantforge_w4a8` / Marlin | 0.61 | 0.67 | **1.07** | **1.34** | **1.30** | **1.55** | **1.34** | **1.53** | **1.34** | **1.72** |
+| **Qwen2.5-1.5B**: Marlin, tokens/s | 376 | 5160 | 8264 | 10721 | 10764 | 13002 | 12502 | 13536 | 13172 | 14358 |
+| `quantforge` (W4A16) / Marlin | 0.84 | 0.84 | 0.86 | 0.95 | 0.90 | 0.82 | 0.89 | 0.88 | 0.90 | 0.88 |
+| `quantforge_w4a8` / Marlin | 0.68 | 0.75 | 0.94 | **1.22** | **1.29** | **1.27** | **1.30** | **1.35** | **1.30** | **1.36** |
+
+Perplexity in the same session (wikitext-2 test, 40 windows of 512 tokens; long prompts, so mostly the large-batch kernels):
+
+| | fp16 | GPTQ-Int4, Marlin | the same checkpoint, `quantforge` | online `quantforge_w4a8` |
+|---|--:|--:|--:|--:|
+| Qwen2.5-7B | 8.851 | 9.374 | 9.374 | 9.313 |
+| Qwen2.5-1.5B | 11.932 | 13.636 | 13.637 | 13.376 |
+
+* **The RTX 4050 summary above does not carry over:** here the exact W4A16 path is behind Marlin at every batch size (0.71-0.87x on the 7B), also at 1-16 requests. W4A8 is behind below 32 requests and ahead from 32 (7B) / 64 (1.5B).
+* Per GEMM on the 7B shapes (`benchmarks/compare_marlin_ops.py`, cold weights), W4A16 / Marlin speed at 64..256 rows: 0.83-1.07x for the 3584-input layers (`qkv`, `o_proj`, `gate_up`; `gate_up` alone 0.90-0.99x) and
+  0.64-0.87x for `down_proj` (18944 x 3584); at 1-16 rows 0.48-0.85x. In vLLM the step is slower than 28 layers of these differences explain, by a few milliseconds at some batch sizes (cause unknown).
+* The first 7B run of this card gave 0.55-0.81x for W4A16. What changed it: limits of the planners that had been measured on 20 SMs (split-K width, narrow column blocks), a planner bug for the 128-row rule of very wide
+  outputs, and planning `gate_up` at 96..256 rows (details and the dead ends in the [CHANGELOG](CHANGELOG.md)). Schedules differ somewhat from one fresh plan cache to the next (several candidates are within a few per cent).
 
 ## Performance snapshot
 
@@ -791,7 +819,7 @@ are handled, models whose `in_features` is not a multiple of 128 are rejected.
   that layout (a change of the weight format), which is not done. The W4A8 path (INT8 tensor cores, measured schedules) is what beats Marlin from ~64 rows of GEMM and from 128 concurrent requests end to end (1.04 / 1.13 / 1.18x at 128 / 192 / 256), at W4A8 quality; at 1-32 rows of one GEMM it is 0.8-1.0x of Marlin (the INT8 kernel itself is on par; the activation quantisation and, at 1-16 rows, the decode kernel cost the rest).
 * W4A8 rotation: measured on Qwen2.5 (0.5B, 1.5B), OLMo-2 1B, Phi-3.5-mini and Llama-3.2 (1B, 3B) only; it is not a free win (rotated everywhere, Llama-3.2-3B gets 1.1 perplexity worse because of one massive-activation layer) and the online method relies on a rule (the `down_proj` of the first four layers stays unrotated) that seven models support, not prove. Use `quantforge_w4a8_plain` as the reference when trying a new family; the GPTQ path decides per layer from calibration data.
 * MoE: 4-bit silu-gated experts only, one model run end to end (see "Mixture-of-experts models"), 0.93-0.96 of Marlin MoE at 1-32 concurrent requests, 0.88 in prefill. Not supported: expert parallelism, AMD / Apple GPUs, GPUs older than sm_80, tensor-parallel
-  runs were not tested on more than one GPU, act-order layers cannot be written by `save_gptq`. Only one GPU model was measured; the planners measure per GPU, a pack built on
+  runs were not tested on more than one GPU, act-order layers cannot be written by `save_gptq`. Two GPU models were measured (an RTX 4050 laptop GPU and, for the two Qwen2.5 sizes above, an RTX 3090); the planners measure per GPU, a pack built on
   one GPU carries its decisions (other GPU models fall back to the rule-based schedules without a compiler).
 * Schedules by rows: M ≤ 16 one 16-row decode tile, ≤ 32 / ≤ 64 skinny 32 / 64-row tiles, larger M 64 / 128-row
   tiles (the torch op buckets M and picks them; `autotune` searches them).
