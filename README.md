@@ -118,6 +118,19 @@ Perplexity in the same session (wikitext-2 test, 40 windows of 512 tokens; long 
 * The first 7B run of this card gave 0.55-0.81x for W4A16. What changed it: limits of the planners that had been measured on 20 SMs (split-K width, narrow column blocks), a planner bug for the 128-row rule of very wide
   outputs, and planning `gate_up` at 96..256 rows (details and the dead ends in the [CHANGELOG](CHANGELOG.md)). Schedules differ somewhat from one fresh plan cache to the next (several candidates are within a few per cent).
 
+**Split-K above 64 rows** (added after the tables above, which do not include it). A later session, A/B on one plan cache: A as the plugin planned it, B the same cache with only the split-K plans of 96..256 rows removed. `quantforge`, vLLM,
+three rounds, median tokens/s of A against B (spread of either at most 2.1 %, no run with a foreign process):
+
+| concurrent requests | 64 | 96 | 128 | 160 | 192 | 224 | 256 |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Qwen2.5-7B | (-0.2 %) | **+3.4 %** | **+4.3 %** | (+0.6 %) | **+2.8 %** | (-0.1 %) | (+0.1 %) |
+| Qwen2.5-1.5B | (+0.5 %) | **+4.0 %** | **+9.4 %** | **+3.0 %** | **+2.8 %** | **+2.4 %** | **+5.4 %** |
+
+In parentheses: both sides ran the same schedules (64 rows is outside the change; elsewhere the planner did not take split-K for `down_proj`). Every bold cell was faster in each of the three rounds. Alone, `down_proj` takes 10-20 % less time
+at the row counts of the 7B that use it (18944 x 3584: 360 -> 291, 367 -> 329, 573 -> 482 us at 96 / 128 / 192 rows) and 9-31 % less on the 1.5B (8960 x 1536, 96..256 rows). B is within 1.6 % of the W4A16 runs behind the first
+table. Dividing A by that session's Marlin therefore gives, as an estimate across sessions, 0.82 / 0.84 / 0.85 at 96 / 128 / 192 requests on the 7B (was 0.79 / 0.81 / 0.83) and 0.90-0.95 at 96..256 on the 1.5B (was 0.82-0.90). The 7B plan at
+128 rows passed the planner's 8 % margin only just (0.917x of the plain kernel), so another fresh cache may leave it out.
+
 ## Performance snapshot
 
 RTX 4050 Laptop (sm_89, 20 SMs, ~192 GB/s), f32 accumulate, group size 128 for the
