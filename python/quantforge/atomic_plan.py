@@ -149,7 +149,7 @@ def plan_atomic(K: int, N: int, group_size: int, device: Optional[int] = None, r
             if rows == 16 and not cp_async_ok(opts):
                 add += 1.2e-6                       # the padded activation copy of the non-exact kernel
             extra.append(add)
-    times = [t + e for t, e in zip(tile_plan._time_two_passes(runs), extra)]      # everything is built: no compile between two timings
+    times = [t + e for t, e in zip(tile_plan._time_two_passes(runs, hot=(x,)), extra)]      # everything is built: no compile between two timings
     plain = times[0]
     best = min(zip(times[1:], labels[1:]), key=lambda v: v[0], default=(float("inf"), None))
     if os.environ.get("QUANTFORGE_PLAN_VERBOSE"):
@@ -175,6 +175,7 @@ def preplan(K: int, N: int, group_size: int) -> None:
     for rows in (16, 32, 64) + tuple(mid):      # the tile of the plain kernel first: the atomic plans are measured against it
         try:
             tile_plan.plan_tile(rows, K, N, group_size=group_size)
+            tile_plan.plan_pipeline(rows, K, N, group_size=group_size)
         except Exception:  # noqa: BLE001
             pass
     split_mid = tile_plan._MID_ROWS if every or large else ()      # `plan_atomic` takes the long-K layers only

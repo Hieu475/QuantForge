@@ -7,6 +7,9 @@ warp tile with a 64-deep K tile 3-7 % for 2048 x 22016, 3584 x 37888 and 8192 x 
 the default wins for the long-K layers). ``plan_tile`` measures a handful of schedules once per (GPU, rows, K, N) and keeps the best when it beats the
 default by 4 %; the decision lives in the autotune cache (and in kernel packs) and `torch_ops.default_opts` looks it up. ``QUANTFORGE_NO_TILE_PLAN=1`` turns it off.
 
+Candidates are timed by `planner_time`: the median of the samples, with the activations in L2. A second stage, `plan_pipeline`, then tries other depths of the
+load pipeline for the planned tile and its K-tile siblings (``QUANTFORGE_NO_PIPE_PLAN=1`` turns it off).
+
 16 rows (decode, N > 2048): the rule (`torch_ops._decode_opts`) takes a 64-deep K tile below N = 8192, which the cp.async copy of the 16 x bk activation tile
 cannot split evenly over the threads, so the exact-row kernels of M in {1, 2, 4, 8} (`valid-rows`) cannot be built there and the op copies the activations to a
 padded buffer first (one more kernel). The 16-row planner measures the rule on its real path (padded copy included) against the candidates that do support
@@ -15,6 +18,7 @@ padded buffer first (one more kernel). The 16-row planner measures the rule on i
 from __future__ import annotations
 
 import os
+import re
 from typing import Optional
 
 import torch
@@ -22,6 +26,13 @@ import torch
 from .e2e import recording_paused
 
 _KEY_VERSION = 1
+# second stage, `plan_pipeline`: other depths of the load pipeline. Every candidate of `plan_tile` runs `smem-stages=1 prefetch-distance=1`; which depth is best
+# depends on the tile, and the K tile that wins with a deeper pipeline can be far behind at depth 1 (3584 x 37888, 16 rows, RTX 4050: the 64-deep K tile was
+# 28 % slower than the 128-deep one at 1/1 and 8 % faster than it at 3/2), so the K-tile siblings of the planned tile are tried at every depth.
+_PIPE_VERSION = 1
+_PIPES = ((1, 1), (2, 1), (3, 2), (3, 1), (1, 0))      # (smem-stages, prefetch-distance)
+_PIPE_KDEPTHS = (32, 64, 128)
+MIN_GAIN_PIPE = 0.97       # of the planned schedule, in the screening and again in a second measurement of the two alone
 MIN_GAIN16 = 0.97          # decode: the measurement is a single kernel (+ copy), repeat noise < 1 %
 MIN_GAIN = 0.96            # a candidate must take <= 96 % of the default's time (the repeat noise is 1-2 %)
 _BASE = "block-tile-n=128 smem-stages=1 prefetch-distance=1"
@@ -105,6 +116,25 @@ def _key(rows: int, K: int, N: int, gpu: str, narrow: bool = False) -> str:
     return f"tile{_KEY_VERSION}{'n' if narrow else ''}{'p' if padded_rule(rows, K, N) else ''}|{gpu}|r{rows}|K{K}|N{N}"
 
 
+def _pipe_key(rows: int, K: int, N: int, gpu: str) -> str:
+    return f"pipe{_PIPE_VERSION}|{gpu}|r{rows}|K{K}|N{N}"
+
+
+def with_pipe(opts: str, stages: int, distance: int) -> str:
+    """`opts` with another load-pipeline depth."""
+    words = [w for w in opts.split() if not w.startswith(("smem-stages=", "prefetch-distance="))]
+    return " ".join(words + [f"smem-stages={stages}", f"prefetch-distance={distance}"])
+
+
+def pipeline_candidates(base: str, K: int) -> list:
+    """`base` (a tile at some depth) and its K-tile siblings, each at every depth of `_PIPES`; `base` itself first."""
+    deep = re.search(r"block-tile-k=(\d+)", base)
+    tiles = [base]
+    if deep:
+        tiles += [base.replace(deep.group(0), f"block-tile-k={bk}") for bk in _PIPE_KDEPTHS if bk != int(deep.group(1)) and K % bk == 0]
+    return list(dict.fromkeys([base] + [with_pipe(t, s, d) for t in tiles for s, d in _PIPES]))
+
+
 def _gpu(device: Optional[int] = None) -> str:
     device = torch.cuda.current_device() if device is None else device
     return torch.cuda.get_device_name(device).replace(" ", "_")
@@ -117,6 +147,10 @@ def lookup(rows: int, K: int, N: int) -> Optional[str]:
     from . import autotune as at
 
     cache, gpu = at._load(), _gpu()
+    if not os.environ.get("QUANTFORGE_NO_PIPE_PLAN"):
+        deeper = cache.get(_pipe_key(rows, K, N, gpu))
+        if deeper:
+            return deeper
     v = cache.get(_key(rows, K, N, gpu, True)) if underfilled(rows, K, N) else None
     if v is None:
         v = cache.get(_key(rows, K, N, gpu))
@@ -127,16 +161,26 @@ def lookup(rows: int, K: int, N: int) -> Optional[str]:
     return v or None
 
 
-def _time_two_passes(runs: list) -> list:
-    """Best time of each closure over two passes, the second in reverse order. One timing each is not enough to decide a 4 % margin: on an RTX 3090 the
-    first one or two timings of a process read 7 - 10 % slow, and a plan made from such a reading was 4.6 % slower in vLLM than the one it rejected
-    (`benchmarks/planner_noise.py`). With the reverse pass, what was timed first is timed again last."""
+def planner_time(run, hot=()) -> float:
+    """How the planners time a candidate: the MEDIAN of the samples, with `hot` (the activations) in L2 as they are in a model. The best sample, what the
+    planners took before, favours kernels whose time varies: on the RTX 4050, 16 x 3584 x 37888, the planned kernel ran 410 us at best and 437 us in the
+    median (p75 448), a deeper pipeline 397 / 400 (p75 402); by the best sample they were equal, in a CUDA graph the second was 9 % faster.
+    `QUANTFORGE_PLAN_STAT=min` restores the old measurement (best sample, activations flushed too), to compare the two."""
     from . import autotune as at
 
+    if os.environ.get("QUANTFORGE_PLAN_STAT") == "min":
+        return at.event_time(run)
+    return at.event_time(run, hot=hot, stat="median")
+
+
+def _time_two_passes(runs: list, hot=()) -> list:
+    """The better `planner_time` of each closure over two passes, the second in reverse order. One timing each is not enough to decide a 4 % margin: on an RTX 3090 the
+    first one or two timings of a process read 7 - 10 % slow, and a plan made from such a reading was 4.6 % slower in vLLM than the one it rejected
+    (`benchmarks/planner_noise.py`). With the reverse pass, what was timed first is timed again last."""
     times = [float("inf")] * len(runs)
     for order in (range(len(runs)), range(len(runs) - 1, -1, -1)):
         for i in order:
-            times[i] = min(times[i], at.event_time(runs[i]))
+            times[i] = min(times[i], planner_time(runs[i], hot))
     return times
 
 
@@ -196,7 +240,7 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
     rule = prepare(base_opts, pad_rows=True)      # the 128-row default tile of N >= 20000 computes 256 rows for 160
     runs = [(base_opts, rule)] + [(opts, prepare(opts)) for opts in cands if opts != base_opts]      # build everything before the first timing
     runs = [(opts, run) for opts, run in runs if run is not None]
-    times = _time_two_passes([run for _, run in runs])
+    times = _time_two_passes([run for _, run in runs], hot=(x,))
     base = times[0] if rule is not None else float("inf")
     best, best_t = None, float("inf")
     for (opts, _), t in list(zip(runs, times))[1 if rule is not None else 0:]:
@@ -212,46 +256,121 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
     return choice
 
 
-def _plan_decode(K, N, G, dev, key, cache, x, packed, scale, zero):
-    """16 rows: time each schedule as the op runs it for one row (M = 1): the exact-row kernel (`valid-rows`) when its activation tile can be copied with
-    cp.async, else the 16-row kernel behind the copy of the activation row into a padded buffer."""
-    from . import autotune as at
-    from . import torch_ops
+def _decode_runs(K, N, G, dev, x, packed, scale, zero):
+    """`make(opts)`: a closure that runs a 16-row schedule as the op runs it for one row (M = 1), or None when it cannot be built: the exact-row kernel
+    (`valid-rows`) when its activation tile can be copied with cp.async, else the 16-row kernel behind the copy of the row into a padded buffer."""
     from .e2e import W4A16GemmF16
 
     x1 = x[:1].contiguous()
     pad = torch.zeros(16, K, device=dev, dtype=torch.half)
     y = torch.empty(16, N, device=dev, dtype=torch.half)
 
-    def time_of(opts: str) -> float:
+    def make(opts: str):
         try:
             k = W4A16GemmF16.build(16, K, N, G, bias=False, pipeline_opts=opts, valid_rows=1)
-            return at.event_time(lambda: k.launch(x1, packed, scale, zero, None, y))
+            k.launch(x1, packed, scale, zero, None, y)
+            return lambda: k.launch(x1, packed, scale, zero, None, y)
         except Exception:  # noqa: BLE001 - no exact-row kernel for this tile (or not buildable): the padded path
             pass
         try:
             k = W4A16GemmF16.build(16, K, N, G, bias=False, pipeline_opts=opts)
         except Exception:  # noqa: BLE001
-            return float("inf")
+            return None
 
         def padded():
             pad[:1].copy_(x1)
             k.launch(pad, packed, scale, zero, None, y)
 
-        return at.event_time(padded)
+        return padded
 
-    base = time_of(torch_ops._decode_opts(N))
+    return make
+
+
+def _plan_decode(K, N, G, dev, key, cache, x, packed, scale, zero):
+    """16 rows: time each schedule as the op runs it for one row (`_decode_runs`)."""
+    from . import autotune as at
+    from . import torch_ops
+
+    make = _decode_runs(K, N, G, dev, x, packed, scale, zero)
+    rule = torch_ops._decode_opts(N)
+    cands = [_opts16(bn, wn, bk) for bn, wn, bk in _CANDIDATES_DECODE if not (N % bn or K % bk)]
+    runs = [(opts, make(opts)) for opts in [rule] + [c for c in cands if c != rule]]      # build everything before the first timing
+    runs = [(opts, run) for opts, run in runs if run is not None]
+    timed = dict(zip((opts for opts, _ in runs), _time_two_passes([run for _, run in runs], hot=(x[:1],))))
+    base = timed.get(rule, float("inf"))
     best, best_t = None, float("inf")
-    for bn, wn, bk in _CANDIDATES_DECODE:
-        if N % bn or K % bk:
-            continue
-        opts = _opts16(bn, wn, bk)
-        t = time_of(opts)
-        if t < best_t:
-            best, best_t = opts, t
-    choice = best if best is not None and best != torch_ops._decode_opts(N) and best_t <= MIN_GAIN16 * base else None
+    for opts in cands:
+        if timed.get(opts, float("inf")) < best_t:
+            best, best_t = opts, timed[opts]
+    choice = best if best is not None and best != rule and best_t <= MIN_GAIN16 * base else None
     if os.environ.get("QUANTFORGE_PLAN_VERBOSE"):
         print(f"tile plan rows=16 K={K} N={N}: rule {base*1e6:.1f} us, best {best_t*1e6:.1f} us {best if choice else '(keep the rule)'}", flush=True)
+    cache[key] = choice or ""
+    at._store(cache)
+    return choice
+
+
+@recording_paused
+def plan_pipeline(rows: int, K: int, N: int, device: Optional[int] = None, group_size: int = 128) -> Optional[str]:
+    """Second stage, after `plan_tile`: would the planned tile (or a K-tile sibling of it) be faster with another load-pipeline depth? Returns the new
+    options, or None when the planned schedule stays. Cached under its own key, so caches and packs without it stay valid, and
+    `QUANTFORGE_NO_PIPE_PLAN=1` gives the schedules of the first stage alone."""
+    if (os.environ.get("QUANTFORGE_NO_TILE_PLAN") or os.environ.get("QUANTFORGE_NO_PIPE_PLAN") or rows not in _CANDIDATES or N % 128 or K % group_size
+            or K % 64 or (rows == 16 and N <= 2048)):
+        return None
+    from . import autotune as at
+    from . import torch_ops
+    from .e2e import W4A16GemmF16, _toolchain_available, pack_int4
+
+    key = _pipe_key(rows, K, N, _gpu(device))
+    cache = at._load()
+    if key in cache:
+        return cache[key] or None
+    if not _toolchain_available():
+        return None
+    planned = torch_ops.default_opts(rows, K, N)      # no pipeline decision yet: what the first stage left
+    if "block-tile" not in planned:                    # the 128-row default tile (empty options) has its own pipeline
+        return None
+    device = torch.cuda.current_device() if device is None else device
+    dev = torch.device("cuda", device)
+    g = torch.Generator(device=dev).manual_seed(0)
+    x = (torch.rand(rows, K, device=dev, generator=g) * 2 - 1).half()
+    packed = pack_int4(torch.randint(0, 16, (K, N), device=dev, dtype=torch.int8, generator=g))
+    scale = (torch.rand(K // group_size, N, device=dev, generator=g) * 0.1 + 0.01).half()
+    zero = torch.randint(0, 16, (K // group_size, N), device=dev, dtype=torch.int8, generator=g)
+    if rows == 16:
+        make = _decode_runs(K, N, group_size, dev, x, packed, scale, zero)
+    else:
+        y = torch.empty(2 * rows, N, device=dev, dtype=torch.half)
+        padded_x = torch.nn.functional.pad(x, (0, 0, 0, rows))
+
+        def make(opts: str):                           # the f16-store kernel the op launches, on padded rows when its row tile does not divide `rows`
+            try:
+                bm = re.search(r"block-tile-m=(\d+)", opts)
+                Mp = -(-rows // int(bm.group(1))) * int(bm.group(1)) if bm else rows
+                k = W4A16GemmF16.build(Mp, K, N, group_size, bias=False, pipeline_opts=opts)
+            except Exception:  # noqa: BLE001 - not buildable: not a candidate
+                return None
+            xk = x if Mp == rows else padded_x[:Mp].contiguous()
+            return lambda: k.launch(xk, packed, scale, zero, None, y[:Mp])
+
+    runs = [(opts, make(opts)) for opts in pipeline_candidates(planned, K)]      # build everything before the first timing
+    runs = [(opts, run) for opts, run in runs if run is not None]
+    choice = None
+    if runs and runs[0][0] == planned and len(runs) > 1:
+        times = _time_two_passes([run for _, run in runs], hot=(x,))
+        i = min(range(1, len(runs)), key=times.__getitem__)
+        if times[i] <= MIN_GAIN_PIPE * times[0]:
+            # the best of many noisy timings is partly luck: the two alone, once more
+            again = _time_two_passes([runs[0][1], runs[i][1]], hot=(x,))
+            if again[1] <= MIN_GAIN_PIPE * again[0]:
+                choice = runs[i][0]
+            if os.environ.get("QUANTFORGE_PLAN_VERBOSE"):
+                print(f"pipe plan rows={rows} K={K} N={N}: planned {times[0]*1e6:.1f} / {again[0]*1e6:.1f} us, best {times[i]*1e6:.1f} / "
+                      f"{again[1]*1e6:.1f} us {runs[i][0] if choice else '(not confirmed)'}", flush=True)
+        elif os.environ.get("QUANTFORGE_PLAN_VERBOSE"):
+            print(f"pipe plan rows={rows} K={K} N={N}: planned {times[0]*1e6:.1f} us, best {times[i]*1e6:.1f} us (keep the planned)", flush=True)
+    cache = at._load()
     cache[key] = choice or ""
     at._store(cache)
     return choice
