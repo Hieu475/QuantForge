@@ -75,6 +75,7 @@ def test_underfilled_depends_on_the_sm_count(monkeypatch):
     class Props:
         multi_processor_count = 82
 
+    torch.cuda.init()                                       # CUDA's lazy init reads the real device properties: before they are faked
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_: Props)
     assert tile_plan.underfilled(128, 8960, 1536) and tile_plan.underfilled(256, 1536, 2048)
     assert not tile_plan.underfilled(128, 1536, 17920)      # 280 blocks
@@ -156,6 +157,7 @@ def test_atomic_limits_grow_with_the_sm_count(monkeypatch):
     class Props:
         multi_processor_count = 20
 
+    torch.cuda.init()                                       # CUDA's lazy init reads the real device properties: before they are faked
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_: Props)
     assert atomic_plan.sm_scale() == 1.0
     Props.multi_processor_count = 8
@@ -224,6 +226,74 @@ def test_wide_candidate_through_the_op(rows, tile, monkeypatch):
     _check_through_the_op(rows, 256, 20480, tile_plan._opts_mid(bm, wm, wn, bk), monkeypatch)
 
 
+# split-K above 64 rows: (rows of the call, row bucket, split, (block-tile-m, block-tile-n, warp-tile-m, warp-tile-n, block-tile-k))
+@pytest.mark.parametrize("m,bucket,split,tile", [(96, 96, 4, (32, 64, 16, 32, 64)), (100, 128, 4, (64, 128, 32, 64, 64)),
+                                                 (160, 160, 2, (32, 64, 32, 16, 64)), (192, 192, 4, (64, 64, 32, 32, 64)),
+                                                 (256, 256, 4, (64, 64, 32, 32, 64))])
+def test_split_k_above_64_rows_through_the_op(m, bucket, split, tile, monkeypatch, tmp_path):
+    """The C++ op takes the cached split-K plan of the row bucket (zeroed buffer, atomic kernel, conversion + bias) and is correct, also when the rows
+    are padded to the bucket."""
+    _require_gpu()
+    import quantforge.torch_ops as qt
+    from quantforge import atomic_plan, autotune, tile_plan
+    from quantforge.e2e import W4A16GemmAtomic
+
+    if not qt.CPP_RUNTIME:
+        pytest.skip("the split-K path is in the C++ runtime")
+    assert tile in atomic_plan._TILES_MID
+    kk, nn = 18944, 3584
+    monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
+    monkeypatch.delenv("QUANTFORGE_NO_ATOMIC", raising=False)
+    monkeypatch.setattr(autotune, "_pack_plans", dict)
+    monkeypatch.setattr(atomic_plan, "sm_scale", lambda *_: 4.1)
+    opts = atomic_plan.mid_opts(*tile)
+    autotune._store({f"atomic{atomic_plan._KEY_VERSION}|{tile_plan._gpu()}|g{G}|r{bucket}|K{kk}|N{nn}": f"{split}|{opts}"})
+    built = []
+    real = W4A16GemmAtomic.build.__func__
+
+    def spy(c, *a, **kw):
+        built.append((a[0], kw.get("pipeline_opts", "")))
+        return real(c, *a, **kw)
+
+    monkeypatch.setattr(W4A16GemmAtomic, "build", classmethod(spy))
+    g = torch.Generator(device="cuda").manual_seed(m + split)
+    q = torch.randint(0, 16, (kk, nn), device="cuda", dtype=torch.int8, generator=g)
+    scale = (torch.rand(kk // G, nn, device="cuda", generator=g) * 0.02 + 0.002).half()
+    zero = torch.randint(6, 10, (kk // G, nn), device="cuda", dtype=torch.int8, generator=g)
+    x = torch.randn(m, kk, device="cuda", generator=g).half()
+    bias = torch.randn(nn, device="cuda", generator=g).half()
+    packed = pack_int4(q)
+    ref = x.float() @ dequant_reference(q, scale, zero).float()
+    qt.clear_cache()
+    try:
+        before = qt.DENSE_FALLBACKS
+        for b in (None, bias, None):                       # a second call must not add onto the first one's sums
+            y = torch.ops.quantforge.w4a16_gemm(x, packed, scale, zero, G, b, "none")
+            want = ref if b is None else ref + b.float()
+            assert y.shape == (m, nn) and y.dtype == torch.float16
+            assert (y.float() - want).abs().max() < 2e-3 * want.abs().max() + 1e-2, b is not None
+        assert built == [(bucket, opts)] and qt.DENSE_FALLBACKS == before, built
+    finally:
+        qt.clear_cache()
+
+
+def test_split_k_of_mid_rows_is_for_long_k_only(monkeypatch, tmp_path):
+    _require_gpu()
+    from quantforge import atomic_plan, autotune, tile_plan
+
+    monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
+    monkeypatch.delenv("QUANTFORGE_NO_ATOMIC", raising=False)
+    monkeypatch.setattr(autotune, "_pack_plans", dict)
+    monkeypatch.setattr(atomic_plan, "sm_scale", lambda *_: 4.1)
+    gpu = tile_plan._gpu()
+    entry = {f"atomic{atomic_plan._KEY_VERSION}|{gpu}|g{G}|r{r}|K{k}|N{n}": "4|some-opts" for r in (128, 64) for k, n in ((18944, 3584), (3584, 3584))}
+    autotune._store(entry)
+    assert atomic_plan.plan_atomic(18944, 3584, G, rows=128, measure=False) == (4, "some-opts")
+    assert atomic_plan.plan_atomic(3584, 3584, G, rows=128, measure=False) is None          # K < 2.5 N: never above 64 rows
+    assert atomic_plan.plan_atomic(3584, 3584, G, rows=64, measure=False) == (4, "some-opts")
+    assert atomic_plan.plan_atomic(18944, 3584, G, rows=384, measure=False) is None
+
+
 @pytest.mark.parametrize("sms,planned", [(82, True), (20, False)])
 def test_preplan_covers_the_padded_rule_on_a_large_gpu(sms, planned, monkeypatch):
     _require_gpu()
@@ -232,14 +302,16 @@ def test_preplan_covers_the_padded_rule_on_a_large_gpu(sms, planned, monkeypatch
     class Props:
         multi_processor_count = sms
 
+    torch.cuda.init()                                       # CUDA's lazy init reads the real device properties: before they are faked
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_: Props)
     monkeypatch.delenv("QUANTFORGE_PLAN_MID", raising=False)
     monkeypatch.delenv("QUANTFORGE_NO_ATOMIC", raising=False)
-    rows = []
+    rows, split_rows = [], []
     monkeypatch.setattr(tile_plan, "plan_tile", lambda r, *a, **k: rows.append(r))
-    monkeypatch.setattr(atomic_plan, "plan_atomic", lambda *a, **k: None)
+    monkeypatch.setattr(atomic_plan, "plan_atomic", lambda *a, **k: split_rows.append(k["rows"]))
     atomic_plan.preplan(3584, 37888, G)
     assert rows == [16, 32, 64] + (list(tile_plan._MID_ROWS) if planned else [])
+    assert split_rows == [16, 32, 64] + (list(tile_plan._MID_ROWS) if planned else [])
 
 
 def test_plans_of_a_padded_rule_do_not_come_from_the_old_keys(monkeypatch, tmp_path):

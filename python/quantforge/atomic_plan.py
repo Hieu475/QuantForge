@@ -4,7 +4,8 @@
 buffer (``epilogue=atomic-add``), and one small kernel converts it to f16 (+ bias). Unlike K-folding (``kfold.py``) there is no second copy
 of the weights and any 1..16 rows work. The extra work is a memset and the conversion (~1.5 us), so it only pays for layers where the plain
 kernel cannot fill the GPU: 8960 x 1536 60 -> 45 us, 4864 x 896 26.7 -> 23 us on the RTX 4050 (Marlin 40.7 / 15.2); 1536 x 1536 and
-896 x 896 do not gain and keep the plain kernel. ``plan_atomic`` measures that once per (GPU, shape) and caches the answer in the autotune
+896 x 896 do not gain and keep the plain kernel. 32 and 64 rows have their own tiles, and so do the 96 .. 256-row buckets of long-K layers
+(``_TILES_MID``; planned above 20 SMs and for kernel packs). ``plan_atomic`` measures that once per (GPU, shape) and caches the answer in the autotune
 cache; ``QUANTFORGE_NO_ATOMIC=1`` turns the whole thing off.
 """
 from __future__ import annotations
@@ -31,6 +32,11 @@ _SPLITS_SKINNY = (2, 3, 4, 5, 6, 7, 8)
 # the N = 3584 / 4608 layers of a 7B model have only 28 / 36 column blocks and split-K is 1.6 - 3.2x faster than the 128-column rule at 32 / 64 rows.
 MAX_BLOCKS = 200
 BASE_SMS = 20
+# 96 .. 256 rows: 32- / 64-row block tiles (block-tile-m, block-tile-n, warp-tile-m, warp-tile-n, block-tile-k), the split-K winners of
+# `benchmarks/splitk_probe.py` for 18944 x 3584 on an RTX 3090 (1.3 - 1.6x over the 128-column rule). Only the long-K layers (K >= MIN_RATIO * N). The
+# candidate is timed as the op runs it (zeroing, kernel, f16 conversion): at these row counts the two extra kernels cost far more than `CONVERT_US`.
+_TILES_MID = [(32, 64, 16, 32, 64), (32, 64, 32, 16, 64), (64, 64, 32, 32, 64), (64, 128, 32, 64, 64)]
+MIN_GAIN_MID = 0.92   # of the plain kernel, for the whole sequence
 
 
 def sm_scale(device: Optional[int] = None) -> float:
@@ -48,6 +54,10 @@ def tile_opts(bn: int, wn: int, bk: int, rows: int = 16) -> str:
     return f"decode=true block-tile-n={bn} warp-tile-n={wn} block-tile-k={bk} smem-stages=1 prefetch-distance=1"
 
 
+def mid_opts(bm: int, bn: int, wm: int, wn: int, bk: int) -> str:
+    return f"block-tile-m={bm} warp-tile-m={wm} warp-tile-n={wn} block-tile-n={bn} block-tile-k={bk} smem-stages=1 prefetch-distance=1"
+
+
 def cp_async_ok(opts: str) -> bool:
     """Can the 16 x bk activation tile be copied with cp.async (needed for `valid-rows`): the items must split evenly over the threads."""
     g = lambda k: int(re.search(rf"{k}=(\d+)", opts).group(1))  # noqa: E731
@@ -56,13 +66,17 @@ def cp_async_ok(opts: str) -> bool:
 
 @recording_paused
 def plan_atomic(K: int, N: int, group_size: int, device: Optional[int] = None, rows: int = 16, measure: bool = True) -> Optional[tuple]:
-    """``(S, opts)`` or None (keep the plain kernel). Measured with cold weights, cached. ``rows``: 16 (the decode tile, 1..16 rows), 32 or 64.
+    """``(S, opts)`` or None (keep the plain kernel). Measured with cold weights, cached. ``rows``: 16 (the decode tile, 1..16 rows), 32, 64 or a
+    mid row bucket (96 .. 256, long-K layers only).
     ``measure=False``: only look the decision up (autotune cache, kernel packs); an unknown shape gives None and nothing is cached. The op uses that: a
     planner starts torch profiler sessions, which must not happen inside an operator call (it corrupts the profiler of the caller); layers are planned
     when they are built (`preplan`)."""
-    if os.environ.get("QUANTFORGE_NO_ATOMIC") or not group_size or K % group_size or rows not in (16, 32, 64):
+    from . import tile_plan
+
+    mid = rows in tile_plan._MID_ROWS
+    if os.environ.get("QUANTFORGE_NO_ATOMIC") or not group_size or K % group_size or not (mid or rows in (16, 32, 64)):
         return None
-    if (rows == 16 and (K < MIN_RATIO * N or N % 64)) or (rows > 16 and N % 32):
+    if ((rows == 16 or mid) and K < MIN_RATIO * N) or (rows == 16 and N % 64) or (rows > 16 and N % 32):
         return None
     scale_sms = sm_scale(device)
     if N > (MAX_N if rows == 16 else MAX_N_SKINNY) * scale_sms:
@@ -98,35 +112,57 @@ def plan_atomic(K: int, N: int, group_size: int, device: Optional[int] = None, r
     if getattr(kf, "_fn", None) is None or kf.Mp != rows:
         return None
     y16 = torch.empty(rows, N, device=dev, dtype=torch.float16)
-    plain = at.event_time(lambda: kf.launch(x, packed, scale, zero, None, y16))
-    best = (float("inf"), None)
-    tiles, splits, lo = (_TILES, (2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16), 24) if rows == 16 else (_TILES_SKINNY, _SPLITS_SKINNY, 20)
-    for bn, wn, bk in tiles:
+
+    def split_run(k):
+        if not mid:
+            return lambda: k.launch(x, packed, scale, zero, out)
+
+        def whole():                       # as the op: a zeroed f32 buffer, the GEMM, one conversion kernel
+            out.zero_()
+            k.launch(x, packed, scale, zero, out)
+            y16.copy_(out)
+
+        return whole
+
+    runs, labels, extra = [lambda: kf.launch(x, packed, scale, zero, None, y16)], [None], [0.0]
+    if mid:
+        tiles = [(bn, bk, mid_opts(bm, bn, wm, wn, bk), bm) for bm, bn, wm, wn, bk in _TILES_MID if rows % bm == 0]
+        splits, lo = _SPLITS_SKINNY, 20
+    else:
+        base = _TILES if rows == 16 else _TILES_SKINNY
+        tiles = [(bn, bk, tile_opts(bn, wn, bk, rows), rows) for bn, wn, bk in base]
+        splits, lo = ((2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16), 24) if rows == 16 else (_SPLITS_SKINNY, 20)
+    for bn, bk, opts, bm in tiles:
         if N % bn:
             continue
-        opts = tile_opts(bn, wn, bk, rows)
-        blocks_n = N // bn
-        # splits that give about 24-200 blocks in total on 20 SMs (that GPU holds 80-100 resident blocks); more on a larger one
-        for S in (s for s in splits if groups % s == 0 and (K // s) % bk == 0 and lo <= blocks_n * s <= MAX_BLOCKS * scale_sms):
+        blocks = N // bn * (rows // bm if mid else 1)
+        # splits that give about 24-200 blocks in total on 20 SMs (that GPU holds 80-100 resident blocks); more on a larger one, and with more row blocks
+        top = MAX_BLOCKS * scale_sms * (max(1, rows // 64) if mid else 1)
+        for S in (s for s in splits if groups % s == 0 and (K // s) % bk == 0 and lo <= blocks * s <= top):
             try:
                 k = W4A16GemmAtomic.build(rows, K, N, group_size, S, pipeline_opts=opts)
             except Exception:  # noqa: BLE001 - not buildable: next candidate
                 continue
-            t = at.event_time(lambda: k.launch(x, packed, scale, zero, out)) + CONVERT_US * 1e-6
+            runs.append(split_run(k))
+            labels.append((S, opts))
+            add = 0.0 if mid else CONVERT_US * 1e-6
             if rows == 16 and not cp_async_ok(opts):
-                t += 1.2e-6                       # the padded activation copy of the non-exact kernel
-            if t < best[0]:
-                best = (t, (S, opts))
+                add += 1.2e-6                       # the padded activation copy of the non-exact kernel
+            extra.append(add)
+    times = [t + e for t, e in zip(tile_plan._time_two_passes(runs), extra)]      # everything is built: no compile between two timings
+    plain = times[0]
+    best = min(zip(times[1:], labels[1:]), key=lambda v: v[0], default=(float("inf"), None))
     if os.environ.get("QUANTFORGE_PLAN_VERBOSE"):
         print(f"atomic plan rows={rows} K={K} N={N}: plain {plain*1e6:.1f} us, best {best[0]*1e6:.1f} us {best[1]}", flush=True)
-    choice = best[1] if best[1] is not None and best[0] <= MIN_GAIN * plain else None
+    choice = best[1] if best[1] is not None and best[0] <= (MIN_GAIN_MID if mid else MIN_GAIN) * plain else None
     cache[key] = f"{choice[0]}|{choice[1]}" if choice else ""
     at._store(cache)
     return choice
 
 
 def preplan(K: int, N: int, group_size: int) -> None:
-    """Decide the 16-, 32- and 64-row plans of a layer now (at weight loading), not at the first call of that size: that may be inside a CUDA graph capture."""
+    """Decide the plans of a layer now (at weight loading), not at the first call of that size: that may be inside a CUDA graph capture. Tiles and split-K
+    for 16, 32 and 64 rows; for 96 .. 256 rows where `mid` and `split_mid` below say so."""
     if os.environ.get("QUANTFORGE_NO_ATOMIC") or not torch.cuda.is_available():
         return
     from . import tile_plan
@@ -141,7 +177,8 @@ def preplan(K: int, N: int, group_size: int) -> None:
             tile_plan.plan_tile(rows, K, N, group_size=group_size)
         except Exception:  # noqa: BLE001
             pass
-    for rows in (16, 32, 64):
+    split_mid = tile_plan._MID_ROWS if every or large else ()      # `plan_atomic` takes the long-K layers only
+    for rows in (16, 32, 64) + tuple(split_mid):
         try:
             plan_atomic(K, N, group_size, rows=rows)
         except Exception:  # noqa: BLE001 - a planner problem must never stop a model from loading
