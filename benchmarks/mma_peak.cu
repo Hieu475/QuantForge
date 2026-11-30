@@ -1,4 +1,4 @@
-// Build and run:  nvcc -arch=sm_89 -O3 -o mma_peak benchmarks/mma_peak.cu && ./mma_peak   (use the sm_ of your GPU; the e4m3 line needs sm_89+)
+// Build and run:  nvcc -arch=sm_89 -O3 -o mma_peak benchmarks/mma_peak.cu && ./mma_peak   (use the sm_ of your GPU; the e4m3 line is skipped below sm_89)
 // Peak throughput of the Tensor Core `mma.sync` instructions of this GPU, registers only (no memory traffic).
 #include <cstdio>
 #include <cuda_runtime.h>
@@ -38,6 +38,7 @@ __global__ void k_s8(float *out, unsigned seed) {
   if (s == 123456) out[0] = s;
 }
 __global__ void k_e4m3(float *out, unsigned seed) {
+#if __CUDA_ARCH__ >= 890 || !defined(__CUDA_ARCH__)
   float d[NACC][4] = {}; unsigned a0 = seed, a1 = seed + 1, a2 = seed + 2, a3 = seed + 3, b0 = seed + 4, b1 = seed + 5;
   for (int i = 0; i < ITERS; ++i)
 #pragma unroll
@@ -46,6 +47,13 @@ __global__ void k_e4m3(float *out, unsigned seed) {
                    : "+f"(d[j][0]), "+f"(d[j][1]), "+f"(d[j][2]), "+f"(d[j][3]) : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
   float s = 0; for (int j = 0; j < NACC; ++j) s += d[j][0] + d[j][1] + d[j][2] + d[j][3];
   if (s == 123.456f) out[0] = s;
+#endif
+}
+
+__global__ void k_arch(int *out) {                 // the architecture the device code was compiled for
+#ifdef __CUDA_ARCH__
+  *out = __CUDA_ARCH__;
+#endif
 }
 
 template <typename F> double run(F kernel, double ops_per_mma, int sms, const char *name) {
@@ -72,6 +80,11 @@ int main() {
   double f = run(k_f16_f32, 2.0 * 16 * 8 * 16, sms, "fp16 in, fp32 accumulate");
   double h = run(k_f16_f16, 2.0 * 16 * 8 * 16, sms, "fp16 in, fp16 accumulate");
   double i = run(k_s8, 2.0 * 16 * 8 * 32, sms, "int8 in, int32 accumulate");
-  double e = run(k_e4m3, 2.0 * 16 * 8 * 32, sms, "fp8 e4m3 in, fp32 accumulate");
-  printf("ratios vs fp16/fp32acc: fp16acc %.2fx  int8 %.2fx  fp8 %.2fx\n", h / f, i / f, e / f);
+  printf("ratios vs fp16/fp32acc: fp16acc %.2fx  int8 %.2fx\n", h / f, i / f);
+  int *dev_arch, arch = 0; cudaMalloc(&dev_arch, sizeof(int));
+  k_arch<<<1, 1>>>(dev_arch); cudaMemcpy(&arch, dev_arch, sizeof(int), cudaMemcpyDeviceToHost); cudaFree(dev_arch);
+  if (arch >= 890) {                                 // FP8 tensor cores: sm_89+ (the e4m3 kernel is empty below that)
+    double e = run(k_e4m3, 2.0 * 16 * 8 * 32, sms, "fp8 e4m3 in, fp32 accumulate");
+    printf("fp8 vs fp16/fp32acc: %.2fx\n", e / f);
+  }
 }

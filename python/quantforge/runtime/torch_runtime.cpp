@@ -62,6 +62,7 @@ std::mutex g_mutex;
 using ScratchKey = std::tuple<int, void *, int64_t, int64_t>;
 std::map<ScratchKey, at::Tensor> g_scratch;
 constexpr int64_t kScratchMaxRows = 64;
+constexpr int64_t kAtomicMaxRows = 256; // the largest row bucket `atomic_plan` has split-K schedules for
 
 at::Tensor padded_activations(const at::Tensor &x2, int64_t Mp) {
   const int64_t M = x2.size(0), K = x2.size(1);
@@ -185,9 +186,9 @@ at::Tensor w4a16_gemm_rows(const at::Tensor &x, const at::Tensor &packed, const 
       !pk.is_contiguous() || !scale.is_contiguous() || !zero.is_contiguous())
     return call_fallback(x, packed, scale, zero, group_size, bias, activation);
 
-  // Long-K narrow-N layers (down_proj, o_proj), 1..16 rows: K split over blocks that add their partial results atomically to a zeroed f32 buffer
-  // (atomic_plan.py decides per shape; not hot = keep the plain kernel), then one kernel converts to f16 (+ bias). No weight copy, any row count.
-  if (post && bits == 4 && group_size > 0 && M <= 64 && !cpp_no_atomic()) {
+  // Long-K narrow-N layers (down_proj, o_proj), 1..256 rows: K split over blocks that add their partial results atomically to a zeroed f32 buffer
+  // (atomic_plan.py decides per shape and row count; not hot = keep the plain kernel), then one kernel converts to f16 (+ bias). No weight copy.
+  if (post && bits == 4 && group_size > 0 && M <= kAtomicMaxRows && !cpp_no_atomic()) {
     Kernel ka = lookup(M, K, N, group_size, x.device().index(), "atomic", true, 4);
     if (ka.hot && ka.fn) {
       at::Tensor act = (ka.Mp == M) ? x2 : padded_activations(x2, ka.Mp);

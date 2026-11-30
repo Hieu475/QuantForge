@@ -78,6 +78,8 @@ def clear_cache() -> None:
     with _lock:
         _kernels.clear()
         _kernels_f16.clear()
+        _kernels_atomic.clear()      # keyed by shape only: a kernel of an earlier plan must not outlive the reset
+        _kernels_fold.clear()
     if _cpp is not None:
         _cpp.clear_kernels()
 
@@ -255,12 +257,12 @@ _kernels_atomic: dict = {}
 def _kernel_atomic(M: int, K: int, N: int, group_size: int):
     """The split-K kernel with in-kernel atomic reduction (see `atomic_plan`), or a `_NoKernel` (not hot: the C++ op takes the plain path).
     M <= 16: M in {1, 2, 4, 8} exactly M rows (`valid-rows`) when the tile allows cp.async, otherwise a 16-row kernel on a padded copy.
-    17 <= M <= 64: the 32- / 64-row kernel of the bucket on a padded copy."""
+    17 <= M <= 256: the kernel of the row bucket (32 .. 256) on a padded copy."""
     from . import atomic_plan
     from .e2e import W4A16GemmAtomic
 
     rows = 16 if M <= 16 else bucket_rows(M)
-    if rows > 64:
+    if rows > 256:
         return _NoKernel(16, -1, -1)
     plan = atomic_plan.plan_atomic(K, N, group_size, rows=rows, measure=False)   # planned when the layer was built (`atomic_plan.preplan`)
     if plan is None:
