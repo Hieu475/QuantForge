@@ -113,6 +113,7 @@ class Forcer:
             if not S:
                 for k in tiles:
                     d[k] = opts
+                d.pop(tile_plan._pipe_key(rows, K, N, tile_plan._gpu()), None)      # it would override the forced tile
         self.path.write_text(json.dumps(d))
         qt.clear_cache()
         BUILT.clear()
