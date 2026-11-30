@@ -38,16 +38,21 @@ the kernel(s) embedded as `gpu.binary` (PTX) and a host function +
 | `decode` | false | skinny-M schedule (M ≤ 16): 16×64 block tile, 16×16 warp tile, K tile 128, 1 stage; explicitly given tile/stage options still win. M a multiple of 16, N of 64 (pad with `pad=True`) |
 | `block-tile-m`, `block-tile-n` | 128, 128 | C tile per thread block (multiples of the warp tile; M, N must be multiples) |
 | `vectorize-loads` | true | merge the per-element global loads of the fused dequantisation (packed bytes, group-wise scale / zero point) into 16-byte vector loads. **Assumes the weight / scale / zero-point buffers are 16-byte aligned** (the Python harness checks) |
-| `accumulate` | true | `true`: `C += A @ W` (accumulators start from C: bias / residual by initialisation). `false`: `C = A @ W`: `quantforge-overwrite-output` zeroes the initial accumulator loads (only loads that feed `vector.insert` chains, never the loop-carried look-ahead registers), so the caller need not zero the output and no read of C happens. Tensor Core + `hoist-acc` path only |
+| `accumulate` | true | `true`: `C += A @ W` (accumulators start from C: bias / residual by initialisation). `false`: `C = A @ W`: `quantforge-overwrite-output` zeroes the initial accumulator loads (only loads that feed `vector.insert` chains, never the loop-carried look-ahead registers), so the caller need not zero the output and no read of C happens. Tensor Core path with `hoist-acc` and `register-tile` only (rejected otherwise, see below the table) |
 | `epilogue` | none | `none` \| `relu` \| `silu` \| `gelu` \| `swiglu`: `quantforge-fuse-epilogue` applies the activation to the f32 accumulator fragments right before their store, `out = act(out_init + A @ W)`. silu / gelu use the PTX `ex2.approx.ftz.f32` (inline asm: `convert-gpu-to-nvvm` rejects `llvm.intr.exp2` and there is no libdevice); gelu is the tanh form written as `x * sigmoid(2c (x + 0.044715 x^3))`. f32 accumulators only. `swiglu`: gate and up weights interleaved by column (`quant.interleave_gate_up`), so the two columns of each MMA accumulator pair a thread holds are (gate_j, up_j); the store becomes `C[r, c/2] = silu(v0) * v1` into the root output memref (subview chain folded), output half as wide; implies `accumulate=false` (the pair is written where another block may still read it) |
 | `prefetch-distance` | 0 | `quantforge-prefetch-weight-loads`: issue the weight loads (packed bytes, scale, zero point) of the K loop this many tiles ahead, carried in registers through `iter_args` (~14 regs / thread / tile). Bit-identical results. Measured (decode, group-wise): 1 → −19 % on K ≫ N (1 × 11008 × 4096: 196 → 158 µs), neutral on 4096², ≥ 2 never helps; the autotuner tries distance 1. Needs `vectorize-loads` |
 | `smem-stages` | 2 | K-loop buffering: 2 = prefetch tile i+1 while computing tile i; 1 = copy, wait, compute. Falls back to 1 if the buffers exceed 48 KiB |
-| `register-tile` | true | Tensor Core only: unroll the warp's m16×n8 loops and keep its whole 64×64 accumulator in registers across the K loop |
+| `register-tile` | true | Tensor Core only: unroll the warp's m16×n8 loops and keep its whole 64×64 accumulator in registers across the K loop. Required by `accumulate=false` and by every `epilogue` but `atomic-add` |
 | `hoist-acc` | true | accumulator tile lives in registers across the innermost K loop |
 | `smem-pad` | 8 | row padding (elements) of shared tiles — removes ldmatrix bank conflicts |
 | `block-tile-k` | 32 | K extent of the shared tiles |
 | `warp-tile-m`, `warp-tile-n` | 64, 64 | C tile per warp (block is 128×128) |
 | `sink-index` | true | sink index constants into `gpu.launch` before outlining (Tensor Core path only, see below) |
+
+**Outputs that are final only after the K loop.** Every activation (`epilogue`), the converting stores (`int8-dequant`, `f16-store`) and `accumulate=false` are right only when the
+accumulator stays in registers across the whole K loop: `tensor-core`, `threads`, `smem`, `hoist-acc` and `register-tile` all on. Without that the kernel reads and writes C in every
+K iteration, so an activation would be applied each time and an overwritten C would keep the last K tile only. The pipeline rejects those combinations. (`atomic-add` adds the part of
+each iteration and is exact without `register-tile`; a plain `C += A @ W` is exact with any of these options.)
 
 ## Performance (RTX 4050 Laptop, sm_89, f32 accumulate, best of N)
 

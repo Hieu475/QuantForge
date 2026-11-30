@@ -352,6 +352,14 @@ void buildGPUPipeline(OpPassManager &pm, const GPUPipelineOptions &opts) {
     text += "func.func(quantforge-prefetch-weight-loads{distance=" +
             std::to_string(opts.prefetchDistance.getValue()) +
             "}),canonicalize,cse,";
+  // An output that is final only after the K loop (any activation, a converting store, or C = A @ W) needs the accumulator in registers across the
+  // whole loop. Otherwise C is read and written in every K iteration: an activation is applied each time and an overwritten C keeps the last K tile
+  // only -- kernels that compile and return wrong numbers. atomic-add adds the part of each iteration, so it stays exact without register-tile.
+  if (opts.epilogue != "atomic-add" && (!opts.accumulate || opts.epilogue != "none") &&
+      !(tensorCore && opts.hoistAcc && opts.registerTile))
+    llvm::report_fatal_error("quantforge-gpu-pipeline: accumulate=false and every epilogue need the "
+                             "accumulator in registers across the K loop: the Tensor Core path "
+                             "(tensor-core, threads, smem) with hoist-acc and register-tile");
   if (!opts.accumulate || opts.epilogue == "swiglu" || opts.epilogue == "int8-dequant" || opts.epilogue == "f16-store" || opts.epilogue == "atomic-add") {
     if (!tensorCore || !opts.hoistAcc)
       llvm::report_fatal_error("quantforge-gpu-pipeline: accumulate=false / "
