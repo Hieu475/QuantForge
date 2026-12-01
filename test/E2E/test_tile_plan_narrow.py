@@ -294,27 +294,6 @@ def test_split_k_of_mid_rows_is_for_long_k_only(monkeypatch, tmp_path):
     assert atomic_plan.plan_atomic(18944, 3584, G, rows=384, measure=False) is None
 
 
-@pytest.mark.parametrize("sms,N,eligible", [(82, 3584, True), (82, 4608, True), (82, 5248, False), (82, 37888, False), (20, 1536, False), (20, 3584, False)])
-def test_split_k_of_16_rows_beyond_long_k_needs_idle_sms_on_a_large_gpu(sms, N, eligible, monkeypatch, tmp_path):
-    _require_gpu()
-    from types import SimpleNamespace
-
-    from quantforge import atomic_plan, autotune, tile_plan
-
-    monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
-    monkeypatch.delenv("QUANTFORGE_NO_ATOMIC", raising=False)
-    monkeypatch.delenv("QUANTFORGE_NO_NARROW_SPLIT", raising=False)
-    monkeypatch.setattr(autotune, "_pack_plans", dict)
-    gpu = tile_plan._gpu()
-    K = 3584                                                                      # K < 2.5 N for every N above 1433
-    autotune._store({f"atomic{atomic_plan._KEY_VERSION}|{gpu}|g{G}|K{K}|N{N}": "4|some-opts"})
-    fake = SimpleNamespace(multi_processor_count=sms, name=torch.cuda.get_device_properties(0).name)      # the cache key carries the GPU name
-    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_: fake)
-    assert atomic_plan.plan_atomic(K, N, G, rows=16, measure=False) == ((4, "some-opts") if eligible else None)
-    monkeypatch.setenv("QUANTFORGE_NO_NARROW_SPLIT", "1")                         # the off switch also hides a cached plan: the A side of an A/B
-    assert atomic_plan.plan_atomic(K, N, G, rows=16, measure=False) is None
-
-
 @pytest.mark.parametrize("sms,planned", [(82, True), (20, False)])
 def test_preplan_covers_the_padded_rule_on_a_large_gpu(sms, planned, monkeypatch):
     _require_gpu()

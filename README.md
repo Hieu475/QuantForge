@@ -118,8 +118,15 @@ Perplexity in the same session (wikitext-2 test, 40 windows of 512 tokens; long 
 | Qwen2.5-1.5B | 11.932 | 13.636 | 13.637 | 13.376 |
 
 * **The RTX 4050 summary above does not carry over:** here the exact W4A16 path is behind Marlin at every batch size (0.71-0.87x on the 7B), also at 1-16 requests. W4A8 is behind below 32 requests and ahead from 32 (7B) / 64 (1.5B).
-* Per GEMM on the 7B shapes (`benchmarks/compare_marlin_ops.py`, cold weights), W4A16 / Marlin speed at 64..256 rows: 0.83-1.07x for the 3584-input layers (`qkv`, `o_proj`, `gate_up`; `gate_up` alone 0.90-0.99x) and
-  0.64-0.87x for `down_proj` (18944 x 3584); at 1-16 rows 0.48-0.85x (Taken with the tool before its 2026-12-01 fix, see the correction under "Headline results": Marlin's times may be too long, so these ratios may be too high. Not re-measured on this card.) In vLLM the step is slower than 28 layers of these differences explain, by a few milliseconds at some batch sizes (cause unknown).
+* Per GEMM on the 7B shapes (`benchmarks/compare_marlin_ops.py` after its 2026-12-01 fix, cold weights; a later session with the current planner and its own fresh plan cache, one run, 1 / 16 / 32 / 64 / 128 / 256 rows), speed against Marlin:
+
+  | rows | 1-16 | 32 | 64-256 |
+  |---|--:|--:|--:|
+  | W4A16, 3584-input layers (`qkv`, `o_proj`, `gate_up`) | 0.60-0.91 | 0.63-0.85 | 0.85-0.94 |
+  | W4A16, `down_proj` (18944 x 3584) | 0.57-0.60 | 0.73 | 0.78-0.85 |
+  | W4A8, all four shapes | 0.39-0.76 | 0.88-1.38 | **1.28-2.47** |
+
+  (The numbers published here before came from the tool with the bias described under "Headline results" and from an older planner.)
 * The first 7B run of this card gave 0.55-0.81x for W4A16. What changed it: limits of the planners that had been measured on 20 SMs (split-K width, narrow column blocks), a planner bug for the 128-row rule of very wide
   outputs, and planning `gate_up` at 96..256 rows (details and the dead ends in the [CHANGELOG](CHANGELOG.md)). Schedules differ somewhat from one fresh plan cache to the next (several candidates are within a few per cent).
 
