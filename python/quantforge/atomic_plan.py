@@ -5,7 +5,8 @@ buffer (``epilogue=atomic-add``), and one small kernel converts it to f16 (+ bia
 of the weights and any 1..16 rows work. The extra work is a memset and the conversion (~1.5 us), so it only pays for layers where the plain
 kernel cannot fill the GPU: 8960 x 1536 60 -> 45 us, 4864 x 896 26.7 -> 23 us on the RTX 4050 (Marlin 40.7 / 15.2); 1536 x 1536 and
 896 x 896 do not gain and keep the plain kernel. 32 and 64 rows have their own tiles, and so do the 96 .. 256-row buckets of long-K layers
-(``_TILES_MID``; planned above 20 SMs and for kernel packs). ``plan_atomic`` measures that once per (GPU, shape) and caches the answer in the autotune
+(``_TILES_MID``; planned above 20 SMs and for kernel packs). At 16 rows a GPU above 20 SMs also takes a layer that is not long-K when its column
+blocks leave SMs idle (``narrow_decode``). ``plan_atomic`` measures that once per (GPU, shape) and caches the answer in the autotune
 cache; ``QUANTFORGE_NO_ATOMIC=1`` turns the whole thing off.
 """
 from __future__ import annotations
@@ -45,6 +46,17 @@ def sm_scale(device: Optional[int] = None) -> float:
     return max(1.0, torch.cuda.get_device_properties(device).multi_processor_count / BASE_SMS)
 
 
+def narrow_decode(N: int, device: Optional[int] = None) -> bool:
+    """16 rows of a layer that is not long-K: is split-K worth measuring all the same? Yes on a GPU with more than the 20 SMs `MIN_RATIO` was measured
+    on, when even 64-column blocks leave SMs idle. RTX 3090 probe, 3584 x 3584 (56 blocks on 82 SMs), through the op: 25.6 -> 20.5 us at 1 row, 24.6 ->
+    22.5 at 16. ``QUANTFORGE_NO_NARROW_SPLIT=1`` restores the old limit (also for plans that are cached or packed)."""
+    if os.environ.get("QUANTFORGE_NO_NARROW_SPLIT"):
+        return False
+    device = torch.cuda.current_device() if device is None else device
+    sms = torch.cuda.get_device_properties(device).multi_processor_count
+    return sms > BASE_SMS and N // 64 < sms
+
+
 from .e2e import recording_paused  # noqa: E402
 
 
@@ -76,7 +88,9 @@ def plan_atomic(K: int, N: int, group_size: int, device: Optional[int] = None, r
     mid = rows in tile_plan._MID_ROWS
     if os.environ.get("QUANTFORGE_NO_ATOMIC") or not group_size or K % group_size or not (mid or rows in (16, 32, 64)):
         return None
-    if ((rows == 16 or mid) and K < MIN_RATIO * N) or (rows == 16 and N % 64) or (rows > 16 and N % 32):
+    if (rows == 16 and N % 64) or (rows > 16 and N % 32):
+        return None
+    if (mid or rows == 16) and K < MIN_RATIO * N and not (rows == 16 and narrow_decode(N, device)):
         return None
     scale_sms = sm_scale(device)
     if N > (MAX_N if rows == 16 else MAX_N_SKINNY) * scale_sms:
