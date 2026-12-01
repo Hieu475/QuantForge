@@ -94,7 +94,8 @@ def planner_trials(rows, K, N, base, trials, dense, path):
                 return []
             stored = json.loads(path.read_text()).get(key, "")
             extra = 0.0 if rows in tile_plan._MID_ROWS else atomic_plan.CONVERT_US
-            seq, alt = got["best"] / got["plain"], (got["pb"] + extra) / got["pa"]   # `best` already carries the planner's conversion estimate
+            # the spy sees the raw times: the planner adds its conversion estimate to the split ones afterwards
+            seq, alt = (got["best"] + extra) / got["plain"], (got["pb"] + extra) / got["pa"]
             r = dict(got, state=now[0], seq=seq, alt=alt, taken=choice is not None, choice=stored)
             out.append(r)
             print(f"  trial {t:2d} [{r['state']:5s}] planner: plain {r['plain']:6.1f}  best split/plain {seq:.3f} {'TAKEN' if r['taken'] else '     '}  "
