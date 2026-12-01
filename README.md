@@ -77,14 +77,19 @@ the W4A8 op against Marlin's GEMM is
 
 | rows | 1 | 16 | 32 | 64 | 96 | 128 | 192 | 256 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| 4096 x 4096 | 0.88 | 0.91 | 0.95 | **1.02** | **1.06** | **1.15** | **1.17** | **1.22** |
-| 4096 x 11008 | 0.94 | 0.95 | 0.97 | **1.05** | **1.02** | **1.14** | **1.13** | **1.25** |
-| 11008 x 4096 | 0.82 | 0.82 | 0.92 | 0.94 | 0.94 | **1.09** | 0.92 | **1.24** |
-| 8960 x 1536 (1.5B down) | 0.80 | 0.84 | 0.82 | 0.97 | **1.11** | 0.88 | **1.15** | **1.21** |
+| 4096 x 4096 | 0.87 | 0.89 | 0.97 | 0.97 | 0.93 | **1.04** | **1.08** | **1.17** |
+| 4096 x 11008 | 0.93 | 0.93 | 0.98 | 0.99 | 0.97 | **1.07** | **1.07** | **1.17** |
+| 11008 x 4096 | 0.81 | 0.80 | 0.96 | 0.86 | 0.95 | **1.05** | **1.10** | **1.12** |
+| 8960 x 1536 (1.5B down) | 0.78 | 0.84 | 0.91 | 0.86 | **1.10** | 0.85 | **1.12** | **1.22** |
 
-(the W4A16 op, exact Marlin numerics, is 1.00 / 1.00 / 0.90 / 0.75 / 0.89 / 0.76 / 0.94 / 0.84 on 4096 x 4096). What changed it: the INT8 kernel's schedule is now *measured per layer shape* (`int8_plan.py`; `ncu` showed the kernel
+> **Correction (2026-12-01).** The earlier table was too kind to this repository. `compare_marlin_ops.py` timed Marlin first after each GPU warm-up, in every round, and that first timing reads slow: with the old tool and the fixed one
+> run back to back on the same code (two passes each, RTX 4050), Marlin's times were 10 % too long on average and up to 23 %, ours 0.2-2 %. The fixed tool throws one timing away after each warm-up and alternates the order; it also repeats
+> better (median difference between two passes 0.1-0.8 % instead of 2.1-2.4 %). The table is the mean of its two passes. W4A8 beats Marlin in 12 of these 32 cells (the old tool: 17), as a rule from 128 rows, not from 64. The vLLM tokens/s above
+> do not come from this tool, and `compare_marlin.py` (the tables of "Performance snapshot", CUPTI kernel times) does not show the effect (at most 0.6 % on Marlin).
+
+(the W4A16 op, exact Marlin numerics, is 0.99 / 0.98 / 0.96 / 0.69 / 0.85 / 0.74 / 0.85 / 0.83 on 4096 x 4096). What changed it: the INT8 kernel's schedule is now *measured per layer shape* (`int8_plan.py`; `ncu` showed the kernel
 waiting on global loads, long-scoreboard 67 % of the stalls, and a 64 x 64 block with a 256-deep K tile keeps more weight bytes in flight than the old rule's 64 x 128 block: 115 -> 65 us at 64 rows, 253 -> 145 us at 64 x 4096 x 11008) and the integer scales are kept K-major
-(8 adjacent output channels = one vector load). Below ~64 rows Marlin is still ahead because the W4A8 op has two extra costs it does not: quantising the activations (one kernel, ~3 us and its launch gap) and, at 1-16 rows, a decode kernel that is not as tight.
+(8 adjacent output channels = one vector load). Below ~128 rows Marlin is mostly still ahead because the W4A8 op has two extra costs it does not: quantising the activations (one kernel, ~3 us and its launch gap) and, at 1-16 rows, a decode kernel that is not as tight.
 
 Prefill (vLLM, 16 prompts of ~1000 tokens, Qwen2.5-1.5B, two runs): W4A16 0.90-0.92x of Marlin (11445 / 11068 tokens/s for Marlin, 10289 / 10188 here; an earlier claim of 1.1-1.15x does not hold on this model: the GEMMs take 1162 ms against Marlin's 1050 and a padded tail chunk still copies), W4A8 1.07-1.14x. The W4A8 path is not the same numerics as Marlin's W4A16 (INT8 activations; weights quantised by round-to-nearest on load, or GPTQ-quantised into a
 W4A8 checkpoint: wikitext-2 perplexity of Qwen2.5-0.5B 23.7 / 21.1 against 20.5 for GPTQ W4A16). Qwen2.5-3B reaches 0.93 / 0.87 / 0.78 / 0.76-0.82 of Marlin at 1 / 32 / 64 / 96-256 requests with W4A16;
@@ -114,7 +119,7 @@ Perplexity in the same session (wikitext-2 test, 40 windows of 512 tokens; long 
 
 * **The RTX 4050 summary above does not carry over:** here the exact W4A16 path is behind Marlin at every batch size (0.71-0.87x on the 7B), also at 1-16 requests. W4A8 is behind below 32 requests and ahead from 32 (7B) / 64 (1.5B).
 * Per GEMM on the 7B shapes (`benchmarks/compare_marlin_ops.py`, cold weights), W4A16 / Marlin speed at 64..256 rows: 0.83-1.07x for the 3584-input layers (`qkv`, `o_proj`, `gate_up`; `gate_up` alone 0.90-0.99x) and
-  0.64-0.87x for `down_proj` (18944 x 3584); at 1-16 rows 0.48-0.85x. In vLLM the step is slower than 28 layers of these differences explain, by a few milliseconds at some batch sizes (cause unknown).
+  0.64-0.87x for `down_proj` (18944 x 3584); at 1-16 rows 0.48-0.85x (Taken with the tool before its 2026-12-01 fix, see the correction under "Headline results": Marlin's times may be too long, so these ratios may be too high. Not re-measured on this card.) In vLLM the step is slower than 28 layers of these differences explain, by a few milliseconds at some batch sizes (cause unknown).
 * The first 7B run of this card gave 0.55-0.81x for W4A16. What changed it: limits of the planners that had been measured on 20 SMs (split-K width, narrow column blocks), a planner bug for the 128-row rule of very wide
   outputs, and planning `gate_up` at 96..256 rows (details and the dead ends in the [CHANGELOG](CHANGELOG.md)). Schedules differ somewhat from one fresh plan cache to the next (several candidates are within a few per cent).
 
@@ -539,7 +544,7 @@ the tile options per shape instead of using the default decode schedule.
 Measured 4096 × 4096, weights L2-resident (8 MB < 24 MB L2): op ≈ 52–61 µs per call (eager or
 graph) against Marlin's 19–25 µs — with the L2 warm the QuantForge kernel (~43 µs) is
 latency-bound, Marlin is not. With the weights streamed from DRAM (a real model has far more weight
-than L2) the kernel is faster than Marlin (table above); the extra small kernels around it
+than L2) the kernel is on par with Marlin at decode ("Performance snapshot"); the extra small kernels around it
 (output init, f16 conversion, M < 16 padding) cost a few µs.
 
 The generated kernels issue 16-byte vector loads on the packed weights, scales and zero
@@ -844,7 +849,7 @@ are handled, models whose `in_features` is not a multiple of 128 are rejected.
   above was measured at the start of the work; the tile planners, 32-row buckets and split-K added later raised the end-to-end ratios, see "Headline results" and the CHANGELOG): there the GEMM is
   compute bound and the compiler's mma loop reaches ~29 of the 44 TFLOP/s the hardware peaks at (Marlin ~37). The gap is not DRAM, tile choice or dequantisation
   arithmetic (ablated); a hand-written CUDA prototype that keeps B in registers like Marlin reaches 33-36 TFLOP/s when balanced (`PIPELINE.md`), closing it needs
-  that layout (a change of the weight format), which is not done. The W4A8 path (INT8 tensor cores, measured schedules) is what beats Marlin from ~64 rows of GEMM and from 128 concurrent requests end to end (1.04 / 1.13 / 1.18x at 128 / 192 / 256), at W4A8 quality; at 1-32 rows of one GEMM it is 0.8-1.0x of Marlin (the INT8 kernel itself is on par; the activation quantisation and, at 1-16 rows, the decode kernel cost the rest).
+  that layout (a change of the weight format), which is not done. The W4A8 path (INT8 tensor cores, measured schedules) is what beats Marlin as a rule from ~128 rows of GEMM and from 128 concurrent requests end to end (1.04 / 1.13 / 1.18x at 128 / 192 / 256), at W4A8 quality; at 1-96 rows of one GEMM it is mostly 0.8-1.0x of Marlin (the INT8 kernel itself is on par; the activation quantisation and, at 1-16 rows, the decode kernel cost the rest).
 * W4A8 rotation: measured on Qwen2.5 (0.5B, 1.5B), OLMo-2 1B, Phi-3.5-mini and Llama-3.2 (1B, 3B) only; it is not a free win (rotated everywhere, Llama-3.2-3B gets 1.1 perplexity worse because of one massive-activation layer) and the online method relies on a rule (the `down_proj` of the first four layers stays unrotated) that seven models support, not prove. Use `quantforge_w4a8_plain` as the reference when trying a new family; the GPTQ path decides per layer from calibration data.
 * MoE: 4-bit silu-gated experts only, one model run end to end (see "Mixture-of-experts models"), 0.93-0.96 of Marlin MoE at 1-32 concurrent requests, 0.88 in prefill. Not supported: expert parallelism, AMD / Apple GPUs, GPUs older than sm_80, tensor-parallel
   runs were not tested on more than one GPU, act-order layers cannot be written by `save_gptq`. Two GPU models were measured (an RTX 4050 laptop GPU and, for the two Qwen2.5 sizes above, an RTX 3090); the planners measure per GPU, a pack built on

@@ -277,6 +277,7 @@ def main():
                         alone_graphs[c, M] = graph_of(fn)
             for rnd in range(a.rounds):
                 warm()
+                replay_time(marlin_graphs[Ms[0]], layer.acts[Ms[0]])      # thrown away: the first timing after the warm-up reads slow
                 for M in Ms:
                     marlin[M] = min(marlin[M], replay_time(marlin_graphs[M], layer.acts[M]))
                 for c in final if rnd % 2 == 0 else final[::-1]:

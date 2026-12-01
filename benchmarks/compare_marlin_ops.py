@@ -112,10 +112,11 @@ def main():
             act, marlin, w4a16, w4a8 = build(M, K, N)
             gs = {n: graph_of(f) for n, f in (("marlin", marlin), ("w4a16", w4a16), ("w4a8", w4a8))}
             best = {n: float("inf") for n in gs}
-            for _ in range(ns.rounds):
+            for r in range(ns.rounds):
                 warm()
-                for n, g in gs.items():
-                    best[n] = min(best[n], replay_time(g, act))
+                replay_time(gs["marlin"], act)             # thrown away: the first timing after the warm-up reads up to 20 % slow
+                for n in list(gs) if r % 2 == 0 else list(gs)[::-1]:
+                    best[n] = min(best[n], replay_time(gs[n], act))
             print(f"{M:5d}x{K:5d}x{N:6d} {best['marlin']:8.1f} {best['w4a16']:8.1f} {best['w4a8']:8.1f}   {best['marlin'] / best['w4a16']:11.2f}x {best['marlin'] / best['w4a8']:11.2f}x", flush=True)
 
 

@@ -118,6 +118,7 @@ def main():
                 best = {n: float("inf") for n in graphs}
                 for r in range(a.rounds):
                     warm()
+                    replay_time(graphs[a.sides[0]], layer.acts[M])      # thrown away: the first timing after the warm-up reads slow
                     for n in list(graphs) if r % 2 == 0 else list(graphs)[::-1]:
                         best[n] = min(best[n], replay_time(graphs[n], layer.acts[M]))
                 line = f"   rows {rows:3d} M={M:3d}:  " + "  ".join(f"{s} {best[s]:7.1f}" for s in a.sides)
