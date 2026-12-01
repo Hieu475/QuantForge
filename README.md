@@ -131,6 +131,19 @@ at the row counts of the 7B that use it (18944 x 3584: 360 -> 291, 367 -> 329, 5
 table. Dividing A by that session's Marlin therefore gives, as an estimate across sessions, 0.82 / 0.84 / 0.85 at 96 / 128 / 192 requests on the 7B (was 0.79 / 0.81 / 0.83) and 0.90-0.95 at 96..256 on the 1.5B (was 0.82-0.90). The 7B plan at
 128 rows passed the planner's 8 % margin only just (0.917x of the plain kernel), so another fresh cache may leave it out.
 
+**Median-timing planners and the pipeline-depth stage** (a later session; also not in the first tables). Qwen2.5-7B, vLLM. "Old" is the previous planner (`QUANTFORGE_PLAN_STAT=min QUANTFORGE_NO_PIPE_PLAN=1`), "new" the default; each
+planned into its own empty cache; three interleaved rounds. The card also held another user's idle `llama-server` (162 MiB, no utilisation in any sample); no other process appeared.
+
+| concurrent requests | 1 | 16 | 32 | 64 | 96 | 128 | 192 | 256 |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| new / old, mean of three rounds | **+0.9 %** | **+2.3 %** | +1.2 % | 0.0 % | -0.4 % | -0.5 % | +0.2 % | 0.0 % |
+| new / Marlin (one Marlin run) | 0.73 | 0.78 | 0.79 | 0.84 | 0.83 | 0.84 | 0.86 | 0.88 |
+
+Only 1 and 16 requests are a gain: the same in all three rounds (repeats of one side within 0.1 %; at 1 request the 0.9 % is a single step of the whole tokens/s that are reported). At 32 the rounds read +2.4 / +0.2 / +1.1 % with repeats
+1.1-1.4 % apart, and 64..256 are within those repeats. Through the op, the gain is the deeper load pipeline (`smem-stages=2`) at 16 rows: `o_proj` 30.7 -> 25.6 us, `qkv` 31.7 -> 25.7 us at one row (steps of the timer are about 1 us).
+At 16 requests, 28 layers of these savings predict 0.29 ms per step and 0.23 ms was observed; at 1 request they predict 0.31 ms and about 0.08 ms was observed (cause unknown). Unlike on the RTX 4050, the pipeline stage gave `gate_up` no new schedule here, and
+the median timing alone gave no gain (five cells where it chose another kernel: -7 % to +3 %). The extra stage makes planning these four shapes take 2-4x as long (12-37 s against 6-15 s), once per shape.
+
 ## Performance snapshot
 
 RTX 4050 Laptop (sm_89, 20 SMs, ~192 GB/s), f32 accumulate, group size 128 for the
