@@ -166,14 +166,14 @@ def plan_atomic(K: int, N: int, group_size: int, device: Optional[int] = None, r
         if rows == 16 and not cp_async_ok(opts):
             add += 1.2e-6                       # the padded activation copy of the non-exact kernel
         extra.append(add)
-    times = [t + e for t, e in zip(tile_plan._time_two_passes(runs, hot=(x,)), extra)]      # everything is built: no compile between two timings
+    raw = tile_plan._time_two_passes(runs, hot=(x,))
+    times = [t + e for t, e in zip(raw, extra)]      # everything is built: no compile between two timings
     plain = times[0]
     best = min(zip(times[1:], labels[1:]), key=lambda v: v[0], default=(float("inf"), None))
     if os.environ.get("QUANTFORGE_PLAN_VERBOSE"):
         print(f"atomic plan rows={rows} K={K} N={N}: plain {plain*1e6:.1f} us, best {best[0]*1e6:.1f} us {best[1]}", flush=True)
     choice = best[1] if best[1] is not None and best[0] <= (MIN_GAIN_MID if mid else MIN_GAIN) * plain else None
-    cache[key] = f"{choice[0]}|{choice[1]}" if choice else ""
-    at._store(cache)
+    at._remember(cache, key, f"{choice[0]}|{choice[1]}" if choice else "", sure=not getattr(raw, "drifted", False))
     return choice
 
 

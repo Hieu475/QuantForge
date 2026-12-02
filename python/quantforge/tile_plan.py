@@ -173,14 +173,33 @@ def planner_time(run, hot=()) -> float:
     return at.event_time(run, hot=hot, stat="median")
 
 
+DRIFT = 1.10               # the same kernel timed in the two passes differs by more than this (median over the kernels): the GPU is not steady
+
+
+class _Times(list):
+    """The timings of `_time_two_passes`; `drifted` says the two passes did not agree even after repeating them."""
+    drifted = False
+
+
 def _time_two_passes(runs: list, hot=()) -> list:
     """The better `planner_time` of each closure over two passes, the second in reverse order. One timing each is not enough to decide a 4 % margin: on an RTX 3090 the
     first one or two timings of a process read 7 - 10 % slow, and a plan made from such a reading was 4.6 % slower in vLLM than the one it rejected
-    (`benchmarks/planner_noise.py`). With the reverse pass, what was timed first is timed again last."""
-    times = [float("inf")] * len(runs)
-    for order in (range(len(runs)), range(len(runs) - 1, -1, -1)):
-        for i in order:
-            times[i] = min(times[i], planner_time(runs[i], hot))
+    (`benchmarks/planner_noise.py`). With the reverse pass, what was timed first is timed again last.
+    The shared RTX 3090 also slows down for minutes at a time (planning 256 rows of 18944 x 3584, the same kernel read 550, 750, 900 and 1680 us in
+    successive caches of one process): then the two passes disagree, so they are repeated (3 times at most); if they still disagree the result says
+    `drifted` and the planners keep their decision for this process only."""
+    for _ in range(3):
+        passes = []
+        for order in (range(len(runs)), range(len(runs) - 1, -1, -1)):
+            t = [0.0] * len(runs)
+            for i in order:
+                t[i] = planner_time(runs[i], hot)
+            passes.append(t)
+        times = _Times(min(a, b) for a, b in zip(*passes))
+        ratios = sorted(max(a, b) / min(a, b) for a, b in zip(*passes) if min(a, b) > 0)
+        times.drifted = bool(ratios) and ratios[len(ratios) // 2] > DRIFT
+        if not times.drifted:
+            break
     return times
 
 
@@ -242,6 +261,7 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
     runs = [(base_opts, rule)] + [(opts, prepare(opts)) for opts in cands if opts != base_opts]      # build everything before the first timing
     runs = [(opts, run) for opts, run in runs if run is not None]
     times = _time_two_passes([run for _, run in runs], hot=(x,))
+    drifted = getattr(times, "drifted", False)
     base = times[0] if rule is not None else float("inf")
     best, best_t = None, float("inf")
     for (opts, _), t in list(zip(runs, times))[1 if rule is not None else 0:]:
@@ -254,8 +274,7 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
         print(f"tile plan rows={rows} K={K} N={N}: default {base*1e6:.1f} us, best {best_t*1e6:.1f} us {best if choice else '(keep default)'}", flush=True)
         print(f"  built {len(runs)} of {len(cands) + 1} schedules; rule built: {rule is not None}; "
               + ", ".join(f"{o.replace("block-tile-","b").replace("warp-tile-","w")!r} {t*1e6:.1f}" for (o, _), t in zip(runs, times)), flush=True)
-    cache[key] = choice or ""
-    at._store(cache)
+    at._remember(cache, key, choice or "", sure=not drifted)
     return choice
 
 
@@ -302,7 +321,8 @@ def _plan_decode(K, N, G, dev, key, cache, x, packed, scale, zero):
     prebuild([lambda o=opts: make(o) for opts in everything])
     runs = [(opts, make(opts)) for opts in everything]      # build everything before the first timing
     runs = [(opts, run) for opts, run in runs if run is not None]
-    timed = dict(zip((opts for opts, _ in runs), _time_two_passes([run for _, run in runs], hot=(x[:1],))))
+    times = _time_two_passes([run for _, run in runs], hot=(x[:1],))
+    timed = dict(zip((opts for opts, _ in runs), times))
     base = timed.get(rule, float("inf"))
     best, best_t = None, float("inf")
     for opts in cands:
@@ -311,8 +331,7 @@ def _plan_decode(K, N, G, dev, key, cache, x, packed, scale, zero):
     choice = best if best is not None and best != rule and best_t <= MIN_GAIN16 * base else None
     if os.environ.get("QUANTFORGE_PLAN_VERBOSE"):
         print(f"tile plan rows=16 K={K} N={N}: rule {base*1e6:.1f} us, best {best_t*1e6:.1f} us {best if choice else '(keep the rule)'}", flush=True)
-    cache[key] = choice or ""
-    at._store(cache)
+    at._remember(cache, key, choice or "", sure=not getattr(times, "drifted", False))
     return choice
 
 
@@ -364,13 +383,15 @@ def plan_pipeline(rows: int, K: int, N: int, device: Optional[int] = None, group
     prebuild([lambda o=opts: make(o) for opts in deeper])
     runs = [(opts, make(opts)) for opts in deeper]      # build everything before the first timing
     runs = [(opts, run) for opts, run in runs if run is not None]
-    choice = None
+    choice, drifted = None, False
     if runs and runs[0][0] == planned and len(runs) > 1:
         times = _time_two_passes([run for _, run in runs], hot=(x,))
+        drifted = getattr(times, "drifted", False)
         i = min(range(1, len(runs)), key=times.__getitem__)
         if times[i] <= MIN_GAIN_PIPE * times[0]:
             # the best of many noisy timings is partly luck: the two alone, once more
             again = _time_two_passes([runs[0][1], runs[i][1]], hot=(x,))
+            drifted = drifted or getattr(again, "drifted", False)
             if again[1] <= MIN_GAIN_PIPE * again[0]:
                 choice = runs[i][0]
             if os.environ.get("QUANTFORGE_PLAN_VERBOSE"):
@@ -378,7 +399,5 @@ def plan_pipeline(rows: int, K: int, N: int, device: Optional[int] = None, group
                       f"{again[1]*1e6:.1f} us {runs[i][0] if choice else '(not confirmed)'}", flush=True)
         elif os.environ.get("QUANTFORGE_PLAN_VERBOSE"):
             print(f"pipe plan rows={rows} K={K} N={N}: planned {times[0]*1e6:.1f} us, best {times[i]*1e6:.1f} us (keep the planned)", flush=True)
-    cache = at._load()
-    cache[key] = choice or ""
-    at._store(cache)
+    at._remember(at._load(), key, choice or "", sure=not drifted)
     return choice

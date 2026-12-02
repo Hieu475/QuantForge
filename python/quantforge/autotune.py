@@ -162,17 +162,32 @@ def _pack_plans() -> dict:
     return out
 
 
+_session: dict = {}     # decisions measured on a GPU whose timings were drifting: this process uses them, the cache file never gets them
+
+
 def _load() -> dict:
     try:
         user = json.loads(_cache_path().read_text())
     except (OSError, ValueError):
         user = {}
     plans = _pack_plans()
-    return {**plans, **user} if plans else user
+    return {**plans, **user, **_session} if plans or _session else user
+
+
+def _remember(cache: dict, key: str, value: str, sure: bool = True) -> None:
+    """Keep a planner's decision: in the cache file, or, when the measurement drifted (`sure` False), only for this process, so that the next process
+    measures again instead of inheriting a decision that noise may have made."""
+    cache[key] = value
+    if sure:
+        _session.pop(key, None)
+        _store(cache)
+    else:
+        _session[key] = value
 
 
 def _store(cache: dict) -> None:
     p = _cache_path()
+    cache = {k: v for k, v in cache.items() if k not in _session}
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")
