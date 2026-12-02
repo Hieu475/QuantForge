@@ -127,6 +127,7 @@ Perplexity in the same session (wikitext-2 test, 40 windows of 512 tokens; long 
   | W4A8, all four shapes | 0.39-0.76 | 0.88-1.38 | **1.28-2.47** |
 
   (The numbers published here before came from the tool with the bias described under "Headline results" and from an older planner.)
+* **After the split-K load fix (2026-12-02)**, same tool, two further runs on this card with the fixed compiler: `down_proj` W4A16 / Marlin 0.65-0.68 at 1-16 rows, 0.82 at 32, 0.84-0.88 at 64-128 (the fix made split-K kernels 6-20 % faster through the op: 79.9 -> 66.6 us at 1 row; the two runs agree within 0.03). `o_proj` (3584 x 3584, 16-row split-K now allowed on a GPU above 20 SMs): 25.6 -> 19.5 us at 1 row, W4A16 / Marlin 0.60 -> 0.79. 256 rows of `down_proj` read 849-953 us (Marlin 531): the planner is unstable there, not yet understood. The vLLM runs of that day were disturbed by a load on the card that nothing in the process list showed and are not quoted; the 7B throughput table above predates the fix. Details: [CHANGELOG](CHANGELOG.md).
 * The first 7B run of this card gave 0.55-0.81x for W4A16. What changed it: limits of the planners that had been measured on 20 SMs (split-K width, narrow column blocks), a planner bug for the 128-row rule of very wide
   outputs, and planning `gate_up` at 96..256 rows (details and the dead ends in the [CHANGELOG](CHANGELOG.md)). Schedules differ somewhat from one fresh plan cache to the next (several candidates are within a few per cent).
 
