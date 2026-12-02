@@ -252,6 +252,8 @@ def plan_tile(rows: int, K: int, N: int, device: Optional[int] = None, group_siz
         choice = "default"                       # the 128-row default tile (empty options) is stored under a name
     if os.environ.get("QUANTFORGE_PLAN_VERBOSE"):
         print(f"tile plan rows={rows} K={K} N={N}: default {base*1e6:.1f} us, best {best_t*1e6:.1f} us {best if choice else '(keep default)'}", flush=True)
+        print(f"  built {len(runs)} of {len(cands) + 1} schedules; rule built: {rule is not None}; "
+              + ", ".join(f"{o.replace("block-tile-","b").replace("warp-tile-","w")!r} {t*1e6:.1f}" for (o, _), t in zip(runs, times)), flush=True)
     cache[key] = choice or ""
     at._store(cache)
     return choice
