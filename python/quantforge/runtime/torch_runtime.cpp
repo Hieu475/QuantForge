@@ -29,6 +29,9 @@ at::Tensor kfold_reduce_cuda(const at::Tensor &acc, int64_t M, int64_t S, int64_
 
 at::Tensor pad_rows_cuda(const at::Tensor &x, int64_t Mp); // act_quant.cu (one kernel: the rows, then zeros)
 
+at::Tensor bir_repack_cuda(const at::Tensor &packed, const at::Tensor &scale, const at::Tensor &zero); // bir_decode.cu (experimental decode kernel)
+at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t S, const c10::optional<at::Tensor> &bias);
+
 namespace {
 
 struct Kernel {
@@ -343,7 +346,14 @@ TORCH_LIBRARY_FRAGMENT(quantforge, m) {
         "Tensor zero_f, int group_size, Tensor? bias=None) -> Tensor");
 }
 
+TORCH_LIBRARY_FRAGMENT(quantforge, m) {
+  m.def("bir_repack(Tensor packed, Tensor scale, Tensor zero_point) -> Tensor");
+  m.def("bir_decode(Tensor x, Tensor weights, int K, int N, int S, Tensor? bias=None) -> Tensor");
+}
+
 TORCH_LIBRARY_IMPL(quantforge, CUDA, m) {
+  m.impl("bir_repack", &bir_repack_cuda);
+  m.impl("bir_decode", &bir_decode_cuda);
   m.impl("w4a16_gemm", &w4a16_gemm);
   m.impl("w4a16_gemm_kfold", &w4a16_gemm_kfold);
 }

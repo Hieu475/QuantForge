@@ -98,6 +98,14 @@ if HAVE_VLLM:
                 S = 1
             elif S > 1:
                 _FOLD_BYTES[0] += extra
+        from . import bir
+
+        layer.qf_bir = None
+        if bir.applicable(packed.shape[0], scale.shape[1], group) and packed.shape[1] * 2 == scale.shape[1]:
+            # EXPERIMENTAL (QUANTFORGE_BIR=1): calls of up to 16 rows run the register-B kernel on a second, repacked copy of the weights (the folded copy is not needed)
+            layer.qf_bir = param(bir.repack(packed, scale, zero))
+            layer.qf_bir_splits = bir.splits(packed.shape[0], scale.shape[1], packed.device)
+            S = 1
         folded = kfold.fold_k(packed, scale.half(), zero, S) if S > 1 else kfold.no_fold(packed.device)
         if packed.shape[1] * 2 == scale.shape[1] and group > 0:      # INT4: decide the atomic split-K plans of this shape now
             from . import atomic_plan
@@ -109,6 +117,13 @@ if HAVE_VLLM:
         from . import kfold
 
         xh = x if x.dtype == torch.float16 else x.half()
+        if layer.qf_bir is not None and xh.numel() <= 16 * xh.shape[-1]:                 # decode: at most 16 rows in all
+            from . import bir
+
+            if layer.qf_perm is not None:
+                xh = xh.index_select(-1, layer.qf_perm.to(xh.device))
+            y = bir.decode(xh, layer.qf_bir, layer.qf_packed.shape[0], layer.qf_scale.shape[1], layer.qf_bir_splits, None if bias is None else bias.half())
+            return y if x.dtype == torch.float16 else y.to(x.dtype)
         y = kfold.linear(xh, layer.qf_packed, layer.qf_scale, layer.qf_zero,
                          (layer.qf_packed_f, layer.qf_scale_f, layer.qf_zero_f), layer.qf_group,
                          None if bias is None else bias.half(), layer.qf_perm)

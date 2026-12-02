@@ -96,6 +96,7 @@ def build(M, K, N, G=128):
     def w4a8():
         return torch.ops.quantforge.w4a8_hybrid(act, p8, gs, zp8, sw.float(), None, e[0], gs_k, zp_k, e[0], e[1], e[2], 128, scale_nk)
 
+    w4a16.weights = (packed, s, zp)                                  # for the benchmarks that run another kernel on the same weights
     return act, marlin, w4a16, w4a8
 
 
