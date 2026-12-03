@@ -31,6 +31,7 @@ def main():
     ap.add_argument("--rows", type=int, nargs="+", default=[1, 16])
     ap.add_argument("--splits", type=int, nargs="+", default=[2, 4, 7, 14])
     ap.add_argument("--rounds", type=int, default=3)
+    ap.add_argument("--variants", type=int, nargs="+", default=[0, 1], help="0: activations through shared memory; 1: in registers (K permuted); 2: 1 with the mma operands swapped")
     a = ap.parse_args()
     ops = torch.ops.quantforge
     for kn in a.kn:
@@ -38,15 +39,16 @@ def main():
         for M in a.rows:
             act, marlin, w4a16, _ = build(M, K, N)
             packed, s, zp = w4a16.weights
-            w = ops.bir_repack(packed, s, zp)
             ref = w4a16().float()
             sides = {"marlin": marlin, "w4a16": w4a16}
-            for S in a.splits:
-                if (K // 128) % S == 0:
-                    f = (lambda S=S: ops.bir_decode(act, w, K, N, S, None))
-                    err = (f().float() - ref).abs().max().item() / ref.abs().max().item()
-                    assert err < 5e-3, (S, err)
-                    sides[f"bir{S}"] = f
+            for v in a.variants:
+                w = ops.bir_repack(packed, s, zp, min(v, 1))     # variants 1 and 2 share the weights
+                for S in a.splits:
+                    if (K // 128) % S == 0:
+                        f = (lambda S=S, w=w, v=v: ops.bir_decode(act, w, K, N, S, None, v))
+                        err = (f().float() - ref).abs().max().item() / ref.abs().max().item()
+                        assert err < 5e-3, (v, S, err)
+                        sides[f"bir{'ras'[v]}{S}"] = f
             for f in sides.values():
                 for _ in range(3): f()
             gs = {k: graph_of(f) for k, f in sides.items()}

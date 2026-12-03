@@ -29,8 +29,9 @@ at::Tensor kfold_reduce_cuda(const at::Tensor &acc, int64_t M, int64_t S, int64_
 
 at::Tensor pad_rows_cuda(const at::Tensor &x, int64_t Mp); // act_quant.cu (one kernel: the rows, then zeros)
 
-at::Tensor bir_repack_cuda(const at::Tensor &packed, const at::Tensor &scale, const at::Tensor &zero); // bir_decode.cu (experimental decode kernel)
-at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t S, const c10::optional<at::Tensor> &bias);
+at::Tensor bir_repack_cuda(const at::Tensor &packed, const at::Tensor &scale, const at::Tensor &zero, int64_t variant); // bir_decode.cu (experimental decode kernel)
+at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t S, const c10::optional<at::Tensor> &bias,
+                           int64_t variant);
 
 namespace {
 
@@ -321,6 +322,28 @@ at::Tensor w4a16_gemm_kfold(const at::Tensor &x, const at::Tensor &packed, const
   return kfold_reduce_cuda(acc, M, S, N, bias).reshape(shape);
 }
 
+// The decode op of the vLLM plugin: up to 16 rows run the register-B kernel (bir_decode.cu) when `bir` holds the repacked weights, K split in
+// bir.size(0) slices (bir.py: `for_op`); otherwise it is w4a16_gemm_kfold. The choice is made here, on the real row count: a graph compiled
+// once for every batch size (vLLM) cannot branch on it in Python. An empty `bir` means "not repacked".
+at::Tensor w4a16_gemm_dec(const at::Tensor &x, const at::Tensor &packed, const at::Tensor &scale, const at::Tensor &zero,
+                          const at::Tensor &packed_f, const at::Tensor &scale_f, const at::Tensor &zero_f, const at::Tensor &bir,
+                          int64_t group_size, const c10::optional<at::Tensor> &bias) {
+  TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() >= 1, "x must be a float16 CUDA tensor");
+  const int64_t K = x.size(-1);
+  const int64_t M = K ? x.numel() / K : 0;
+  if (bir.numel() && bir.dim() == 2 && M >= 1 && M <= 16) {
+    const int64_t N = scale.size(1);
+    at::Tensor x2 = x.reshape({M, K}).contiguous();
+    if (!aligned16(x2))
+      x2 = x2.clone();
+    std::vector<int64_t> shape(x.sizes().begin(), x.sizes().end());
+    shape.back() = N;
+    const c10::optional<at::Tensor> b = bias.has_value() ? c10::optional<at::Tensor>(bias->to(at::kHalf)) : c10::nullopt;
+    return bir_decode_cuda(x2, bir, K, N, bir.size(0), b, 2).reshape(shape);   // variant 2 (weights of bir_repack variant 1)
+  }
+  return w4a16_gemm_kfold(x, packed, scale, zero, packed_f, scale_f, zero_f, group_size, bias);
+}
+
 void set_python_hooks(py::object builder, py::object fallback) {
   delete g_builder;
   delete g_fallback;
@@ -347,8 +370,10 @@ TORCH_LIBRARY_FRAGMENT(quantforge, m) {
 }
 
 TORCH_LIBRARY_FRAGMENT(quantforge, m) {
-  m.def("bir_repack(Tensor packed, Tensor scale, Tensor zero_point) -> Tensor");
-  m.def("bir_decode(Tensor x, Tensor weights, int K, int N, int S, Tensor? bias=None) -> Tensor");
+  m.def("bir_repack(Tensor packed, Tensor scale, Tensor zero_point, int variant=0) -> Tensor");
+  m.def("bir_decode(Tensor x, Tensor weights, int K, int N, int S, Tensor? bias=None, int variant=0) -> Tensor");
+  m.def("w4a16_gemm_dec(Tensor x, Tensor packed, Tensor scale, Tensor zero_point, Tensor packed_f, Tensor scale_f, "
+        "Tensor zero_f, Tensor bir, int group_size, Tensor? bias=None) -> Tensor");
 }
 
 TORCH_LIBRARY_IMPL(quantforge, CUDA, m) {
@@ -356,6 +381,7 @@ TORCH_LIBRARY_IMPL(quantforge, CUDA, m) {
   m.impl("bir_decode", &bir_decode_cuda);
   m.impl("w4a16_gemm", &w4a16_gemm);
   m.impl("w4a16_gemm_kfold", &w4a16_gemm_kfold);
+  m.impl("w4a16_gemm_dec", &w4a16_gemm_dec);
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {

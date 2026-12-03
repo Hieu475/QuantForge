@@ -81,6 +81,12 @@ else:                                                # Python version: a few mor
     _kfold_op.register_fake(_kfold_fake)
 
 
+if hasattr(torch.ops.quantforge, "w4a16_gemm_dec"):  # w4a16_gemm_kfold, or the register-B kernel (bir.py) for up to 16 rows
+    @torch.library.register_fake("quantforge::w4a16_gemm_dec")
+    def _dec_fake(x, packed, scale, zero, packed_f, scale_f, zero_f, bir, group_size, bias=None):
+        return x.new_empty((*x.shape[:-1], scale.shape[1]), dtype=torch.float16)
+
+
 def no_fold(device) -> tuple:
     """Placeholder folded weights of a layer that is not folded (the op then always runs the plain kernel)."""
     e = torch.empty(0, 0, device=device)

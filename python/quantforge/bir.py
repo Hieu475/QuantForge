@@ -8,7 +8,7 @@ from typing import Optional
 
 import torch
 
-TARGET_BLOCKS_PER_SM = 4          # grid blocks (64 columns x 2 warps x one K slice each) per SM that the K split aims at
+TARGET_BLOCKS_PER_SM = 6          # grid blocks (128 columns, one K slice each) per SM that the K split aims at (RTX 4050, warm L2, kernel variant 2: best at 5-7)
 
 
 def enabled() -> bool:
@@ -36,13 +36,29 @@ def splits(K: int, N: int, device=None) -> int:
     return best
 
 
-def repack(packed: torch.Tensor, scale: torch.Tensor, zero: torch.Tensor) -> torch.Tensor:
+def repack(packed: torch.Tensor, scale: torch.Tensor, zero: torch.Tensor, variant: int = 0) -> torch.Tensor:
     """The flat uint8 tensor of the kernel's weight layout, from the standard layout (packed [K, N/2] int8, scale [K/128, N], zero [K/128, N])."""
-    return torch.ops.quantforge.bir_repack(packed.contiguous(), scale.half().contiguous(), zero.to(torch.int8).contiguous())
+    return torch.ops.quantforge.bir_repack(packed.contiguous(), scale.half().contiguous(), zero.to(torch.int8).contiguous(), variant)
 
 
-def decode(x: torch.Tensor, weights: torch.Tensor, K: int, N: int, S: int, bias: Optional[torch.Tensor] = None) -> torch.Tensor:
-    """f16 ``x`` [..., K] with at most 16 rows in all, @ the repacked weights (+ f16 bias): f16 [..., N]."""
+def for_op(packed: torch.Tensor, scale: torch.Tensor, zero: torch.Tensor, S: int) -> torch.Tensor:
+    """The repacked weights as the ``bir`` argument of ``quantforge::w4a16_gemm_dec``: uint8 [S, L], the K split carried by the shape (a graph
+    compiled once and cached by vLLM stays right for weights split differently), padded at the end to S * L bytes."""
+    flat = repack(packed, scale, zero, 1)              # the op runs kernel variant 2, which reads the K-permuted layout of variant 1
+    L = -(-flat.numel() // (16 * S)) * 16
+    out = torch.zeros(S * L, dtype=torch.uint8, device=flat.device)
+    out[:flat.numel()] = flat
+    return out.view(S, L)
+
+
+def none(device) -> torch.Tensor:
+    """The ``bir`` argument of a layer without repacked weights (the op then runs ``w4a16_gemm_kfold``)."""
+    return torch.empty(0, 0, dtype=torch.uint8, device=device)
+
+
+def decode(x: torch.Tensor, weights: torch.Tensor, K: int, N: int, S: int, bias: Optional[torch.Tensor] = None, variant: int = 0) -> torch.Tensor:
+    """f16 ``x`` [..., K] with at most 16 rows in all, @ the repacked weights (+ f16 bias): f16 [..., N]. ``variant``: the kernel (0: activations
+    through shared memory; 1: in registers; 2: in registers with the mma operands swapped); 1 and 2 need the weights of ``repack(..., 1)``."""
     lead = x.shape[:-1]
-    y = torch.ops.quantforge.bir_decode(x.reshape(-1, K).contiguous(), weights, K, N, S, bias)
+    y = torch.ops.quantforge.bir_decode(x.reshape(-1, K).contiguous(), weights, K, N, S, bias, variant)
     return y.reshape(*lead, N)
