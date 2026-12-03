@@ -1,0 +1,5 @@
+# The C++/CUDA of the PyTorch runtime: 4-space indentation (the compiler under lib/ keeps LLVM style, 2 spaces).
+#   clang-format only the lines you change: git clang-format <base>
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 150
