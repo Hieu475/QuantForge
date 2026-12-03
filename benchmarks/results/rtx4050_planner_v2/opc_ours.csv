@@ -1,0 +1,4 @@
+==PROF== Connected to process 351516 (/home/nguyen_quoc_hieu/miniconda3/envs/ai/bin/python3.12)
+==PROF== Disconnected from process 351516
+"ID","Process ID","Process Name","Host Name","Kernel Name","Context","Stream","Block Size","Grid Size","Device","CC","Section Name","Metric Name","Metric Unit","Metric Value"
+"0","351516","python3.12","127.0.0.1","w4a16_gemm_f16_kernel","1","7","(32, 2, 2)","(32, 1, 1)","0","8.9","Command line profiler metrics","sass__inst_executed_per_opcode","","8.875.648 (LOP3: 1.872.256; HMMA: 1.409.024; SHF: 926.464; LDSM: 880.640; HMUL2: 704.512; HADD2: 704.512; IMAD: 686.976; SGXT: 528.384; LDG: 221.440; IADD3: 177.280; STS: 176.128; LEA: 89.216; LDGSTS: 88.064; ISETP: 88.064; LDS: 66.048; BAR: 66.048; PRMT: 44.288; SEL: 44.032; LDGDEPBAR: 22.016; DEPBAR: 22.016; CALL: 22.016; BRA: 21.888; STG: 4.096; F2FP: 4.096; CS2R: 4.096; S2R: 1.024; ULDC: 512; UPRMT: 256; USHF: 128; EXIT: 128)"

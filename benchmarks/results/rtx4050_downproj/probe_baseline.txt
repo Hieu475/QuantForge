@@ -1,0 +1,29 @@
+NVIDIA GeForce RTX 4050 Laptop GPU, 20 SMs; us per call through the op, cold weights
+
+== 16-row class, K=18944 N=3584: 58 schedules measured, 0 not counted
+       M=1 op  kernel   M=16 op  kernel   schedule
+        192.5             193.5           Marlin
+        207.2   206.8     207.9   207.9   today's plan
+        206.8   206.8     208.9   208.9   plain    bn=128 wn=16 bk=128
+        207.9   206.8     207.9   208.9   plain    bn=128 wn=16 bk=128 smem-stages=3 prefetch-distance=1
+        207.9   206.8     207.9   207.9   plain    bn=128 wn=16 bk=128 smem-stages=2 prefetch-distance=1
+        221.2   227.5     220.2   217.4   split  4 bn=128 wn=16 bk=64 smem-stages=3 prefetch-distance=1
+        223.2   223.2     220.2   218.1   split  2 bn=128 wn=16 bk=64 smem-stages=3 prefetch-distance=1
+        223.2   223.3     221.2   217.1   split  2 bn=128 wn=16 bk=64
+   best split against today's plan  M=1: 0.94x (Marlin/best 0.87, today 0.93)  M=16: 0.94x (Marlin/best 0.88, today 0.93)
+   best plain against today's plan  M=1: 1.00x (Marlin/best 0.93, today 0.93)  M=16: 1.00x (Marlin/best 0.93, today 0.93)
+
+== 16-row class, K=3584 N=3584: 72 schedules measured, 0 not counted
+       M=1 op  kernel   M=16 op  kernel   schedule
+         42.0              42.0           Marlin
+         42.0    43.0      43.0    43.0   plain    bn=128 wn=16 bk=128
+         42.4    43.0      43.0    43.0   today's plan
+         43.0    43.0      43.0    43.0   plain    bn=128 wn=16 bk=128 smem-stages=3 prefetch-distance=1
+         43.0    43.0      43.1    43.0   plain    bn=128 wn=16 bk=128 smem-stages=2 prefetch-distance=1
+         49.2    47.3      48.1    46.1   split  2 bn=128 wn=16 bk=64
+         49.2    46.2      48.1    46.1   split  2 bn=128 wn=16 bk=64 smem-stages=3 prefetch-distance=1
+         50.2    50.2      49.2    48.1   split  7 bn=128 wn=16 bk=64 smem-stages=1 prefetch-distance=0
+   best split against today's plan  M=1: 0.86x (Marlin/best 0.85, today 0.99)  M=16: 0.89x (Marlin/best 0.87, today 0.98)
+   best plain against today's plan  M=1: 1.01x (Marlin/best 1.00, today 0.99)  M=16: 1.00x (Marlin/best 0.98, today 0.98)
+
+DONE benchmarks/results/rtx4050_downproj/probe_baseline.json

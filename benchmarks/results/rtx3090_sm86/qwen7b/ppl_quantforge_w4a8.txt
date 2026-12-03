@@ -1,0 +1,173 @@
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[transformers] Token indices sequence length is longer than the specified maximum sequence length for this model (299078 > 131072). Running this sequence through the model will result in indexing errors
+INFO 11-27 14:40:58 [api_utils.py:273] non-default args: {'dtype': 'float16', 'max_model_len': 520, 'enable_prefix_caching': False, 'gpu_memory_utilization': 0.9, 'max_num_seqs': 8, 'disable_log_stats': True, 'quantization': 'quantforge_w4a8', 'model': 'Qwen/Qwen2.5-7B-Instruct'}
+INFO 11-27 14:41:00 [model.py:619] Resolved architecture: Qwen2ForCausalLM
+WARNING 11-27 14:41:00 [model.py:2114] Casting torch.bfloat16 to torch.float16.
+INFO 11-27 14:41:00 [model.py:1776] Using max model len 520
+INFO 11-27 14:41:00 [scheduler.py:252] Chunked prefill is enabled with max_num_batched_tokens=4160.
+INFO 11-27 14:41:01 [vllm.py:1042] Asynchronous scheduling is enabled.
+INFO 11-27 14:41:01 [kernel.py:292] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'])
+(EngineCore pid=1812370) INFO 11-27 14:41:06 [core.py:114] Initializing a V1 LLM engine (v0.25.1) with config: model='Qwen/Qwen2.5-7B-Instruct', speculative_config=None, tokenizer='Qwen/Qwen2.5-7B-Instruct', skip_tokenizer_init=False, tokenizer_mode=auto, revision=None, tokenizer_revision=None, trust_remote_code=False, dtype=torch.float16, max_seq_len=520, download_dir=None, load_format=auto, tensor_parallel_size=1, pipeline_parallel_size=1, data_parallel_size=1, decode_context_parallel_size=1, dcp_comm_backend=ag_rs, disable_custom_all_reduce=False, quantization=quantforge_w4a8, quantization_config=None, enforce_eager=False, enable_return_routed_experts=False, kv_cache_dtype=auto, device_config=cuda, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser='', reasoning_parser_plugin='', enable_in_reasoning=False), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None, kv_cache_metrics=False, kv_cache_metrics_sample=0.01, cudagraph_metrics=False, enable_layerwise_nvtx_tracing=False, enable_mfu_metrics=False, enable_mm_processor_stats=False, enable_logging_iteration_details=False, jit_monitor_mode='warn', jit_monitor_verbose=False), seed=0, served_model_name=Qwen/Qwen2.5-7B-Instruct, enable_prefix_caching=False, enable_chunked_prefill=True, pooler_config=None, compilation_config={'mode': <CompilationMode.VLLM_COMPILE: 3>, 'debug_dump_path': None, 'cache_dir': '', 'compile_cache_save_format': 'binary', 'backend': 'inductor', 'custom_ops': ['none'], 'ir_enable_torch_wrap': True, 'splitting_ops': ['vllm::unified_attention_with_output', 'vllm::unified_mla_attention_with_output', 'vllm::mamba_mixer2', 'vllm::mamba_mixer', 'vllm::short_conv', 'vllm::linear_attention', 'vllm::plamo2_mamba_mixer', 'vllm::qwen_gdn_attention_core', 'vllm::gdn_attention_core_xpu', 'vllm::olmo_hybrid_gdn_full_forward', 'vllm::kda_attention', 'vllm::sparse_attn_indexer', 'vllm::rocm_aiter_sparse_attn_indexer', 'vllm::deepseek_v4_attention', 'vllm::hpc_rope_norm_forward', 'vllm::unified_kv_cache_update', 'vllm::unified_mla_kv_cache_update'], 'compile_mm_encoder': False, 'cudagraph_mm_encoder': False, 'encoder_cudagraph_token_budgets': [], 'encoder_cudagraph_max_vision_items_per_batch': 0, 'encoder_cudagraph_max_frames_per_batch': None, 'compile_sizes': [], 'compile_ranges_endpoints': [4160], 'inductor_compile_config': {'enable_auto_functionalized_v2': False, 'size_asserts': False, 'alignment_asserts': False, 'scalar_asserts': False, 'combo_kernels': True, 'benchmark_combo_kernel': True}, 'inductor_passes': {}, 'cudagraph_mode': <CUDAGraphMode.FULL_AND_PIECEWISE: (2, 1)>, 'cudagraph_num_of_warmups': 1, 'cudagraph_capture_sizes': [1, 2, 4, 8, 16], 'cudagraph_copy_inputs': False, 'cudagraph_specialize_lora': True, 'use_inductor_graph_partition': False, 'pass_config': {'fuse_norm_quant': False, 'fuse_act_quant': False, 'fuse_attn_quant': False, 'enable_sp': False, 'fuse_gemm_comms': False, 'fuse_allreduce_rms': False, 'fuse_rope_kvcache_cat_mla': False, 'fuse_act_padding': False}, 'max_cudagraph_capture_size': 16, 'dynamic_shapes_config': {'type': <DynamicShapesType.BACKED: 'backed'>, 'evaluate_guards': False, 'assume_32_bit_indexing': False}, 'local_cache_dir': None, 'fast_moe_cold_start': False, 'static_all_moe_layers': []}, kernel_config=KernelConfig(ir_op_priority=IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native']), enable_flashinfer_autotune=True, enable_cutedsl_warmup=True, moe_backend='auto', linear_backend='auto')
+(EngineCore pid=1812370) INFO 11-27 14:41:06 [parallel_state.py:1607] world_size=1 rank=0 local_rank=0 distributed_init_method=tcp://10.20.34.13:36233 backend=nccl
+(EngineCore pid=1812370) INFO 11-27 14:41:06 [parallel_state.py:1942] rank 0 in world size 1 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, EP rank N/A, EPLB rank N/A
+(EngineCore pid=1812370) INFO 11-27 14:41:06 [gpu_worker.py:360] Using V2 Model Runner
+(EngineCore pid=1812370) INFO 11-27 14:41:07 [model_runner.py:281] Loading model from scratch...
+(EngineCore pid=1812370) INFO 11-27 14:41:13 [cuda.py:476] Using FLASH_ATTN attention backend out of potential backends: ['FLASH_ATTN', 'FLASHINFER', 'TRITON_ATTN', 'FLEX_ATTENTION'].
+(EngineCore pid=1812370) INFO 11-27 14:41:13 [flash_attn.py:718] Using FlashAttention version 2
+(EngineCore pid=1812370) INFO 11-27 14:41:26 [weight_utils.py:849] Filesystem type for checkpoints: EXT4. Checkpoint size: 14.19 GiB. Available RAM: 27.62 GiB.
+(EngineCore pid=1812370) INFO 11-27 14:41:26 [weight_utils.py:872] Auto-prefetch is disabled because the filesystem (EXT4) is not a recognized network FS (NFS/Lustre). If you want to force prefetching, start vLLM with --safetensors-load-strategy=prefetch.
+(EngineCore pid=1812370) Loading safetensors checkpoint shards:   0% Completed | 0/4 [00:00<?, ?it/s]
+(EngineCore pid=1812370) Loading safetensors checkpoint shards:  25% Completed | 1/4 [00:53<02:40, 53.53s/it]
+(EngineCore pid=1812370) Loading safetensors checkpoint shards:  50% Completed | 2/4 [01:43<01:43, 51.59s/it]
+(EngineCore pid=1812370) Loading safetensors checkpoint shards:  75% Completed | 3/4 [02:35<00:51, 51.83s/it]
+(EngineCore pid=1812370) Loading safetensors checkpoint shards: 100% Completed | 4/4 [03:25<00:00, 50.86s/it]
+(EngineCore pid=1812370) Loading safetensors checkpoint shards: 100% Completed | 4/4 [03:25<00:00, 51.31s/it]
+(EngineCore pid=1812370) 
+(EngineCore pid=1812370) INFO 11-27 14:44:51 [default_loader.py:430] Loading weights took 205.46 seconds
+(EngineCore pid=1812370) int8 plan rows=32 K=3584 N=4608: rule 27.6 us, best 23.6 us block-tile-m=32 block-tile-n=32 block-tile-k=256 warp-tile-m=16 warp-tile-n=16 smem-stages=1 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=64 K=3584 N=4608: rule 48.1 us, best 30.7 us block-tile-m=32 block-tile-n=64 block-tile-k=256 warp-tile-m=16 warp-tile-n=32 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=96 K=3584 N=4608: rule 45.1 us, best 38.9 us block-tile-m=32 block-tile-n=64 block-tile-k=256 warp-tile-m=16 warp-tile-n=32 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=128 K=3584 N=4608: rule 90.1 us, best 46.1 us block-tile-m=64 block-tile-n=64 block-tile-k=128 warp-tile-m=32 warp-tile-n=32 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=160 K=3584 N=4608: rule 58.4 us, best 65.5 us (keep the rule)
+(EngineCore pid=1812370) int8 plan rows=192 K=3584 N=4608: rule 53.2 us, best 60.4 us (keep the rule)
+(EngineCore pid=1812370) int8 plan rows=224 K=3584 N=4608: rule 72.7 us, best 78.8 us (keep the rule)
+(EngineCore pid=1812370) int8 plan rows=256 K=3584 N=4608: rule 65.5 us, best 58.4 us block-tile-m=64 block-tile-n=128 block-tile-k=128 warp-tile-m=32 warp-tile-n=32 smem-stages=1 prefetch-distance=1 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=32 K=3584 N=3584: rule 26.6 us, best 22.5 us block-tile-m=32 block-tile-n=32 block-tile-k=256 warp-tile-m=16 warp-tile-n=16 smem-stages=1 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=64 K=3584 N=3584: rule 47.1 us, best 27.6 us block-tile-m=32 block-tile-n=32 block-tile-k=256 warp-tile-m=16 warp-tile-n=16 smem-stages=1 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=96 K=3584 N=3584: rule 43.0 us, best 37.9 us block-tile-m=32 block-tile-n=64 block-tile-k=256 warp-tile-m=16 warp-tile-n=32 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=128 K=3584 N=3584: rule 84.0 us, best 38.9 us block-tile-m=32 block-tile-n=64 block-tile-k=256 warp-tile-m=16 warp-tile-n=32 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=160 K=3584 N=3584: rule 47.1 us, best 45.1 us block-tile-m=32 block-tile-n=128 block-tile-k=256 warp-tile-m=32 warp-tile-n=16 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=192 K=3584 N=3584: rule 52.2 us, best 54.3 us (keep the rule)
+(EngineCore pid=1812370) int8 plan rows=224 K=3584 N=3584: rule 56.3 us, best 60.4 us (keep the rule)
+(EngineCore pid=1812370) int8 plan rows=256 K=3584 N=3584: rule 50.2 us, best 56.3 us (keep the rule)
+(EngineCore pid=1812370) int8 plan rows=32 K=3584 N=37888: rule 100.4 us, best 94.2 us block-tile-m=32 block-tile-n=128 block-tile-k=256 warp-tile-m=32 warp-tile-n=16 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=64 K=3584 N=37888: rule 129.0 us, best 146.4 us (keep the rule)
+(EngineCore pid=1812370) int8 plan rows=96 K=3584 N=37888: rule 303.1 us, best 269.3 us block-tile-m=32 block-tile-n=64 block-tile-k=256 warp-tile-m=32 warp-tile-n=16 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=128 K=3584 N=37888: rule 229.4 us, best 208.0 us block-tile-m=128 block-tile-n=128 block-tile-k=128 warp-tile-m=64 warp-tile-n=32 smem-stages=1 prefetch-distance=1 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=160 K=3584 N=37888: rule 495.6 us, best 441.3 us block-tile-m=32 block-tile-n=128 block-tile-k=256 warp-tile-m=32 warp-tile-n=16 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=192 K=3584 N=37888: rule 351.2 us, best 327.7 us block-tile-m=64 block-tile-n=128 block-tile-k=128 warp-tile-m=32 warp-tile-n=32 smem-stages=1 prefetch-distance=1 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=224 K=3584 N=37888: rule 695.3 us, best 605.2 us block-tile-m=32 block-tile-n=128 block-tile-k=256 warp-tile-m=32 warp-tile-n=16 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) int8 plan rows=256 K=3584 N=37888: rule 454.7 us, best 406.5 us block-tile-m=128 block-tile-n=128 block-tile-k=128 warp-tile-m=32 warp-tile-n=64 smem-stages=3 thread-tile-k=32 smem-pad=16 accumulate=false
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231] EngineCore failed to start.
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231] Traceback (most recent call last):
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 1200, in run_engine_core
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     engine_core = EngineCoreProc(*args, engine_index=dp_rank, **kwargs)
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/tracing/otel.py", line 178, in sync_wrapper
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     return func(*args, **kwargs)
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]            ^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 966, in __init__
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     super().__init__(
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 123, in __init__
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     self.model_executor = executor_class(vllm_config)
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/tracing/otel.py", line 178, in sync_wrapper
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     return func(*args, **kwargs)
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]            ^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/executor/abstract.py", line 109, in __init__
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     self._init_executor()
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/executor/uniproc_executor.py", line 68, in _init_executor
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     self.driver_worker.load_model()
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/worker/gpu_worker.py", line 413, in load_model
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     self.model_runner.load_model(load_dummy_weights=load_dummy_weights)
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/worker/gpu/model_runner.py", line 283, in load_model
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     self.model = model_loader.load_model(
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]                  ^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/tracing/otel.py", line 178, in sync_wrapper
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     return func(*args, **kwargs)
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]            ^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/model_executor/model_loader/base_loader.py", line 80, in load_model
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     process_weights_after_loading(model, model_config, target_device)
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/model_executor/model_loader/utils.py", line 113, in process_weights_after_loading
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     quant_method.process_weights_after_loading(module)
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/QuantForge/python/quantforge/vllm_plugin.py", line 339, in process_weights_after_loading
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     parts = [quant.w4a8_quantize(w4a8_op.rotate_weight(w[r:r + 2048]) if layer.qf_rot else w[r:r + 2048].float(), self.group) for r in range(0, N, 2048)]    # bounded float temporaries
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     return func(*args, **kwargs)
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]            ^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]   File "/data/hdd/hieunq/QuantForge/python/quantforge/quant.py", line 295, in w4a8_quantize
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]     g8_c = (w / sw_c[:, None]).round().clamp(-127, 127).reshape(N, K // group, group)
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231]            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370) ERROR 11-27 14:46:38 [core.py:1231] torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 148.00 MiB. GPU 0 has a total capacity of 23.69 GiB of which 111.62 MiB is free. Process 1809037 has 20.38 GiB memory in use. Including non-PyTorch memory, this process has 3.16 GiB memory in use. Of the allocated memory 2.80 GiB is allocated by PyTorch, and 40.17 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://docs.pytorch.org/docs/stable/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf)
+(EngineCore pid=1812370) Process EngineCore:
+(EngineCore pid=1812370) Traceback (most recent call last):
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/multiprocessing/process.py", line 314, in _bootstrap
+(EngineCore pid=1812370)     self.run()
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/multiprocessing/process.py", line 108, in run
+(EngineCore pid=1812370)     self._target(*self._args, **self._kwargs)
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 1235, in run_engine_core
+(EngineCore pid=1812370)     raise e
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 1200, in run_engine_core
+(EngineCore pid=1812370)     engine_core = EngineCoreProc(*args, engine_index=dp_rank, **kwargs)
+(EngineCore pid=1812370)                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/tracing/otel.py", line 178, in sync_wrapper
+(EngineCore pid=1812370)     return func(*args, **kwargs)
+(EngineCore pid=1812370)            ^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 966, in __init__
+(EngineCore pid=1812370)     super().__init__(
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/core.py", line 123, in __init__
+(EngineCore pid=1812370)     self.model_executor = executor_class(vllm_config)
+(EngineCore pid=1812370)                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/tracing/otel.py", line 178, in sync_wrapper
+(EngineCore pid=1812370)     return func(*args, **kwargs)
+(EngineCore pid=1812370)            ^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/executor/abstract.py", line 109, in __init__
+(EngineCore pid=1812370)     self._init_executor()
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/executor/uniproc_executor.py", line 68, in _init_executor
+(EngineCore pid=1812370)     self.driver_worker.load_model()
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/worker/gpu_worker.py", line 413, in load_model
+(EngineCore pid=1812370)     self.model_runner.load_model(load_dummy_weights=load_dummy_weights)
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/worker/gpu/model_runner.py", line 283, in load_model
+(EngineCore pid=1812370)     self.model = model_loader.load_model(
+(EngineCore pid=1812370)                  ^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/tracing/otel.py", line 178, in sync_wrapper
+(EngineCore pid=1812370)     return func(*args, **kwargs)
+(EngineCore pid=1812370)            ^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/model_executor/model_loader/base_loader.py", line 80, in load_model
+(EngineCore pid=1812370)     process_weights_after_loading(model, model_config, target_device)
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/model_executor/model_loader/utils.py", line 113, in process_weights_after_loading
+(EngineCore pid=1812370)     quant_method.process_weights_after_loading(module)
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/QuantForge/python/quantforge/vllm_plugin.py", line 339, in process_weights_after_loading
+(EngineCore pid=1812370)     parts = [quant.w4a8_quantize(w4a8_op.rotate_weight(w[r:r + 2048]) if layer.qf_rot else w[r:r + 2048].float(), self.group) for r in range(0, N, 2048)]    # bounded float temporaries
+(EngineCore pid=1812370)              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(EngineCore pid=1812370)     return func(*args, **kwargs)
+(EngineCore pid=1812370)            ^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370)   File "/data/hdd/hieunq/QuantForge/python/quantforge/quant.py", line 295, in w4a8_quantize
+(EngineCore pid=1812370)     g8_c = (w / sw_c[:, None]).round().clamp(-127, 127).reshape(N, K // group, group)
+(EngineCore pid=1812370)            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=1812370) torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 148.00 MiB. GPU 0 has a total capacity of 23.69 GiB of which 111.62 MiB is free. Process 1809037 has 20.38 GiB memory in use. Including non-PyTorch memory, this process has 3.16 GiB memory in use. Of the allocated memory 2.80 GiB is allocated by PyTorch, and 40.17 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://docs.pytorch.org/docs/stable/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf)
+Traceback (most recent call last):
+  File "/data/hdd/hieunq/QuantForge/benchmarks/vllm_ppl.py", line 51, in <module>
+    main()
+  File "/data/hdd/hieunq/QuantForge/benchmarks/vllm_ppl.py", line 39, in main
+    llm = LLM(a.model, quantization=None if a.quant == "none" else a.quant, dtype="float16", gpu_memory_utilization=a.util,
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/entrypoints/llm.py", line 349, in __init__
+    self.llm_engine = LLMEngine.from_engine_args(
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/llm_engine.py", line 179, in from_engine_args
+    return cls(
+           ^^^^
+  File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/llm_engine.py", line 105, in __init__
+    self.engine_core = EngineCoreClient.make_client(
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 103, in make_client
+    return SyncMPClient(vllm_config, executor_class, log_stats)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/tracing/otel.py", line 178, in sync_wrapper
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 786, in __init__
+    super().__init__(
+  File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 573, in __init__
+    with launch_core_engines(
+         ^^^^^^^^^^^^^^^^^^^^
+  File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/contextlib.py", line 144, in __exit__
+    next(self.gen)
+  File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/utils.py", line 1213, in launch_core_engines
+    wait_for_engine_startup(
+  File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/v1/engine/utils.py", line 1272, in wait_for_engine_startup
+    raise RuntimeError(
+RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}

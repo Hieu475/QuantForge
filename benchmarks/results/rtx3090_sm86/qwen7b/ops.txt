@@ -1,0 +1,43 @@
+         M x K x N   Marlin    W4A16     W4A8   W4A16/Marlin  W4A8/Marlin   (us per call, cold weights)
+tile plan rows=32 K=3584 N=3584: default 60.4 us, best 65.5 us (keep default)
+tile plan rows=64 K=3584 N=3584: default 109.6 us, best 107.5 us (keep default)
+tile plan rows=128 K=3584 N=3584: default 114.7 us, best 73.7 us block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=64 smem-stages=1 prefetch-distance=1 block-tile-k=64
+    1x 3584x  3584     16.4     32.8     27.6          0.50x        0.59x
+   16x 3584x  3584     17.4     31.7     27.6          0.55x        0.63x
+   32x 3584x  3584     23.6     57.3     24.6          0.41x        0.96x
+   64x 3584x  3584     41.0    102.4     27.6          0.40x        1.48x
+   96x 3584x  3584     62.5     80.9     37.9          0.77x        1.65x
+  128x 3584x  3584     62.5     69.6     38.9          0.90x        1.61x
+  192x 3584x  3584     84.0    149.5     51.2          0.56x        1.64x
+  256x 3584x  3584    107.5    151.6     53.2          0.71x        2.02x
+tile plan rows=16 K=3584 N=4608: rule 56.3 us, best 31.7 us decode=true block-tile-n=64 warp-tile-n=16 block-tile-k=128 smem-stages=1 prefetch-distance=1
+tile plan rows=32 K=3584 N=4608: default 57.3 us, best 66.6 us (keep default)
+tile plan rows=64 K=3584 N=4608: default 106.5 us, best 102.4 us (keep default)
+tile plan rows=128 K=3584 N=4608: default 111.6 us, best 84.0 us block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64
+    1x 3584x  4608     18.4     36.9     31.7          0.50x        0.58x
+   16x 3584x  4608     21.5     37.9     31.7          0.57x        0.68x
+   32x 3584x  4608     30.7     63.5     26.6          0.48x        1.15x
+   64x 3584x  4608     54.3    111.6     34.8          0.49x        1.56x
+   96x 3584x  4608     78.8     89.1     41.0          0.89x        1.92x
+  128x 3584x  4608     83.0     89.1     50.2          0.93x        1.65x
+  192x 3584x  4608    107.5    159.7     54.3          0.67x        1.98x
+  256x 3584x  4608    139.3    156.7     62.5          0.89x        2.23x
+Traceback (most recent call last):
+  File "/data/hdd/hieunq/QuantForge/benchmarks/compare_marlin_ops.py", line 123, in <module>
+    main()
+  File "/data/hdd/hieunq/QuantForge/benchmarks/compare_marlin_ops.py", line 112, in main
+    act, marlin, w4a16, w4a8 = build(M, K, N)
+                               ^^^^^^^^^^^^^^
+  File "/data/hdd/hieunq/QuantForge/benchmarks/compare_marlin_ops.py", line 76, in build
+    _, q_w, s, _, _ = gptq_quantize_weights(w, scalar_types.uint4b8, G, False)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/model_executor/layers/quantization/utils/quant_utils.py", line 726, in gptq_quantize_weights
+    w_ref, w_q, w_s, _ = quantize_weights(w, quant_type, group_size)
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/model_executor/layers/quantization/utils/quant_utils.py", line 689, in quantize_weights
+    w_q = reshape_w(w_q)
+          ^^^^^^^^^^^^^^
+  File "/data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/vllm/model_executor/layers/quantization/utils/quant_utils.py", line 686, in reshape_w
+    w = w.reshape((size_k, size_n)).contiguous()
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 518.00 MiB. GPU 0 has a total capacity of 23.69 GiB of which 271.62 MiB is free. Process 1809037 has 20.38 GiB memory in use. Including non-PyTorch memory, this process has 3.01 GiB memory in use. Of the allocated memory 1.93 GiB is allocated by PyTorch, with 62.00 MiB allocated in private pools (e.g., CUDA Graphs), and 763.58 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://docs.pytorch.org/docs/stable/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf)

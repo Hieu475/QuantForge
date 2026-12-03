@@ -1,0 +1,23 @@
+NVIDIA GeForce RTX 3090, 82 SMs; times in us
+
+== 32 rows, K=3584 N=4608
+  trial  0 [none ] planner: plain   37.9  best split/plain 0.811 TAKEN  alternating: plain   37.9  ratio 0.877  | 200 plain samples, quantiles 5/25/50/75/95 %: 37.9 37.9 37.9 38.9 38.9
+  trial  1 [idle ] planner: plain   37.9  best split/plain 0.811 TAKEN  alternating: plain   42.0  ratio 0.841  | 200 plain samples, quantiles 5/25/50/75/95 %: 41.0 41.0 41.9 42.0 42.0
+  trial  2 [dense] planner: plain   38.9  best split/plain 0.789 TAKEN  alternating: plain   39.9  ratio 0.858  | 200 plain samples, quantiles 5/25/50/75/95 %: 37.9 38.9 38.9 38.9 39.9
+  trial  3 [none ] planner: plain   38.9  best split/plain 0.816 TAKEN  alternating: plain   38.9  ratio 0.854  | 200 plain samples, quantiles 5/25/50/75/95 %: 37.9 37.9 38.9 38.9 39.9
+  trial  4 [idle ] planner: plain   37.9  best split/plain 0.838 TAKEN  alternating: plain   42.0  ratio 0.865  | 200 plain samples, quantiles 5/25/50/75/95 %: 41.0 41.0 41.1 42.0 42.9
+  trial  5 [dense] planner: plain   38.9  best split/plain 0.816 TAKEN  alternating: plain   39.9  ratio 0.884  | 200 plain samples, quantiles 5/25/50/75/95 %: 37.9 38.9 38.9 39.1 39.9
+  trial  6 [none ] planner: plain   38.9  best split/plain 0.816 TAKEN  alternating: plain   38.9  ratio 0.854  | 200 plain samples, quantiles 5/25/50/75/95 %: 37.9 37.9 38.9 38.9 39.9
+  trial  7 [idle ] planner: plain   38.9  best split/plain 0.816 TAKEN  alternating: plain   42.0  ratio 0.865  | 200 plain samples, quantiles 5/25/50/75/95 %: 38.9 41.0 41.0 42.0 42.1
+  trial  8 [dense] planner: plain   38.9  best split/plain 0.816 TAKEN  alternating: plain   39.9  ratio 0.884  | 200 plain samples, quantiles 5/25/50/75/95 %: 37.9 38.0 38.9 38.9 39.9
+  trial  9 [none ] planner: plain   38.9  best split/plain 0.816 TAKEN  alternating: plain   38.9  ratio 0.854  | 200 plain samples, quantiles 5/25/50/75/95 %: 37.9 37.9 38.9 38.9 39.9
+  trial 10 [idle ] planner: plain   38.0  best split/plain 0.836 TAKEN  alternating: plain   42.0  ratio 0.841  | 200 plain samples, quantiles 5/25/50/75/95 %: 41.0 41.0 42.0 42.0 43.0
+  trial 11 [dense] planner: plain   38.9  best split/plain 0.816 TAKEN  alternating: plain   40.0  ratio 0.883  | 200 plain samples, quantiles 5/25/50/75/95 %: 37.9 38.9 38.9 38.9 39.9
+  trial 12 [none ] planner: plain   38.9  best split/plain 0.816 TAKEN  alternating: plain   38.9  ratio 0.854  | 200 plain samples, quantiles 5/25/50/75/95 %: 37.9 37.9 38.9 38.9 39.9
+  trial 13 [idle ] planner: plain   37.9  best split/plain 0.838 TAKEN  alternating: plain   42.0  ratio 0.853  | 200 plain samples, quantiles 5/25/50/75/95 %: 41.0 41.0 42.0 42.0 42.0
+  trial 14 [dense] planner: plain   38.9  best split/plain 0.816 TAKEN  alternating: plain   41.0  ratio 0.861  | 200 plain samples, quantiles 5/25/50/75/95 %: 37.9 38.0 38.9 38.9 39.9
+   SUMMARY planner (today): split/plain 0.789 .. 0.838, plain read 37.9 .. 38.9, would take the split in 15/15 trials (margin 0.88)
+   SUMMARY alternating    : split/plain 0.841 .. 0.884, plain read 37.9 .. 42.0, would take the split in 12/15 trials (margin 0.88)
+   THROUGH OP: plain 38.9 [37.9..39.9]   split 35.8 [34.8..35.8]   split/plain time 0.921   split faster   (4 x K)
+
+DONE decision_probe

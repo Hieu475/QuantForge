@@ -1,0 +1,25 @@
+         M x K x N   Marlin    W4A16     W4A8   W4A16/Marlin  W4A8/Marlin   (us per call, cold weights)
+tile plan rows=16 K=3584 N=37888: rule 118.8 us, best 103.4 us decode=true block-tile-n=128 warp-tile-n=32 block-tile-k=64 smem-stages=1 prefetch-distance=1
+tile plan rows=32 K=3584 N=37888: default 164.8 us, best 154.6 us block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=64 K=3584 N=37888: default 284.7 us, best 279.6 us (keep default)
+tile plan rows=96 K=3584 N=37888: default 577.5 us, best 411.6 us block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=128 K=3584 N=37888: default 634.9 us, best 579.6 us block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=160 K=3584 N=37888: default 1228.8 us, best 696.3 us block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=192 K=3584 N=37888: default 1175.6 us, best 766.0 us block-tile-m=64 warp-tile-m=32 warp-tile-n=64 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=224 K=3584 N=37888: default 1229.8 us, best 937.0 us block-tile-m=32 warp-tile-m=32 warp-tile-n=64 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=32
+tile plan rows=256 K=3584 N=37888: default 1228.8 us, best 981.0 us block-tile-m=64 warp-tile-m=32 warp-tile-n=64 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64
+int8 plan rows=32 K=3584 N=37888: rule 99.3 us, best 92.2 us block-tile-m=32 block-tile-n=128 block-tile-k=256 warp-tile-m=32 warp-tile-n=16 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+int8 plan rows=64 K=3584 N=37888: rule 130.1 us, best 134.1 us (keep the rule)
+int8 plan rows=96 K=3584 N=37888: rule 303.1 us, best 265.2 us block-tile-m=32 block-tile-n=64 block-tile-k=256 warp-tile-m=16 warp-tile-n=32 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+int8 plan rows=128 K=3584 N=37888: rule 227.3 us, best 193.5 us block-tile-m=128 block-tile-n=128 block-tile-k=128 warp-tile-m=64 warp-tile-n=32 smem-stages=1 prefetch-distance=1 thread-tile-k=32 smem-pad=16 accumulate=false
+int8 plan rows=160 K=3584 N=37888: rule 512.0 us, best 435.2 us block-tile-m=32 block-tile-n=64 block-tile-k=256 warp-tile-m=16 warp-tile-n=32 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+int8 plan rows=192 K=3584 N=37888: rule 342.0 us, best 324.6 us block-tile-m=64 block-tile-n=128 block-tile-k=128 warp-tile-m=32 warp-tile-n=32 smem-stages=1 prefetch-distance=1 thread-tile-k=32 smem-pad=16 accumulate=false
+int8 plan rows=224 K=3584 N=37888: rule 711.7 us, best 600.1 us block-tile-m=32 block-tile-n=128 block-tile-k=256 warp-tile-m=32 warp-tile-n=16 smem-stages=2 thread-tile-k=32 smem-pad=16 accumulate=false
+int8 plan rows=256 K=3584 N=37888: rule 448.5 us, best 368.6 us block-tile-m=128 block-tile-n=128 block-tile-k=128 warp-tile-m=32 warp-tile-n=64 smem-stages=3 thread-tile-k=32 smem-pad=16 accumulate=false
+   64x 3584x 37888    258.0    286.8    174.1          0.90x        1.48x
+   96x 3584x 37888    395.3    419.8    274.4          0.94x        1.44x
+  128x 3584x 37888    500.7    560.1    214.0          0.89x        2.34x
+  160x 3584x 37888    635.9    703.5    448.5          0.90x        1.42x
+  192x 3584x 37888    732.2    746.5    329.7          0.98x        2.22x
+  224x 3584x 37888    876.5    955.4    612.4          0.92x        1.43x
+  256x 3584x 37888    970.8   1013.8    394.2          0.96x        2.46x

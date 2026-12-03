@@ -1,0 +1,77 @@
+diff --git a/lib/Transforms/VectorizeDequantPass.cpp b/lib/Transforms/VectorizeDequantPass.cpp
+index 7a629f5..088f921 100644
+--- a/lib/Transforms/VectorizeDequantPass.cpp
++++ b/lib/Transforms/VectorizeDequantPass.cpp
+@@ -53,8 +53,11 @@
+ #include "mlir/IR/Matchers.h"
+ #include "mlir/Pass/Pass.h"
+ 
++#include "llvm/ADT/APFloat.h"
+ #include "llvm/Support/Debug.h"
+ 
++#include <cstdlib>
++
+ using namespace mlir;
+ using namespace mlir::quantforge;
+ 
+@@ -321,6 +324,33 @@ struct Emitter {
+     return asF16x8(pairs);
+   }
+ 
++  /// INT4, the form the fused multiply-add below wants: byte k of the word is spread over both halves (x = b | b << 16), and ONE and-or
++  /// builds the f16x2 pair: the low nibble in the mantissa of 1024 (0x6400 | q0: the value 1024 + q0) and the high nibble, which sits at bits
++  /// 4..7 of the upper half, in the mantissa of 1024 too (0x6400 | q1 << 4: the value 1024 + 16 q1). About 4 integer instructions per pair
++  /// instead of 7 (and no sign-extension of anything).
++  Value nibbleBase1024(Value packed) {
++    Value w = words(packed)[0];
++    SmallVector<Value> pairs;
++    for (int k = 0; k < 4; ++k) {
++      Value x = andi(shr(w, 8 * k), 0xFF);
++      Value spread = b.create<arith::MulIOp>(loc, x, c32(0x10001));
++      pairs.push_back(ori(andi(spread, 0x00F0000F), c32(0x64006400)));
++    }
++    return asF16x8(pairs);
++  }
++
++  /// vector<8xf16> constant with `even` in the even lanes and `odd` in the odd ones.
++  Value f16Alternating(float even, float odd) {
++    SmallVector<APFloat> v;
++    for (int j = 0; j < kLanes; ++j) {
++      APFloat a(j % 2 ? odd : even);
++      bool lost;
++      a.convert(APFloat::IEEEhalf(), APFloat::rmNearestTiesToEven, &lost);
++      v.push_back(a);
++    }
++    return b.create<arith::ConstantOp>(loc, DenseElementsAttr::get(VectorType::get({kLanes}, f16), v));
++  }
++
+   /// bytes (signed, vector<8xi8>) -> 1152 + value as f16: (v ^ 0x80) | 0x6400.
+   Value byteMagic(Value bytes, bool withOffset128) {
+     SmallVector<Value> ws = words(bytes), pairs;
+@@ -585,11 +615,22 @@ struct VectorizeDequantPass
+ 
+     OpBuilder b(store);
+     Emitter e{b, store.getLoc()};
+-    Value q = m->packed ? e.nibbleMagic(m->packed) : e.byteMagic(m->bytes, false);
+     Value z = m->zp.vec ? e.byteMagic(m->zp.vec, false) : e.uniformByteMagic(m->zp.uniform);
+-    // int8 weights: both operands carry the same +128 bias ((v ^ 0x80) | 0x6400);
+-    // INT4 nibbles were built with 0x6480 = the same 1152 base.
+-    Value diff = b.create<arith::SubFOp>(store.getLoc(), q, z);
++    Value diff;
++    if (m->packed && !std::getenv("QUANTFORGE_NO_FUSED_NIBBLE")) {
++      // INT4: even lanes hold 1024 + q, odd lanes 1024 + 16 q (see nibbleBase1024); z is 1152 + zp. With A = (1, 1/16) and
++      // Zneg = (128, 1088) - z = (-(1024 + zp), -(64 + zp)): fma(Q, A, Zneg) = (q - zp) in both lanes. Every product and sum is an
++      // exact small integer (1024 + 16 q times 1/16 included), so the result is bit-identical to the scalar tree; one HFMA2 per pair
++      // takes the place of the HSUB2.
++      Value q = e.nibbleBase1024(m->packed);
++      Value zneg = b.create<arith::SubFOp>(store.getLoc(), e.f16Alternating(128.f, 1088.f), z);
++      diff = b.create<vector::FMAOp>(store.getLoc(), q, e.f16Alternating(1.f, 0.0625f), zneg);
++    } else {
++      Value q = m->packed ? e.nibbleMagic(m->packed) : e.byteMagic(m->bytes, false);
++      // int8 weights: both operands carry the same +128 bias ((v ^ 0x80) | 0x6400);
++      // INT4 nibbles were built with 0x6480 = the same 1152 base.
++      diff = b.create<arith::SubFOp>(store.getLoc(), q, z);
++    }
+     Value w = b.create<arith::MulFOp>(store.getLoc(), diff, e.scaleVec(m->scale));
+     store.getValueToStoreMutable().assign(w);
+     return true;

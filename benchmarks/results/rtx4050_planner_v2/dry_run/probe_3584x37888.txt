@@ -1,0 +1,29 @@
+NVIDIA GeForce RTX 4050 Laptop GPU, 20 SMs; us per call through the op, cold weights
+
+== 16-row class, K=3584 N=37888: 47 schedules measured, 0 not counted
+       M=1 op  kernel   M=16 op  kernel   schedule
+        379.9             388.4           Marlin
+        404.5   402.4     401.4   401.4   today's plan
+        404.5   412.7     402.4   402.4   plain    bn=128 wn=16 bk=64 smem-stages=3 prefetch-distance=2
+        439.3   438.3     427.0   432.1   plain    bn=128 wn=16 bk=128 smem-stages=2 prefetch-distance=0
+        432.3   434.2     442.4   443.4   plain    bn=128 wn=16 bk=128
+        460.8   460.8     466.9   461.8   split  4 bn=128 wn=16 bk=64 smem-stages=3 prefetch-distance=1
+        460.8   461.8     466.9   459.0   split  4 bn=128 wn=16 bk=64
+        476.2   479.2     482.3   476.2   split  4 bn=128 wn=16 bk=64 smem-stages=1 prefetch-distance=0
+   best split against today's plan  M=1: 0.88x (Marlin/best 0.82, today 0.94)  M=16: 0.86x (Marlin/best 0.83, today 0.97)
+   best plain against today's plan  M=1: 1.00x (Marlin/best 0.94, today 0.94)  M=16: 1.00x (Marlin/best 0.97, today 0.97)
+
+== 32-row class, K=3584 N=37888: 48 schedules measured, 0 not counted
+      M=32 op  kernel   schedule
+        398.3           Marlin
+        432.1   426.0   today's plan
+        451.6   452.6   plain    bm=32 wm=32 wn=16 bn=128 bk=64 smem-stages=2 prefetch-distance=1
+        459.8   459.8   plain    bm=32 wm=32 wn=32 bn=128 bk=64 smem-stages=1 prefetch-distance=0
+        474.1   470.0   plain    bm=32 wm=32 wn=16 bn=128 bk=64 smem-stages=3 prefetch-distance=1
+        585.7   576.5   split  4 bm=32 wm=32 wn=32 bn=128 bk=64 smem-stages=1 prefetch-distance=0
+        599.0   586.8   split  4 bm=32 wm=32 wn=16 bn=128 bk=64
+        602.1   587.8   split  4 bm=32 wm=32 wn=16 bn=128 bk=64 smem-stages=3 prefetch-distance=1
+   best split against today's plan  M=32: 0.74x (Marlin/best 0.68, today 0.92)
+   best plain against today's plan  M=32: 0.96x (Marlin/best 0.88, today 0.92)
+
+DONE results/planner_v2/probe_3584x37888.json

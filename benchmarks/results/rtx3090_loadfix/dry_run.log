@@ -1,0 +1,73 @@
+== 0/4 build lai trinh bien dich, giu ban cu (15:02:45)
+ban cu: 2 lenh nap, ban moi: 1 lenh nap (dung)
+dung GPU 0
+== 1/4 toan bo test voi ban moi, 10-20 phut (15:03:15)
+....ss.................                                                  [100%]
+=========================== short test summary info ============================
+SKIPPED [1] test/E2E/test_gptq_real_model.py:28: slow test: set QUANTFORGE_SLOW_TESTS=1
+SKIPPED [1] test/E2E/test_pack.py:111: slow test: set QUANTFORGE_SLOW_TESTS=1
+SKIPPED [3] test/E2E/test_vllm_plugin.py:48: slow test: set QUANTFORGE_SLOW_TESTS=1
+SKIPPED [2] test/E2E/test_w4a8_checkpoint.py:68: slow test: set QUANTFORGE_SLOW_TESTS=1
+SKIPPED [2] test/E2E/test_w4a8_op.py:96: slow test: set QUANTFORGE_SLOW_TESTS=1
+302 passed, 9 skipped in 202.83s (0:03:22)
+302 passed, 9 skipped in 202.83s (0:03:22)
+== 2/4 trinh bien dich cu va moi, qua op, cung ke hoach (15:06:40)
+ 18944x 3584 rows=  1 plain ld.global O/N  20/ 20 | O   207.9 N   207.9 | N against O 1.000x = | A/A 1.005x =
+ 18944x 3584 rows= 16 plain ld.global O/N  20/ 20 | O   208.9 N   208.9 | N against O 1.000x = | A/A 1.000x =
+ 18944x 3584 rows= 32 plain ld.global O/N  18/ 18 | O   243.7 N   242.7 | N against O 1.004x = | A/A 0.996x =
+ 18944x 3584 rows= 64 plain ld.global O/N  20/ 20 | O   378.9 N   377.9 | N against O 1.003x = | A/A 0.997x =
+ 18944x 3584 rows=128 plain ld.global O/N  20/ 20 | O   479.2 N   479.2 | N against O 1.000x = | A/A 1.002x =
+  3584x 3584 rows=  1 plain ld.global O/N  20/ 20 | O    43.0 N    43.0 | N against O 1.000x = | A/A 1.000x =
+  3584x 3584 rows= 16 plain ld.global O/N  20/ 20 | O    44.0 N    44.0 | N against O 1.000x = | A/A 1.000x =
+  3584x 3584 rows= 32 plain ld.global O/N  18/ 18 | O    50.2 N    50.2 | N against O 1.000x = | A/A 1.021x =
+  3584x 3584 rows= 64 plain ld.global O/N  18/ 18 | O    66.6 N    66.6 | N against O 1.000x = | A/A 1.000x =
+  3584x 3584 rows=128 plain ld.global O/N  20/ 20 | O    96.5 N    96.3 | N against O 1.002x = | A/A 1.000x =
+  3584x 4608 rows=  1 plain ld.global O/N  20/ 20 | O    51.2 N    51.2 | N against O 1.000x = | A/A 1.000x =
+  3584x 4608 rows= 16 plain ld.global O/N  20/ 20 | O    51.3 N    51.2 | N against O 1.003x = | A/A 0.980x =
+  3584x 4608 rows= 32 plain ld.global O/N  18/ 18 | O    53.6 N    53.2 | N against O 1.007x = | A/A 1.000x =
+  3584x 4608 rows= 64 plain ld.global O/N  20/ 20 | O    78.8 N    78.8 | N against O 1.000x = | A/A 1.000x =
+  3584x 4608 rows=128 plain ld.global O/N  20/ 20 | O   142.3 N   142.3 | N against O 1.000x = | A/A 1.007x =
+  8960x 1536 rows=  1 split ld.global O/N  28/ 16 | O    49.2 N    48.1 | N against O 1.021x + | A/A 1.000x =
+  8960x 1536 rows= 16 split ld.global O/N  28/ 16 | O    48.1 N    47.1 | N against O 1.022x + | A/A 1.000x =
+  8960x 1536 rows= 32 split ld.global O/N  24/ 12 | O    56.3 N    50.2 | N against O 1.122x + | A/A 1.000x =
+  8960x 1536 rows= 64 split ld.global O/N  24/ 12 | O    86.0 N    67.6 | N against O 1.273x + | A/A 1.000x =
+  8960x 1536 rows=128 plain ld.global O/N  12/ 12 | O   138.2 N   138.2 | N against O 1.000x = | A/A 1.000x =
+DONE compiler_ab
+== 3/4 vLLM 7B: cu / moi cung ke hoach / moi lap lich lai (15:10:55)
+split-K: 3 ke hoach cu, 3 moi; doi quyet dinh:
+15:16:45 old vong 1: RESULT quantforge 1:131 16:1934
+15:18:34 same vong 1: RESULT quantforge 1:130 16:1938
+15:19:17 new vong 1: RESULT quantforge 1:130 16:1942
+15:20:04 new vong 2: RESULT quantforge 1:129 16:1938
+15:20:51 same vong 2: RESULT quantforge 1:122 16:1799
+15:21:37 old vong 2: RESULT quantforge 1:131 16:1937
+15:22:23 same vong 3: RESULT quantforge 1:127 16:1922
+15:23:13 old vong 3: RESULT quantforge 1:127 16:1879
+15:23:59 new vong 3: RESULT quantforge 1:131 16:1951
+== 4/4 tung phep nhan so voi Marlin, ban moi + ke hoach moi (15:23:59)
+         M x K x N   Marlin    W4A16     W4A8   W4A16/Marlin  W4A8/Marlin   (us per call, cold weights)
+    1x 3584x  3584     41.0     43.0     49.2          0.95x        0.83x
+   16x 3584x  3584     42.0     44.0     45.1          0.95x        0.93x
+   32x 3584x  3584     42.0     49.2     44.0          0.85x        0.95x
+   64x 3584x  3584     50.2     66.6     51.2          0.75x        0.98x
+  128x 3584x  3584     85.2     97.3     63.5          0.88x        1.34x
+  256x 3584x  3584    157.7    182.3    114.7          0.87x        1.37x
+    1x 3584x  4608     51.2     51.2     54.3          1.00x        0.94x
+   16x 3584x  4608     52.2     51.2     52.2          1.02x        1.00x
+   32x 3584x  4608     52.2     54.3     54.3          0.96x        0.96x
+   64x 3584x  4608     60.4     77.8     62.5          0.78x        0.97x
+  128x 3584x  4608    105.5    142.3     84.0          0.74x        1.26x
+  256x 3584x  4608    200.7    243.7    149.5          0.82x        1.34x
+    1x18944x  3584    192.5    207.9    234.8          0.93x        0.82x
+   16x18944x  3584    193.5    208.9    237.6          0.93x        0.81x
+   32x18944x  3584    196.6    243.7    214.0          0.81x        0.92x
+   64x18944x  3584    205.8    380.9    248.8          0.54x        0.83x
+  128x18944x  3584    388.1    482.3    405.5          0.80x        0.96x
+  256x18944x  3584    766.0    957.4    811.0          0.80x        0.94x
+    1x 3584x 37888    379.9    405.5    391.8          0.94x        0.97x
+   16x 3584x 37888    388.1    400.4    397.3          0.97x        0.98x
+   32x 3584x 37888    395.3    430.1    401.4          0.92x        0.98x
+   64x 3584x 37888    426.0    569.3    425.0          0.75x        1.00x
+  128x 3584x 37888    849.9   1010.7    612.4          0.84x        1.39x
+  256x 3584x 37888   1705.0   2051.1   1095.7          0.83x        1.56x
+XONG

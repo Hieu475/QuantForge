@@ -1,0 +1,117 @@
+diff --git a/lib/Transforms/GPUPipeline.cpp b/lib/Transforms/GPUPipeline.cpp
+index cd17fb5..60a58d0 100644
+--- a/lib/Transforms/GPUPipeline.cpp
++++ b/lib/Transforms/GPUPipeline.cpp
+@@ -162,6 +162,12 @@ struct GPUPipelineOptions
+                      "~14 registers / thread / tile. 0 = off. Needs "
+                      "vectorize-loads"),
+       llvm::cl::init(0)};
++  Option<bool> prefetchUnroll{
++      *this, "prefetch-unroll",
++      llvm::cl::desc("prefetch-distance >= 2: unroll the K loop that many times "
++                     "so the look-ahead is not cut to one tile by register "
++                     "moves"),
++      llvm::cl::init(false)};
+   Option<bool> sinkDequantStores{
+       *this, "sink-dequant-stores",
+       llvm::cl::desc("Experimental: in the double-buffered K loop issue the "
+@@ -351,6 +357,7 @@ void buildGPUPipeline(OpPassManager &pm, const GPUPipelineOptions &opts) {
+       opts.vectorizeLoads)
+     text += "func.func(quantforge-prefetch-weight-loads{distance=" +
+             std::to_string(opts.prefetchDistance.getValue()) +
++            " unroll=" + (opts.prefetchUnroll ? "true" : "false") +
+             "}),canonicalize,cse,";
+   // An output that is final only after the K loop (any activation, a converting store, or C = A @ W) needs the accumulator in registers across the
+   // whole loop. Otherwise C is read and written in every K iteration: an activation is applied each time and an overwritten C keeps the last K tile
+diff --git a/lib/Transforms/PrefetchWeightLoadsPass.cpp b/lib/Transforms/PrefetchWeightLoadsPass.cpp
+index 72b7ffa..c1d2665 100644
+--- a/lib/Transforms/PrefetchWeightLoadsPass.cpp
++++ b/lib/Transforms/PrefetchWeightLoadsPass.cpp
+@@ -38,6 +38,8 @@
+ #include "mlir/Dialect/GPU/IR/GPUDialect.h"
+ #include "mlir/Dialect/NVGPU/IR/NVGPUDialect.h"
+ #include "mlir/Dialect/SCF/IR/SCF.h"
++#include "mlir/Dialect/SCF/Utils/Utils.h"
++#include "mlir/Dialect/Utils/StaticValueUtils.h"
+ #include "mlir/Dialect/Vector/IR/VectorOps.h"
+ #include "mlir/IR/IRMapping.h"
+ #include "mlir/Interfaces/SideEffectInterfaces.h"
+@@ -137,11 +139,57 @@ struct PrefetchWeightLoadsPass
+       *this, "distance",
+       llvm::cl::desc("Tiles of extra look-ahead for the weight loads (0 = off)"),
+       llvm::cl::init(1)};
++  Option<bool> unroll{
++      *this, "unroll",
++      llvm::cl::desc("distance >= 2: unroll the K loop `distance` times so that "
++                     "no register of the rotating file has to be moved"),
++      llvm::cl::init(false)};
+   PrefetchWeightLoadsPass() = default;
+   PrefetchWeightLoadsPass(const PrefetchWeightLoadsPass &other)
+       : PassWrapper<PrefetchWeightLoadsPass, OperationPass<func::FuncOp>>(
+             other) {
+     distance.setValue(other.distance.getValue());
++    unroll.setValue(other.unroll.getValue());
++  }
++
++  /// With distance P >= 2 the carried values form a rotating queue. In machine
++  /// code each shift is a register move of a value loaded ONE iteration before,
++  /// so the warp waits for that load after one iteration whatever P is. After
++  /// unrolling by P every slot is yielded back into its own position; the new
++  /// load of a slot is placed after the last use of the slot's old value, so
++  /// the two can share registers and no move is needed.
++  void unrollRotation(scf::ForOp forOp, ArrayRef<Operation *> freshOps,
++                      unsigned firstCarried, size_t L, int64_t P) {
++    auto lb = getConstantIntValue(forOp.getLowerBound());
++    auto ub = getConstantIntValue(forOp.getUpperBound());
++    auto st = getConstantIntValue(forOp.getStep());
++    if (!lb || !ub || !st || *st <= 0)
++      return;
++    int64_t trips = (*ub - *lb + *st - 1) / *st;
++    if (trips % P != 0 || trips < 2 * P)
++      return; // a remainder loop would bring the moves back: keep the loop
++    Block *nb = forOp.getBody();
++    Operation *last = nullptr; // last op of the body that reads slot 0
++    for (size_t l = 0; l < L; ++l)
++      for (Operation *user : nb->getArgument(firstCarried + l).getUsers()) {
++        Operation *top = nb->findAncestorOpInBlock(*user);
++        if (!top || top == nb->getTerminator())
++          return;
++        if (!last || last->isBeforeInBlock(top))
++          last = top;
++      }
++    if (!last)
++      return;
++    // nothing but the yield reads the new loads, so they may move down
++    if (freshOps.back()->isBeforeInBlock(last)) {
++      Operation *cursor = last;
++      for (Operation *op : freshOps) {
++        op->moveAfter(cursor);
++        cursor = op;
++      }
++    }
++    if (failed(loopUnrollByFactor(forOp, P)))
++      forOp.emitWarning("quantforge-prefetch-weight-loads: could not unroll");
+   }
+ 
+   void processLoop(scf::ForOp forOp) {
+@@ -203,6 +251,7 @@ struct PrefetchWeightLoadsPass
+         return signalPassFailure();
+       }
+       unsigned firstCarried = nb->getNumArguments() - P * L;
++      Operation *firstOld = &nb->front();
+       OpBuilder tb(nb, nb->begin());
+       Value ivShift = clampedIv(tb, loc, iv, P, step, ub);
+       SmallVector<Value> fresh = cloneLoads(tb, p2, iv, ivShift);
+@@ -214,6 +263,12 @@ struct PrefetchWeightLoadsPass
+       unsigned lastSlot = yield.getNumOperands() - L;
+       for (size_t l = 0; l < L; ++l)
+         yield->setOperand(lastSlot + l, fresh[l]);
++      if (unroll.getValue() && P >= 2) {
++        SmallVector<Operation *> freshOps; // the new loads and their index math
++        for (Operation *op = &nb->front(); op != firstOld; op = op->getNextNode())
++          freshOps.push_back(op);
++        unrollRotation(newFor, freshOps, firstCarried, L, P);
++      }
+     }
+     if (failed(res))
+       forOp.emitWarning("quantforge-prefetch-weight-loads: could not rewrite loop");

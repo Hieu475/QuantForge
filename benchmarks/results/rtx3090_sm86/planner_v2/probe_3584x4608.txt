@@ -1,0 +1,29 @@
+NVIDIA GeForce RTX 3090, 82 SMs; us per call through the op, cold weights
+
+== 16-row class, K=3584 N=4608: 72 schedules measured, 0 not counted
+       M=1 op  kernel   M=16 op  kernel   schedule
+         17.4              19.5           Marlin
+         24.6    22.5      26.6    24.6   split  7 bn=64 wn=16 bk=128 smem-stages=1 prefetch-distance=0
+         25.6    26.6      26.6    25.6   today's plan
+         25.6    25.6      26.6    25.6   plain    bn=64 wn=16 bk=128 smem-stages=2 prefetch-distance=1
+         26.6    24.6      27.6    24.6   split  4 bn=64 wn=16 bk=128
+         26.6    23.6      27.6    25.6   split  4 bn=128 wn=16 bk=128 smem-stages=1 prefetch-distance=0
+         28.7    28.7      28.7    29.7   plain    bn=32 wn=8 bk=128 smem-stages=3 prefetch-distance=1
+         28.7    29.7      29.7    29.7   plain    bn=32 wn=16 bk=128 smem-stages=2 prefetch-distance=1
+   best split against today's plan  M=1: 1.04x (Marlin/best 0.71, today 0.68)  M=16: 1.00x (Marlin/best 0.73, today 0.73)
+   best plain against today's plan  M=1: 1.00x (Marlin/best 0.68, today 0.68)  M=16: 1.00x (Marlin/best 0.73, today 0.73)
+
+== 32-row class, K=3584 N=4608: 73 schedules measured, 0 not counted
+      M=32 op  kernel   schedule
+         27.6           Marlin
+         34.8    31.7   today's plan
+         35.8    33.8   split  4 bm=32 wm=16 wn=32 bn=64 bk=64
+         35.8    31.7   split  4 bm=32 wm=32 wn=32 bn=64 bk=64
+         35.9    36.9   plain    bm=32 wm=16 wn=16 bn=32 bk=64 smem-stages=2 prefetch-distance=1
+         36.9    34.8   split  7 bm=32 wm=16 wn=16 bn=32 bk=64
+         37.9    37.9   plain    bm=32 wm=16 wn=16 bn=32 bk=64 smem-stages=3 prefetch-distance=1
+         37.9    36.9   plain    bm=32 wm=16 wn=16 bn=32 bk=128 smem-stages=2 prefetch-distance=1
+   best split against today's plan  M=32: 0.97x (Marlin/best 0.77, today 0.79)
+   best plain against today's plan  M=32: 0.97x (Marlin/best 0.77, today 0.79)
+
+DONE results/planner_v2/probe_3584x4608.json

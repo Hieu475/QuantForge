@@ -1,0 +1,30 @@
+............s.......................................s..................s [ 31%]
+........................................................................ [ 62%]
+........sss............................ss............................ss. [ 93%]
+................                                                         [100%]
+=============================== warnings summary ===============================
+../miniforge3/envs/qf/lib/python3.12/site-packages/torch/jit/_script.py:365: 14 warnings
+  /data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+test/E2E/test_nn.py::test_quantized_model_under_torch_compile_and_chunked_quantisation
+  /data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/torch/_inductor/compile_fx.py:322: UserWarning: TensorFloat32 tensor cores for float32 matrix multiplication available but not enabled. Consider setting `torch.set_float32_matmul_precision('high')` for better performance.
+    warnings.warn(
+
+test/E2E/test_pack.py::test_dense_fallback_matches_the_kernel[none]
+  /data/hdd/hieunq/QuantForge/python/quantforge/torch_ops.py:339: UserWarning: quantforge: no kernel for a layer shape (not in a kernel pack, no toolchain to compile it); using a slow dense fallback for it. Build a pack for the model: `python -m quantforge.pack build`.
+    warnings.warn("quantforge: no kernel for a layer shape (not in a kernel pack, no toolchain to compile it); "
+
+test/E2E/test_torch_op.py::test_decode_call_reads_only_its_own_rows_and_is_one_kernel[False-1]
+  /data/hdd/hieunq/miniforge3/envs/qf/lib/python3.12/site-packages/torch/profiler/profiler.py:224: UserWarning: Warning: Profiler clears events at the end of each cycle.Only events from the current cycle will be reported.To keep events across cycles, set acc_events=True.
+    _warn_once(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [1] test/E2E/test_gptq_real_model.py:28: slow test: set QUANTFORGE_SLOW_TESTS=1
+SKIPPED [1] test/E2E/test_nn.py:220: FP8 tensor cores need sm_89+
+SKIPPED [1] test/E2E/test_pack.py:89: slow test: set QUANTFORGE_SLOW_TESTS=1
+SKIPPED [3] test/E2E/test_vllm_plugin.py:48: slow test: set QUANTFORGE_SLOW_TESTS=1
+SKIPPED [2] test/E2E/test_w4a8_checkpoint.py:68: slow test: set QUANTFORGE_SLOW_TESTS=1
+SKIPPED [2] test/E2E/test_w4a8_op.py:96: slow test: set QUANTFORGE_SLOW_TESTS=1
+222 passed, 10 skipped, 17 warnings in 411.84s (0:06:51)

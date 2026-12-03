@@ -1,0 +1,11 @@
+NVIDIA GeForce RTX 4050 Laptop GPU, 20 SMs; times in us
+
+== 32 rows, K=3584 N=2048
+  trial  0 [none ] planner: plain   32.8  best split/plain 1.094        alternating: plain   32.8  ratio 1.140  | 200 plain samples, quantiles 5/25/50/75/95 %: 31.7 31.7 32.8 32.8 33.9
+  trial  1 [idle ] planner: plain   32.7  best split/plain 1.095        alternating: plain   34.0  ratio 1.162  | 200 plain samples, quantiles 5/25/50/75/95 %: 31.7 31.7 32.8 33.0 35.8
+  trial  2 [dense] planner: plain   32.8  best split/plain 1.094        alternating: plain   34.8  ratio 1.168  | 200 plain samples, quantiles 5/25/50/75/95 %: 31.7 31.9 32.8 32.8 34.0
+   SUMMARY planner (today): split/plain 1.094 .. 1.095, plain read 32.7 .. 32.8, would take the split in 0/3 trials (margin 0.88)
+   SUMMARY alternating    : split/plain 1.140 .. 1.168, plain read 32.8 .. 34.8, would take the split in 0/3 trials (margin 0.88)
+   THROUGH OP: plain 31.7 [31.7..32.8]   split 38.9 [38.9..38.9]   split/plain time 1.226   split slower   (2 x K)
+
+DONE decision_probe

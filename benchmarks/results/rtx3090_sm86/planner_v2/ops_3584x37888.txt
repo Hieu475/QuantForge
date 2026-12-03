@@ -1,0 +1,15 @@
+NVIDIA GeForce RTX 3090, 82 SMs; us per call through the op, cold weights; sides: old median pipe
+
+== K=3584 N=37888   planning took old 7 s, median 7 s, pipe 30 s
+   rows  16 M=  1:  same kernels on all sides
+   rows  16 M= 16:  same kernels on all sides
+   rows  32 M= 32:  same kernels on all sides
+   rows  64 M= 64:  same kernels on all sides
+   rows  96 M= 96:  same kernels on all sides
+   rows 128 M=128:  same kernels on all sides
+   rows 160 M=160:  same kernels on all sides
+   rows 192 M=192:  same kernels on all sides
+   rows 256 M=256:  same kernels on all sides
+
+0 cells measured, 9 with the same kernels on all sides
+DONE results/planner_v2/ops_3584x37888.json

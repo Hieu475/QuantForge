@@ -1,0 +1,13 @@
+............s.......................................s................... [ 23%]
+s....................................................................... [ 46%]
+........................................................................ [ 69%]
+..............sss.............................ss........................ [ 92%]
+....ss.................                                                  [100%]
+=========================== short test summary info ============================
+SKIPPED [1] test/E2E/test_gptq_real_model.py:28: slow test: set QUANTFORGE_SLOW_TESTS=1
+SKIPPED [1] test/E2E/test_nn.py:220: FP8 tensor cores need sm_89+
+SKIPPED [1] test/E2E/test_pack.py:111: slow test: set QUANTFORGE_SLOW_TESTS=1
+SKIPPED [3] test/E2E/test_vllm_plugin.py:48: slow test: set QUANTFORGE_SLOW_TESTS=1
+SKIPPED [2] test/E2E/test_w4a8_checkpoint.py:68: slow test: set QUANTFORGE_SLOW_TESTS=1
+SKIPPED [2] test/E2E/test_w4a8_op.py:96: slow test: set QUANTFORGE_SLOW_TESTS=1
+301 passed, 10 skipped in 488.57s (0:08:08)

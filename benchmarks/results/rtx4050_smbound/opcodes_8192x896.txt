@@ -1,0 +1,16 @@
+== ours (928 static instructions): per KB of weights, top 28 opcodes
+   LOP3.LUT 202.5               | SHF.R.U32.HI 56.2            | SHF.R.S32.HI 34.2            | IMAD.SHL.U32 32.3           
+   HADD2 32.0                   | HMUL2 32.0                   | SGXT.U32 24.0                | IADD3 21.4                  
+   IMAD.X 21.2                  | PRMT 16.1                    | LDSM.16.MT88.2 16.0          | HMMA.16816.F32 16.0         
+   IMAD 10.0                    | IMAD.IADD 9.7                | IMAD.WIDE.U32 9.6            | LEA 8.9                     
+   LEA.HI.X 8.9                 | IADD3.X 8.7                  | LEA.HI 8.6                   | SHF.R.S64 8.5               
+   LDG.E 8.5                    | LDG.E.64 8.5                 | LDG.E.128 8.5                | STS.128 8.0                 
+   LDSM.16.M88.4 8.0            | IMAD.MOV.U32 4.4             | LDS 3.0                      | BAR.SYNC.DEFER_BLOCKING 3.0 
+== marlin (2032 static instructions): per KB of weights, top 28 opcodes
+   LOP3.LUT 35.4                | HMUL2 32.0                   | HFMA2 16.0                   | HADD2 16.0                  
+   SHF.R.S32.HI 8.5             | HMMA.16816.F32 8.0           | IMAD.MOV.U32 6.7             | BRA 5.0                     
+   IADD3 4.1                    | LDS.128 3.3                  | IMAD.WIDE 3.2                | LDGSTS.E.BYPASS.128 3.1     
+   PRMT 3.0                     | LDS 3.0                      | BSYNC 2.6                    | ISETP.GE.AND 2.6            
+   BSSY 2.5                     | ISETP.NE.AND 2.4             | IMAD.IADD 2.2                | IMAD 2.1                    
+   LDSM.16.M88.2 2.1            | ISETP.GT.U32.AND 1.5         | IMAD.SHL.U32 1.4             | BAR.SYNC.DEFER_BLOCKING 1.4 
+   LDGDEPBAR 1.2                | WARPSYNC 1.2                 | DEPBAR.LE 1.1                | SHF.R.U32.HI 1.0            

@@ -1,0 +1,36 @@
+NVIDIA GeForce RTX 3090, 82 SMs; us per call through the op, cold weights; sides: old median pipe
+
+== K=3584 N=4608   planning took old 7 s, median 6 s, pipe 23 s
+   rows  16 M=  1:  old    31.7  median    32.8  pipe    25.7   median/old 0.969x pipe/old 1.234x   Marlin    16.5 (old 0.52, median 0.50, pipe 0.64)
+           old: plain    bn=64 wn=16 bk=128
+        median: plain    bn=64 wn=16 bk=128
+          pipe: plain    bn=64 wn=16 bk=128 smem-stages=2 prefetch-distance=1
+   rows  16 M= 16:  old    31.7  median    31.9  pipe    26.6   median/old 0.996x pipe/old 1.192x   Marlin    19.5 (old 0.61, median 0.61, pipe 0.73)
+           old: plain    bn=64 wn=16 bk=128
+        median: plain    bn=64 wn=16 bk=128
+          pipe: plain    bn=64 wn=16 bk=128 smem-stages=2 prefetch-distance=1
+   rows  32 M= 32:  old    36.9  median    36.9  pipe    35.8   median/old 1.000x pipe/old 1.029x   Marlin    26.6 (old 0.72, median 0.72, pipe 0.74)
+           old: split  4 bm=32 wm=32 wn=32 bn=64 bk=64
+        median: split  4 bm=32 wm=32 wn=16 bn=128 bk=128
+          pipe: split  4 bm=32 wm=32 wn=16 bn=128 bk=128
+   rows  64 M= 64:  old    53.2  median    57.3  pipe    54.3   median/old 0.929x pipe/old 0.981x   Marlin    47.1 (old 0.88, median 0.82, pipe 0.87)
+           old: split  2 bm=64 wm=32 wn=16 bn=64 bk=64
+        median: plain    bm=64 wm=32 wn=16 bn=32 bk=64
+          pipe: split  2 bm=64 wm=32 wn=16 bn=64 bk=64
+   rows  96 M= 96:  same kernels on all sides
+   rows 128 M=128:  same kernels on all sides
+   rows 160 M=160:  old   104.4  median   105.5  pipe   106.5   median/old 0.990x pipe/old 0.981x   Marlin   102.4 (old 0.98, median 0.97, pipe 0.96)
+           old: plain    bm=32 wm=32 wn=16 bn=64 bk=64
+        median: plain    bm=32 wm=16 wn=32 bn=64 bk=64
+          pipe: plain    bm=32 wm=16 wn=32 bn=64 bk=64
+   rows 192 M=192:  same kernels on all sides
+   rows 256 M=256:  old   148.5  median   144.4  pipe   143.4   median/old 1.028x pipe/old 1.035x   Marlin   130.0 (old 0.88, median 0.90, pipe 0.91)
+           old: plain    bm=64 wm=32 wn=64 bn=128 bk=64
+        median: plain    bm=32 wm=32 wn=64 bn=128 bk=32
+          pipe: plain    bm=32 wm=32 wn=64 bn=128 bk=32
+
+6 cells measured, 3 with the same kernels on all sides
+median against old   : geomean speed 0.985x over 6 measured cells; 4 with other kernels: median 1.000x, worst 0.929x, best 1.028x, 1 faster and 1 slower by more than 2 %
+  pipe against old   : geomean speed 1.071x over 6 measured cells; 5 with other kernels: median 1.035x, worst 0.981x, best 1.234x, 4 faster and 0 slower by more than 2 %
+  pipe against median: geomean speed 1.087x over 6 measured cells; 3 with other kernels: median 1.197x, worst 1.057x, best 1.274x, 3 faster and 0 slower by more than 2 %
+DONE results/planner_v2/ops_3584x4608.json

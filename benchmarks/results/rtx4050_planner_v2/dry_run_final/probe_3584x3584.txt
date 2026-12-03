@@ -1,0 +1,29 @@
+NVIDIA GeForce RTX 4050 Laptop GPU, 20 SMs; us per call through the op, cold weights
+
+== 16-row class, K=3584 N=3584: 72 schedules measured, 0 not counted
+       M=1 op  kernel   M=16 op  kernel   schedule
+         42.0              42.0           Marlin
+         43.0    43.0      43.0    43.0   plain    bn=128 wn=16 bk=128 smem-stages=2 prefetch-distance=1
+         43.0    43.0      43.0    43.0   plain    bn=128 wn=16 bk=128 smem-stages=3 prefetch-distance=1
+         43.3    43.0      43.0    43.0   today's plan
+         43.2    43.0      44.0    44.0   plain    bn=128 wn=16 bk=128
+         49.2    47.1      52.2    50.2   split  7 bn=128 wn=16 bk=128 smem-stages=1 prefetch-distance=0
+         49.2    47.1      52.2    50.2   split  7 bn=128 wn=16 bk=128 smem-stages=2 prefetch-distance=0
+         49.2    47.2      53.2    51.2   split  7 bn=64 wn=16 bk=128
+   best split against today's plan  M=1: 0.88x (Marlin/best 0.85, today 0.97)  M=16: 0.82x (Marlin/best 0.80, today 0.98)
+   best plain against today's plan  M=1: 1.01x (Marlin/best 0.98, today 0.97)  M=16: 1.00x (Marlin/best 0.98, today 0.98)
+
+== 32-row class, K=3584 N=3584: 73 schedules measured, 0 not counted
+      M=32 op  kernel   schedule
+         43.3           Marlin
+         48.1    48.1   plain    bm=32 wm=32 wn=16 bn=64 bk=64 smem-stages=2 prefetch-distance=1
+         49.2    49.2   today's plan
+         49.2    50.2   plain    bm=32 wm=16 wn=32 bn=64 bk=64 smem-stages=2 prefetch-distance=1
+         51.2    51.2   plain    bm=32 wm=16 wn=32 bn=64 bk=64
+         57.3    54.3   split  2 bm=32 wm=32 wn=16 bn=128 bk=64
+         61.4    58.4   split  2 bm=32 wm=32 wn=16 bn=64 bk=128 smem-stages=3 prefetch-distance=1
+         61.4    57.6   split  2 bm=32 wm=32 wn=16 bn=64 bk=128
+   best split against today's plan  M=32: 0.86x (Marlin/best 0.75, today 0.88)
+   best plain against today's plan  M=32: 1.02x (Marlin/best 0.90, today 0.88)
+
+DONE results/planner_v2/probe_3584x3584.json

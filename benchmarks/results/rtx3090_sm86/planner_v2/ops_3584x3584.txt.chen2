@@ -1,0 +1,27 @@
+NVIDIA GeForce RTX 3090, 82 SMs; us per call through the op, cold weights; sides: old median pipe
+
+== K=3584 N=3584   planning took old 6 s, median 6 s, pipe 12 s
+   rows  16 M=  1:  old    30.8  median    31.7  pipe    25.6   median/old 0.969x pipe/old 1.201x   Marlin    15.4 (old 0.50, median 0.48, pipe 0.60)
+           old: plain    bn=64 wn=16 bk=128
+        median: plain    bn=64 wn=16 bk=128
+          pipe: plain    bn=64 wn=16 bk=128 smem-stages=2 prefetch-distance=1
+   rows  16 M= 16:  old    30.8  median    30.7  pipe    25.8   median/old 1.003x pipe/old 1.195x   Marlin    17.4 (old 0.56, median 0.57, pipe 0.67)
+           old: plain    bn=64 wn=16 bk=128
+        median: plain    bn=64 wn=16 bk=128
+          pipe: plain    bn=64 wn=16 bk=128 smem-stages=2 prefetch-distance=1
+   rows  32 M= 32:  same kernels on all sides
+   rows  64 M= 64:  same kernels on all sides
+   rows  96 M= 96:  same kernels on all sides
+   rows 128 M=128:  same kernels on all sides
+   rows 160 M=160:  same kernels on all sides
+   rows 192 M=192:  same kernels on all sides
+   rows 256 M=256:  old   119.8  median   121.9  pipe   117.8   median/old 0.983x pipe/old 1.017x   Marlin   105.5 (old 0.88, median 0.87, pipe 0.90)
+           old: plain    bm=32 wm=32 wn=32 bn=128 bk=32
+        median: plain    bm=32 wm=32 wn=32 bn=128 bk=32
+          pipe: plain    bm=32 wm=32 wn=32 bn=128 bk=64
+
+3 cells measured, 6 with the same kernels on all sides
+median against old   : geomean speed 0.985x over 3 measured cells
+  pipe against old   : geomean speed 1.134x over 3 measured cells; 3 with other kernels: median 1.195x, worst 1.017x, best 1.201x, 2 faster and 0 slower by more than 2 %
+  pipe against median: geomean speed 1.152x over 3 measured cells; 3 with other kernels: median 1.191x, worst 1.035x, best 1.240x, 3 faster and 0 slower by more than 2 %
+DONE results/planner_v2/ops_3584x3584.json

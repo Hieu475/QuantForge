@@ -1,0 +1,185 @@
+diff --git a/benchmarks/split16_ab.py b/benchmarks/split16_ab.py
+new file mode 100644
+index 0000000..fe71437
+--- /dev/null
++++ b/benchmarks/split16_ab.py
+@@ -0,0 +1,104 @@
++"""A/B through the op of the 16-row split-K that `atomic_plan.narrow_decode` allows beyond long-K layers: one plan cache for both sides; side `off` sets
++QUANTFORGE_NO_NARROW_SPLIT=1, which hides those plans. A CUDA graph per call, L2 flushed before every replay, sides in alternating order.
++One graph per side is not enough: with the SAME kernel on both sides, two graphs read up to 10 % apart on an RTX 4050. So each side is captured
++`--graphs` times, in alternation; a side's value is the median of its graphs (each the median of the rounds), and a cell is called faster or slower
++only when every graph of one side beats every graph of the other. The first timing after each warm-up reads slow and is thrown away. Cells whose two sides launch the same kernel are the A/A control.
++Every result is checked against a dense reference.
++
++    QUANTFORGE_TUNE_CACHE=<cache> QUANTFORGE_BUILD_DIR=<build> python benchmarks/split16_ab.py --kn 3584x3584 --kn 3584x4608
++"""
++import argparse
++import os
++import statistics
++import sys
++import warnings
++from pathlib import Path
++
++import torch
++
++warnings.filterwarnings("ignore")
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
++sys.path.insert(0, str(Path(__file__).resolve().parent))
++import quantforge.torch_ops as qt  # noqa: E402
++from quantforge import atomic_plan  # noqa: E402
++from quantforge.e2e import W4A16GemmAtomic  # noqa: E402
++from compare_marlin_ops import graph_of, replay_time, warm  # noqa: E402
++from decode_probe import G, Layer  # noqa: E402
++
++SPLITS = []                      # split factor of every split-K kernel built since the last clear
++_build = W4A16GemmAtomic.build.__func__
++
++
++def _spy(cls, M, K, N, group_size=128, split_k=2, *a, **kw):
++    k = _build(cls, M, K, N, group_size, split_k, *a, **kw)
++    SPLITS.append(split_k)
++    return k
++
++
++def side_graph(layer, M, off):
++    """(graph, split factor or 0, relative error) of the op with the new plans hidden (`off`) or visible."""
++    os.environ.pop("QUANTFORGE_NO_NARROW_SPLIT", None)
++    if off:
++        os.environ["QUANTFORGE_NO_NARROW_SPLIT"] = "1"
++    qt.clear_cache()
++    SPLITS.clear()
++    run = layer.op(M)
++    err = layer.error(M, run())
++    graph = graph_of(run)
++    return graph, (SPLITS[-1] if SPLITS else 0), err, (run, list(qt._kernels_atomic.values()), list(qt._kernels_f16.values()))
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--kn", action="append", required=True, metavar="KxN")
++    ap.add_argument("--rows", type=int, nargs="+", default=[1, 4, 8, 16], help="activation rows (all served by the 16-row plan)")
++    ap.add_argument("--rounds", type=int, default=3)
++    ap.add_argument("--graphs", type=int, default=4, help="independent captures of each side")
++    a = ap.parse_args()
++    os.environ.pop("QUANTFORGE_NO_NARROW_SPLIT", None)
++    shapes = [tuple(int(v) for v in kn.lower().split("x")) for kn in a.kn]
++    for K, N in shapes:
++        atomic_plan.preplan(K, N, G)              # plans what the cache lacks, as the plugin does at weight loading
++    W4A16GemmAtomic.build = classmethod(_spy)
++    props = torch.cuda.get_device_properties(0)
++    print(f"{props.name}, {props.multi_processor_count} SMs; us per call through the op, cold weights", flush=True)
++    wrong, tally = 0, {}
++    for K, N in shapes:
++        layer = Layer(K, N)
++        for M in a.rows:
++            layer.acts.setdefault(M, torch.rand(M, K, device="cuda", dtype=torch.float16) * 2 - 1)
++            sides = {True: [], False: []}
++            for i in range(a.graphs):                       # captures in the order off on | on off | ...: neither side is always first
++                for off in (True, False) if i % 2 == 0 else (False, True):
++                    sides[off].append(side_graph(layer, M, off))
++            order = [(off, i) for i in range(a.graphs) for off in ((True, False) if i % 2 == 0 else (False, True))]
++            marlin = graph_of(lambda: layer.marlin(layer.acts[M]))
++            times = {key: [] for key in order}
++            marlin_times = []
++            for rnd in range(a.rounds):
++                warm(0.5)
++                replay_time(marlin, layer.acts[M])          # thrown away: the first timing after the warm-up reads slow
++                for off, i in order if rnd % 2 == 0 else order[::-1]:
++                    times[off, i].append(replay_time(sides[off][i][0], layer.acts[M]))
++                marlin_times.append(replay_time(marlin, layer.acts[M]))
++            per = {off: [statistics.median(times[off, i]) for i in range(a.graphs)] for off in (True, False)}
++            t = {off: statistics.median(per[off]) for off in per}
++            verdict = "faster" if max(per[False]) < min(per[True]) else "slower" if min(per[False]) > max(per[True]) else "overlap"
++            split = {off: sides[off][0][1] for off in sides}
++            err = {off: max(x[2] for x in sides[off]) for off in sides}
++            wrong += sum(e > 0.01 for e in err.values())
++            kind = "same kernel" if split[True] == split[False] else "other kernel"
++            tally.setdefault((kind, verdict), []).append(t[True] / t[False])
++            print(f"K={K} N={N} M={M:2d}: off {t[True]:7.1f} [{min(per[True]):.1f}..{max(per[True]):.1f}] (split {split[True]})   "
++                  f"on {t[False]:7.1f} [{min(per[False]):.1f}..{max(per[False]):.1f}] (split {split[False]})   on/off speed {t[True] / t[False]:.3f}x {verdict}   "
++                  f"Marlin {statistics.median(marlin_times):7.1f}   rel err off {err[True]:.1e} on {err[False]:.1e}", flush=True)
++        del layer
++        torch.cuda.empty_cache()
++    for (kind, verdict), ratios in sorted(tally.items()):
++        print(f"{kind:12s} {verdict:8s}: {len(ratios):2d} cells, on/off speed {min(ratios):.3f}x .. {max(ratios):.3f}x")
++    print("WRONG RESULTS" if wrong else "DONE split16_ab")
++    sys.exit(1 if wrong else 0)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/python/quantforge/atomic_plan.py b/python/quantforge/atomic_plan.py
+index bde44d2..6dd22ac 100644
+--- a/python/quantforge/atomic_plan.py
++++ b/python/quantforge/atomic_plan.py
+@@ -5,7 +5,8 @@ buffer (``epilogue=atomic-add``), and one small kernel converts it to f16 (+ bia
+ of the weights and any 1..16 rows work. The extra work is a memset and the conversion (~1.5 us), so it only pays for layers where the plain
+ kernel cannot fill the GPU: 8960 x 1536 60 -> 45 us, 4864 x 896 26.7 -> 23 us on the RTX 4050 (Marlin 40.7 / 15.2); 1536 x 1536 and
+ 896 x 896 do not gain and keep the plain kernel. 32 and 64 rows have their own tiles, and so do the 96 .. 256-row buckets of long-K layers
+-(``_TILES_MID``; planned above 20 SMs and for kernel packs). ``plan_atomic`` measures that once per (GPU, shape) and caches the answer in the autotune
++(``_TILES_MID``; planned above 20 SMs and for kernel packs). At 16 rows a GPU above 20 SMs also takes a layer that is not long-K when its column
++blocks leave SMs idle (``narrow_decode``). ``plan_atomic`` measures that once per (GPU, shape) and caches the answer in the autotune
+ cache; ``QUANTFORGE_NO_ATOMIC=1`` turns the whole thing off.
+ """
+ from __future__ import annotations
+@@ -45,6 +46,17 @@ def sm_scale(device: Optional[int] = None) -> float:
+     return max(1.0, torch.cuda.get_device_properties(device).multi_processor_count / BASE_SMS)
+ 
+ 
++def narrow_decode(N: int, device: Optional[int] = None) -> bool:
++    """16 rows of a layer that is not long-K: is split-K worth measuring all the same? Yes on a GPU with more than the 20 SMs `MIN_RATIO` was measured
++    on, when even 64-column blocks leave SMs idle. RTX 3090 probe, 3584 x 3584 (56 blocks on 82 SMs), through the op: 25.6 -> 20.5 us at 1 row, 24.6 ->
++    22.5 at 16. ``QUANTFORGE_NO_NARROW_SPLIT=1`` restores the old limit (also for plans that are cached or packed)."""
++    if os.environ.get("QUANTFORGE_NO_NARROW_SPLIT"):
++        return False
++    device = torch.cuda.current_device() if device is None else device
++    sms = torch.cuda.get_device_properties(device).multi_processor_count
++    return sms > BASE_SMS and N // 64 < sms
++
++
+ from .e2e import recording_paused  # noqa: E402
+ 
+ 
+@@ -76,7 +88,9 @@ def plan_atomic(K: int, N: int, group_size: int, device: Optional[int] = None, r
+     mid = rows in tile_plan._MID_ROWS
+     if os.environ.get("QUANTFORGE_NO_ATOMIC") or not group_size or K % group_size or not (mid or rows in (16, 32, 64)):
+         return None
+-    if ((rows == 16 or mid) and K < MIN_RATIO * N) or (rows == 16 and N % 64) or (rows > 16 and N % 32):
++    if (rows == 16 and N % 64) or (rows > 16 and N % 32):
++        return None
++    if (mid or rows == 16) and K < MIN_RATIO * N and not (rows == 16 and narrow_decode(N, device)):
+         return None
+     scale_sms = sm_scale(device)
+     if N > (MAX_N if rows == 16 else MAX_N_SKINNY) * scale_sms:
+diff --git a/test/E2E/test_tile_plan_narrow.py b/test/E2E/test_tile_plan_narrow.py
+index f68411c..a746985 100644
+--- a/test/E2E/test_tile_plan_narrow.py
++++ b/test/E2E/test_tile_plan_narrow.py
+@@ -294,6 +294,27 @@ def test_split_k_of_mid_rows_is_for_long_k_only(monkeypatch, tmp_path):
+     assert atomic_plan.plan_atomic(18944, 3584, G, rows=384, measure=False) is None
+ 
+ 
++@pytest.mark.parametrize("sms,N,eligible", [(82, 3584, True), (82, 4608, True), (82, 5248, False), (82, 37888, False), (20, 1536, False), (20, 3584, False)])
++def test_split_k_of_16_rows_beyond_long_k_needs_idle_sms_on_a_large_gpu(sms, N, eligible, monkeypatch, tmp_path):
++    _require_gpu()
++    from types import SimpleNamespace
++
++    from quantforge import atomic_plan, autotune, tile_plan
++
++    monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
++    monkeypatch.delenv("QUANTFORGE_NO_ATOMIC", raising=False)
++    monkeypatch.delenv("QUANTFORGE_NO_NARROW_SPLIT", raising=False)
++    monkeypatch.setattr(autotune, "_pack_plans", dict)
++    gpu = tile_plan._gpu()
++    K = 3584                                                                      # K < 2.5 N for every N above 1433
++    autotune._store({f"atomic{atomic_plan._KEY_VERSION}|{gpu}|g{G}|K{K}|N{N}": "4|some-opts"})
++    fake = SimpleNamespace(multi_processor_count=sms, name=torch.cuda.get_device_properties(0).name)      # the cache key carries the GPU name
++    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_: fake)
++    assert atomic_plan.plan_atomic(K, N, G, rows=16, measure=False) == ((4, "some-opts") if eligible else None)
++    monkeypatch.setenv("QUANTFORGE_NO_NARROW_SPLIT", "1")                         # the off switch also hides a cached plan: the A side of an A/B
++    assert atomic_plan.plan_atomic(K, N, G, rows=16, measure=False) is None
++
++
+ @pytest.mark.parametrize("sms,planned", [(82, True), (20, False)])
+ def test_preplan_covers_the_padded_rule_on_a_large_gpu(sms, planned, monkeypatch):
+     _require_gpu()

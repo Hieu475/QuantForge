@@ -1,0 +1,8 @@
+NVIDIA GeForce RTX 3090, 82 SMs; us per call through the op, cold weights
+K=3584 N=3584 M= 1: off    26.6 [26.6..26.6] (split 0)   on    19.5 [19.5..19.5] (split 4)   on/off speed 1.368x faster   Marlin    15.4   rel err off 2.1e-04 on 2.1e-04
+K=3584 N=3584 M=16: off    27.6 [26.6..27.6] (split 0)   on    21.5 [20.5..21.5] (split 4)   on/off speed 1.286x faster   Marlin    17.4   rel err off 3.6e-04 on 3.6e-04
+K=3584 N=4608 M= 1: off    28.2 [26.6..28.7] (split 0)   on    27.6 [27.6..27.6] (split 0)   on/off speed 1.019x overlap   Marlin    17.4   rel err off 3.4e-04 on 3.4e-04
+K=3584 N=4608 M=16: off    27.6 [26.6..28.7] (split 0)   on    27.6 [27.6..27.6] (split 0)   on/off speed 1.000x overlap   Marlin    19.5   rel err off 3.7e-04 on 3.7e-04
+other kernel faster  :  2 cells, on/off speed 1.286x .. 1.368x
+same kernel  overlap :  2 cells, on/off speed 1.000x .. 1.019x
+DONE split16_ab
