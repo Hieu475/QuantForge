@@ -16,7 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
 
 import torch  # noqa: E402
 
-from quantforge.e2e import (  # noqa: E402
+from quantforge.compiler.e2e import (  # noqa: E402
+    W4A16GemmF16,
     W4A16Gemm,
     compile_ir,
     pack_int4,
@@ -32,7 +33,7 @@ def _require_tools():
     """Skip (pytest + the script runner understand unittest.SkipTest) when the
     compiler tool-chain is not available."""
     try:
-        from quantforge.e2e import _find_llvm_tool, _find_quantforge_opt
+        from quantforge.compiler.e2e import _find_llvm_tool, _find_quantforge_opt
 
         _find_quantforge_opt()
         _find_llvm_tool("mlir-translate")
@@ -204,7 +205,7 @@ def test_groupwise_padding():
 def test_w8a16():
     """INT8 weights (no unpack): per-tensor and group-wise, plain and decode schedule."""
     _require_gpu()
-    from quantforge.quant import quantize_groupwise_int8
+    from quantforge.quantize.quant import quantize_groupwise_int8
 
     g = torch.Generator(device="cuda").manual_seed(5)
     for (M, K, N, G, kw) in [(128, 256, 128, None, {}), (128, 256, 256, 64, {}),
@@ -339,7 +340,7 @@ def test_swiglu_epilogue_matches_torch():
     """epilogue=swiglu on interleaved gate/up weights: silu(x @ Wg) * (x @ Wu), [M, N]."""
     _require_gpu()
     import torch.nn.functional as F
-    from quantforge import quant
+    from quantforge.quantize import quant
 
     for (M, K, N, G, opts) in [(1, 256, 128, 64, "decode=true"), (5, 512, 192, 128, "decode=true"),
                                (16, 512, 256, 128, "decode=true block-tile-n=128 warp-tile-n=16 "
@@ -404,7 +405,7 @@ def test_persistent_kernel_cache(monkeypatch=None):
 def test_concat_columns_fuses_projections():
     """q / k / v style fusion: one GEMM over the column-concatenated weights == three GEMMs."""
     _require_gpu()
-    from quantforge import quant
+    from quantforge.quantize import quant
 
     M, K, G = 5, 256, 64
     widths = (192, 64, 128)
@@ -461,7 +462,7 @@ def test_autotune_caches_and_is_correct():
     _require_gpu()
     import json
 
-    from quantforge import autotune as at
+    from quantforge.planners import autotune as at
 
     with tempfile.TemporaryDirectory() as d:
         os.environ["QUANTFORGE_TUNE_CACHE"] = str(Path(d) / "tune.json")
@@ -511,7 +512,7 @@ def test_groupwise_rejects_bad_group_size():
 def test_verifier_rejects_bad_scale_layout():
     """qf.dequant verifier: group extent must divide the input extent."""
     _require_tools()
-    from quantforge.e2e import _find_quantforge_opt, _run
+    from quantforge.compiler.e2e import _find_quantforge_opt, _run
 
     bad = """func.func @f(%w: tensor<64x32xi8>, %s: tensor<5x32xf16>, %z: tensor<5x32xi8>) -> tensor<64x32xf16> {
       %r = qf.dequant %w, %s, %z : tensor<64x32xi8>, tensor<5x32xf16>, tensor<5x32xi8> -> tensor<64x32xf16>
@@ -546,6 +547,50 @@ def test_rejects_untileable_shape():
     except ValueError:
         return
     raise AssertionError("expected ValueError for M not multiple of 128")
+
+
+def test_output_modes_are_exact_or_rejected():
+    """Every output mode with every option that changes where the accumulator lives: the build is refused, or the numbers are right. Activations, the
+    f16 store and C = A @ W compiled with `register-tile=false` (activations also with `hoist-acc=false`, `tensor-core=false`, `smem=false`) and returned
+    wrong numbers: C was read and written in every K iteration."""
+    _require_gpu()
+    M, K, N, G = 128, 256, 256, 128                      # several K iterations
+    act, q, scale, zp = _group_inputs(M, K, N, G)
+    w = pack_int4(q)
+    ref = reference_gemm(act, q, scale, zp).float()
+    fns = {"none": lambda r: r, "relu": torch.relu, "silu": torch.nn.functional.silu,
+           "gelu": lambda r: torch.nn.functional.gelu(r, approximate="tanh")}
+    off = ["", "register-tile=false", "hoist-acc=false", "tensor-core=false", "threads=false", "smem=false", "fuse-dequant=false"]
+
+    def run(mode, opts):
+        """(output, expected), or None when the options are refused."""
+        try:
+            if mode == "f16-store":
+                kern = W4A16GemmF16.build(M, K, N, G, bias=False, pipeline_opts=opts)
+                y = torch.full((M, N), 7.0, device="cuda", dtype=torch.half)
+                kern.launch(act, w, scale, zp, None, y)
+                torch.cuda.synchronize()
+                return y.float(), ref
+            kw = {"epilogue": mode} if mode in fns or mode == "swiglu" else {"accumulate": False}
+            kern = W4A16Gemm.build(M, K, N, group_size=G, pipeline_opts=opts, **kw)
+            cols = N // 2 if mode == "swiglu" else N
+            c = torch.full((M, cols), 0.25 if mode in fns else 7.0, device="cuda", dtype=torch.float32)
+            y = kern.run(act, w, scale, zp, out=c).float()
+            if mode == "swiglu":
+                return y, torch.nn.functional.silu(ref[:, 0::2]) * ref[:, 1::2]
+            return y, fns[mode](ref + 0.25) if mode in fns else ref
+        except (ValueError, RuntimeError):
+            return None
+
+    for mode in list(fns) + ["swiglu", "overwrite", "f16-store"]:
+        for opts in off:
+            got = run(mode, opts)
+            if got is None:
+                assert opts not in ("", "fuse-dequant=false"), f"{mode} {opts!r}: a supported combination was refused"
+                continue
+            y, want = got
+            err = ((y - want).abs().max() / want.abs().max()).item()
+            assert err < 2e-3, f"{mode} {opts!r}: wrong result, relative error {err:.3f}"
 
 
 if __name__ == "__main__":

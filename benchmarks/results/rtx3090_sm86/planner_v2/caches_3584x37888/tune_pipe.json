@@ -1,0 +1,20 @@
+{
+ "pipe1|NVIDIA_GeForce_RTX_3090|r128|K3584|N37888": "",
+ "pipe1|NVIDIA_GeForce_RTX_3090|r160|K3584|N37888": "",
+ "pipe1|NVIDIA_GeForce_RTX_3090|r16|K3584|N37888": "",
+ "pipe1|NVIDIA_GeForce_RTX_3090|r192|K3584|N37888": "",
+ "pipe1|NVIDIA_GeForce_RTX_3090|r224|K3584|N37888": "",
+ "pipe1|NVIDIA_GeForce_RTX_3090|r256|K3584|N37888": "",
+ "pipe1|NVIDIA_GeForce_RTX_3090|r32|K3584|N37888": "",
+ "pipe1|NVIDIA_GeForce_RTX_3090|r64|K3584|N37888": "",
+ "pipe1|NVIDIA_GeForce_RTX_3090|r96|K3584|N37888": "",
+ "tile1p|NVIDIA_GeForce_RTX_3090|r128|K3584|N37888": "block-tile-m=64 warp-tile-m=32 warp-tile-n=64 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64",
+ "tile1p|NVIDIA_GeForce_RTX_3090|r160|K3584|N37888": "block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64",
+ "tile1p|NVIDIA_GeForce_RTX_3090|r192|K3584|N37888": "block-tile-m=64 warp-tile-m=32 warp-tile-n=64 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64",
+ "tile1p|NVIDIA_GeForce_RTX_3090|r224|K3584|N37888": "block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64",
+ "tile1p|NVIDIA_GeForce_RTX_3090|r256|K3584|N37888": "block-tile-m=64 warp-tile-m=32 warp-tile-n=64 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64",
+ "tile1p|NVIDIA_GeForce_RTX_3090|r96|K3584|N37888": "block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64",
+ "tile1|NVIDIA_GeForce_RTX_3090|r16|K3584|N37888": "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=1",
+ "tile1|NVIDIA_GeForce_RTX_3090|r32|K3584|N37888": "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64",
+ "tile1|NVIDIA_GeForce_RTX_3090|r64|K3584|N37888": ""
+}

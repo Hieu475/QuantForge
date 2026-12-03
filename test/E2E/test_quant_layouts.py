@@ -1,4 +1,4 @@
-"""CPU-only tests of python/quantforge/quant.py (checkpoint repacking, quantization)."""
+"""CPU-only tests of python/quantforge/quantize/quant.py (checkpoint repacking, quantization)."""
 import sys
 from pathlib import Path
 
@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
 import pytest  # noqa: E402
 import torch  # noqa: E402
 
-from quantforge import quant  # noqa: E402
+from quantforge.quantize import quant  # noqa: E402
 
 
 def _rand_q(K, N, G, seed=0):

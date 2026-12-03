@@ -58,7 +58,7 @@ try:
 except Exception as e:  # noqa: BLE001
     bad(f"pytest missing: {e}")
 for opt, why in (("vllm", "Marlin comparison / real-checkpoint oracle (those tests skip without it)"),
-                 ("transformers", "benchmarks/qwen_*.py only")):
+                 ("transformers", "benchmarks/hf/qwen_*.py only")):
     try:
         __import__(opt)
         ok(f"{opt} importable")

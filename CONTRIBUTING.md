@@ -20,10 +20,10 @@ QUANTFORGE_BUILD_DIR=$PWD/build python -m pytest -v   # GPU end-to-end
   option/config to its `CONFIGS` list.
 * A change that can affect synchronisation or shared-memory layout also needs
   `scripts/sanitize.sh` to stay clean (racecheck catches missing barriers).
-* **Performance changes need numbers**: `python python/quantforge/benchmark.py 2048 "" "<new option>"`
+* **Performance changes need numbers**: `python python/quantforge/tools/benchmark.py 2048 "" "<new option>"`
   (best-of, round-robin between configurations — wall-clock timing on laptop
   GPUs drifts with temperature). Profile with `ncu` before guessing.
-  Update `benchmarks/baseline_*.json` only when a regression is intentional or an
+  Update `benchmarks/baselines/baseline_*.json` only when a regression is intentional or an
   improvement is permanent, and say so in the commit message.
 * LLVM-version workarounds belong next to a comment that says which LLVM bug they
   avoid and how to detect that it is fixed.
@@ -61,7 +61,7 @@ The `gpu` job of `.github/workflows/ci.yml` runs on a self-hosted runner with th
 * >= 8 GiB of available RAM (`QUANTFORGE_BUILD_JOBS` caps the build parallelism, default 6) and 5 GiB of disk
 
 The job runs: preflight, build (preset `default`), `pytest`, `scripts/sanitize.sh` and, nightly, the three
-regression comparisons against `benchmarks/baseline_*.json` (15 % tolerance). The baselines were recorded
+regression comparisons against `benchmarks/baselines/baseline_*.json` (15 % tolerance). The baselines were recorded
 on an RTX 4050 Laptop GPU: on another GPU `benchmark.py --compare` warns and the comparison is meaningless
-until the baselines are regenerated there (`benchmark.py ... --json benchmarks/baseline_*.json`).
+until the baselines are regenerated there (`benchmark.py ... --json benchmarks/baselines/baseline_*.json`).
 First run populates `~/.cache/quantforge/kernels` and `~/.cache/torch_extensions` (a few minutes, then ~5 s).

@@ -59,7 +59,7 @@ Một mức tăng tốc thật cần gộp việc lượng tử hóa activation 
 
 Câu hỏi tự nhiên sau kết quả FP8 là liệu compiler, vốn *có thể* phát lệnh `mma` INT8 (LLVM 18 có lệnh này, chỉ thiếu lệnh FP8), có làm tốt hơn không. Ba phép đo.
 
-**1. Phần cứng.** Một microbenchmark chỉ dùng thanh ghi cho các lệnh `mma.sync` (`benchmarks/mma_peak.cu`, 16 warp mỗi SM, không có lưu lượng bộ nhớ), RTX 4050:
+**1. Phần cứng.** Một microbenchmark chỉ dùng thanh ghi cho các lệnh `mma.sync` (`benchmarks/ops/mma_peak.cu`, 16 warp mỗi SM, không có lưu lượng bộ nhớ), RTX 4050:
 
 | lệnh | đỉnh | so với fp16 / tích lũy fp32 |
 |---|--:|--:|
@@ -86,7 +86,7 @@ Phép tính của lần cập nhật trước nói rằng mức 2x bị mất qu
 * pass ghi đè (`accumulate=false`) chỉ biết accumulator f32 và âm thầm vẫn cộng dồn vào C với i32; giờ nó xử lý cả hai. Tôi phát hiện ra vì chính test của tôi điền sẵn giá trị vào đầu ra.
 * **sweep tìm ra một lỗi thật**: 48 trên 180 tổ hợp block / warp / tile K cho kết quả sai (75, 50 hoặc 100 phần trăm đầu ra), kể cả những cái trông nhanh nhất ở 60 TOPS. Bản đồ đầu ra theo từng fragment cho thấy các tile n8 xen kẽ bị sai; IR nvgpu của một cấu hình tốt và một cấu hình xấu giống hệt nhau về cấu trúc, nhưng ở cấu hình xấu tile B trong shared memory là `memref<64x64xi8>` với block N bằng 128. Pass đưa lên shared memory nhận diện tile toán hạng theo hình dạng, `[M-tile x K]` cho A và `[K x N-tile]` cho B, còn B chuyển vị là `[N-tile x K]`: nó chỉ được nhận ra khi block N tình cờ bằng block M hoặc warp M, nếu không thì pass đưa tile *warp* vào một buffer dùng chung cho mọi warp. Mở rộng phép kiểm tra hình dạng một dòng là sửa được; cùng sweep đó giờ cho 174 đúng tuyệt đối và 6 lỗi biên dịch rõ ràng (vượt ngân sách shared memory), không còn kết quả sai, và một test hồi quy phủ các tổ hợp từng sai.
 
-Kết quả, mọi đầu ra **khớp từng bit** với cuBLASLt (RTX 4050, GPU được làm nóng, chế độ ghi đè, `benchmarks/int8_gemm_probe.py`):
+Kết quả, mọi đầu ra **khớp từng bit** với cuBLASLt (RTX 4050, GPU được làm nóng, chế độ ghi đè, `benchmarks/ops/int8_gemm_probe.py`):
 
 | shape (M x K x N) | INT8 do compiler sinh | cuBLASLt INT8 | cuBLAS fp16 | so với fp16 | so với cuBLASLt |
 |---|--:|--:|--:|--:|--:|
@@ -159,7 +159,7 @@ Cập nhật 4 nói W4A8 "cần phép đổi tỷ lệ int32 sang float theo t�
 
 **Lượng tử hóa, và một cái bẫy chất lượng.** Phiên bản đầu của tôi dùng dải 4-bit đối xứng theo nhóm, và model tệ hơn INT4 thường rất nhiều (perplexity Qwen2.5-0.5B 28.9 so với 22.9). Tôi đã đổ cho scale nhóm nguyên; chọn nó theo từng nhóm bằng bình phương sai số nhỏ nhất thay vì làm tròn lên chỉ đưa Qwen xuống 28.0 và Llama-3.2-1B không đổi. Thí nghiệm tách riêng tìm ra nguyên nhân: thay weight bằng giá trị dequantise và giữ activation ở fp16, INT4 đối xứng với scale *float* đã cho 26.3, bất đối xứng cho 22.9. INT4 của thư viện luôn có zero point theo nhóm; tôi đã bỏ nó để tiết kiệm một tensor. Với zero point nguyên theo nhóm (phép tìm chỉ giữ các cặp (scale, zero) mà `(q - z) * s` vẫn nằm trong int8, vì số học 8-bit của kernel bị quấn vòng chứ không bão hòa) riêng weight cho 23.1 và cả lớp W4A8 cho 23.7 (Qwen2.5-0.5B), 22.06 (Llama-3.2-1B, so với 22.28 của INT4 W4A16 với head INT8). Vậy chất lượng là của INT4, không tốt hơn.
 
-**Tốc độ** (kernel, các vòng xen kẽ trong một phiên, L2 được xả, `benchmarks/w4a8_gemm.py`):
+**Tốc độ** (kernel, các vòng xen kẽ trong một phiên, L2 được xả, `benchmarks/ops/w4a8_gemm.py`):
 
 | shape (M x K x N) | cuBLAS fp16 | QF W4A16 | QF INT8 W8A8 | **QF W4A8** | W4A8 so với fp16 / W4A16 / INT8 |
 |---|--:|--:|--:|--:|--:|
@@ -171,7 +171,7 @@ Cập nhật 4 nói W4A8 "cần phép đổi tỷ lệ int32 sang float theo t�
 
 Nó vượt cuBLAS fp16 và kernel W4A16 ở prefill, và chậm hơn kernel INT8 từ 20 đến 30 phần trăm: việc giải nén là công việc ALU trong vòng nạp tile, lặp lại cho mỗi khối hàng, và producer tổng quát là mã vô hướng (một phép giải nén vector hóa như của đường W4A16 là việc nên thử tiếp theo).
 
-Cả model, prefill 2048 token, head ở fp16, bốn biến thể của mỗi model trong một phiên (`benchmarks/hf_fp8_w8a8.py`):
+Cả model, prefill 2048 token, head ở fp16, bốn biến thể của mỗi model trong một phiên (`benchmarks/hf/hf_fp8_w8a8.py`):
 
 | model | fp16 | INT4 W4A16 (+ head INT8) | INT8 W8A8 | **W4A8** |
 |---|--:|--:|--:|--:|
@@ -194,7 +194,7 @@ Test: `test_w4a8_quantisation_never_overflows_int8_and_the_linear_matches_its_re
 | Llama-3.2-1B | 17.91 | 22.28 | 20.21 | 22.06 | **19.91** |
 | Qwen2.5-1.5B | 12.66 | 14.29 | 13.37 | 14.70 | **13.68** |
 
-GPTQ lấy lại 2.0 đến 2.7 điểm ở các model nhỏ và 1.0 ở model 1.5B, việc lượng tử hóa mất 49 đến 135 giây. W4A8 với GPTQ thua INT4 GPTQ 0.3 đến 0.6 ở các model Qwen và *hơn* 0.3 ở Llama-3.2-1B, nơi scale nguyên cùng phép tìm kiếm tình cờ khớp hơn; tôi sẽ không suy diễn thêm từ một model. (Với head fp16, INT4 W4A16 của 1.5B đo được 14.29; biến thể ở bảng trước dùng head INT8 và hết bộ nhớ trong benchmark đó.) Các lớp có kích thước không chia hết cho 128 giữ nguyên dense; `act_order` và tùy chọn thu hẹp dải không có cho định dạng này. Test: `test_gptq_w4a8_beats_the_w4a8_rtn_on_the_layer_output_error` (sai số đầu ra dưới 0.8 của RTN, tôn trọng dải int8) và một lần chạy end-to-end trên Llama nhỏ. `benchmarks/w4a8_gptq.py` tái tạo bảng này.
+GPTQ lấy lại 2.0 đến 2.7 điểm ở các model nhỏ và 1.0 ở model 1.5B, việc lượng tử hóa mất 49 đến 135 giây. W4A8 với GPTQ thua INT4 GPTQ 0.3 đến 0.6 ở các model Qwen và *hơn* 0.3 ở Llama-3.2-1B, nơi scale nguyên cùng phép tìm kiếm tình cờ khớp hơn; tôi sẽ không suy diễn thêm từ một model. (Với head fp16, INT4 W4A16 của 1.5B đo được 14.29; biến thể ở bảng trước dùng head INT8 và hết bộ nhớ trong benchmark đó.) Các lớp có kích thước không chia hết cho 128 giữ nguyên dense; `act_order` và tùy chọn thu hẹp dải không có cho định dạng này. Test: `test_gptq_w4a8_beats_the_w4a8_rtn_on_the_layer_output_error` (sai số đầu ra dưới 0.8 của RTN, tôn trọng dải int8) và một lần chạy end-to-end trên Llama nhỏ. `benchmarks/hf/w4a8_gptq.py` tái tạo bảng này.
 
 **Cập nhật 5c: các lần load weight không vector hóa được.** PTX của kernel W4A8 có 80 lệnh `ld.global.u8` vô hướng cho mỗi tile, trong khi 16 lệnh `ld.global.u32` là đủ. Nguyên nhân là cách tôi viết producer: đọc byte đóng gói qua affine map `k floordiv 2` khiến MLIR mở ra thành chuỗi chia sàn có dấu (`cmpi slt`, `subi`, `select`, `divsi`...), còn pass đơn giản hóa chỉ số, thứ cho phép bộ vector hóa load thấy "các byte liên tiếp", chỉ hiểu `divui` / `remui` không dấu. Đọc bằng `tensor.extract` tại `arith.divui %k, 2` đã sửa được, mà không đụng vào compiler: **kernel nhanh hơn 7 phần trăm**. Kernel, cùng phương pháp như bảng trên: 2048 x 4096 x 4096 1189 us (58 TOPS), 4096 x 11008 3484 us, 11008 x 4096 3539 us, 896 x 4864 355 us, 2048 x 8192 1187 us, tức 1.19 đến 1.40x cuBLAS fp16, 1.33 đến 2.02x kernel W4A16 và 0.74 đến 0.86x kernel INT8. Prefill cả model (2048 token, mỗi biến thể một tiến trình): Qwen2.5-0.5B 86.4 ms fp16, 76.5 INT8 (1.13x), **83.6 W4A8 (1.03x)**; Llama-3.2-1B 176.5, 149.8 (1.18x), **164.8 (1.07x)**; Qwen2.5-1.5B 231.8, 193.0 (1.20x), **210.9 (1.10x)**; perplexity không đổi. `ncu` cho thấy kernel giờ bị giới hạn bởi tốc độ phát lệnh với số lệnh gấp 3.7 lần kernel INT8: số học 8-bit vẫn chạy trong thanh ghi 16-bit rồi đóng gói lại bằng `bfi`. Làm nó trên từ 32-bit đã nạp (tích nibble nhân scale tối đa 240 nên bốn byte không bao giờ nhớ sang nhau, và một phép trừ SWAR xử lý zero point) sẽ giảm khoảng bốn lần, nhưng đó là một pattern C++ cho một kernel và chỉ đáng khoảng 3 phần trăm prefill cả model, nên tôi dừng ở đây.
 

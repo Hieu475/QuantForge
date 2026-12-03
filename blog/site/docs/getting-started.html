@@ -33,11 +33,11 @@ quantforge-doctor                             # GPU, nvcc / ptxas, quantforge-op
 <p>The compiler is only needed to <em>make</em> kernels. Every kernel it produces is a ~55 KB shared library that links against <code>libcuda</code> alone (the device code is PTX, which the driver compiles
 for whatever GPU it finds, so one pack serves every sm_80+ card). A <strong>kernel pack</strong> is a directory of those libraries for the layer shapes of a model, plus the measured plans (K-fold factors, atomic split-K) and the C++ torch runtime built for one torch / CUDA:</p>
 <pre><code class="language-bash"># on a machine with the toolchain (once per set of models; `build` plans first, then records the kernels in a fresh process)
-python -m quantforge.pack build --out ./qwen15-pack --model Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4     # any HF id / config.json; --tp 1 2 for tensor parallel
-python -m quantforge.pack ext   --out ./qwen15-pack                                                 # the C++ runtime for this torch (no nvcc needed to load it)
-python -m quantforge.pack check ./qwen15-pack --model Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4          # every row count 1..300 and up to 8192 with JIT off: fails on any gap
+python -m quantforge.tools.pack build --out ./qwen15-pack --model Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4     # any HF id / config.json; --tp 1 2 for tensor parallel
+python -m quantforge.tools.pack ext   --out ./qwen15-pack                                                 # the C++ runtime for this torch (no nvcc needed to load it)
+python -m quantforge.tools.pack check ./qwen15-pack --model Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4          # every row count 1..300 and up to 8192 with JIT off: fails on any gap
 
-python -m quantforge.pack archive ./qwen15-pack qwen15-pack.tar.gz                                 # one file to ship: the release pack (nine dense models, three mixture-of-experts configs, 23 extensions for torch 2.8-2.15 x Python 3.10-3.13) is 37.7 MiB
+python -m quantforge.tools.pack archive ./qwen15-pack qwen15-pack.tar.gz                                 # one file to ship: the release pack (nine dense models, three mixture-of-experts configs, 23 extensions for torch 2.8-2.15 x Python 3.10-3.13) is 37.7 MiB
 
 # on the machine that serves (pip install the package, no compiler, no LLVM)
 quantforge-pack install qwen15-pack.tar.gz                                                       # file or https URL -&gt; ~/.cache/quantforge/pack (or --dest DIR + QUANTFORGE_PACK=DIR)
@@ -75,7 +75,7 @@ python -c &quot;from vllm import LLM; LLM('Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4'
 <p>At 64-256 concurrent requests (GEMMs of 65-256 rows, compute bound), same setup, average of two interleaved runs: Qwen2.5-1.5B 64 / 96 / 128 / 192 / 256 requests 0.84 / 0.84 / 0.81 / 0.88 / 0.87 of Marlin, Qwen2.5-3B 0.77 / 0.79 / 0.82 / 0.79 / 0.76 (before the 32-row buckets of <code>_mid_opts</code> the 1.5B was at 0.63 / 0.69 / 0.70 / 0.85 for 96 / 128 / 192 / 256).</p>
 <p>The weak regime is 32-64 concurrent requests, where the 32- and 64-row GEMMs are compute bound and the compiler's mma loop reaches ~29 of the 44 TFLOP/s the hardware peaks at (Marlin ~37); split-K with atomics (<code>atomic_plan</code>, rows 32 / 64) lifted the narrow layers there (1.5B at 64 requests 0.81 -&gt; 0.84, 3B 0.76 -&gt; 0.78), the wide GEMMs are what is left (see <code>CHANGELOG.md</code>). The same check was run for a pack of nine models at once (Qwen2.5 0.5B / 1.5B / 3B / 7B, Llama-3.2 1B / 3B, Llama-3.1 8B, Mistral-7B-v0.3, Phi-3.5-mini: 28 distinct layer shapes, 950 kernels, 49 MiB with the 96-256-row buckets, built in 8 minutes the first time): every row count from 1 to 130 plus samples up to 8192 runs with the JIT off, no dense fallback and no kernel missing (<code>pack check</code> fails on either). <code>pack build --w4a8</code> also records the kernels of the W4A8 hybrid op (<code>quantization="quantforge_w4a8"</code>, both weight layouts, every row count); a nine-model pack with it is 1566 kernels / 94 MiB and <code>pack check --w4a8</code> finds no gap. Qwen2.5-1.5B online W4A8 from that pack alone (JIT and caches off) against Marlin at 1 / 16 / 64 / 128 / 192 / 256 requests (<code>QF_GPU_UTIL=0.7</code>): 0.93 / 0.94 / 0.86 / 0.95 / <strong>1.06 / 1.06</strong> (7915 and 8131 against 7482 and 7661 tokens/s at 192 and 256). A W4A8 shape the pack lacks is served by the W4A16 kernels (dual layout) or a dense torch matmul (compact), with a one-time warning (<code>w4a8_op.FALLBACKS</code>).
 A shape the pack does not hold is not an error:
-the op warns once and serves it with a dense torch path (dequantise + cuBLAS: correct, several times slower), so a model never fails to load because of a missing kernel; <code>quantforge.torch_ops.DENSE_FALLBACKS</code> counts those calls.
+the op warns once and serves it with a dense torch path (dequantise + cuBLAS: correct, several times slower), so a model never fails to load because of a missing kernel; <code>quantforge.ops.torch_ops.DENSE_FALLBACKS</code> counts those calls.
 <code>QUANTFORGE_PACK</code> takes several directories; <code>~/.cache/quantforge/pack</code> and the package's own <code>kernel_pack</code> are always searched. Limits: the tile rules and plans were measured on one RTX 4050 (a pack built on another GPU
 carries that GPU's plans; the plans of another GPU model are not used without the compiler), the C++ extension is tied to the torch major.minor / CUDA / Python it was built for (<code>ext/torchX.Y-cuZ.W-abi1-pyNNN/</code>): a pack can carry several (<code>scripts/build_ext_matrix.sh</code> builds a matrix of torch 2.8-2.15 and Python 3.10-3.13 from throwaway venvs; the release ships them), and <code>quantforge-pack install --build-ext</code> / <code>quantforge-pack ext</code> builds the missing one (<code>--cuda-home</code> picks the toolkit), otherwise it is built on first use if <code>nvcc</code> exists, else the slower, equally correct Python op runs (measured on torch 2.15, 36 instead of 21 us per call). The kernels themselves are PTX and do not depend on torch: a pack built with torch 2.11 runs under torch 2.15 once the extension exists.</p>
 <h2 id="docker-no-toolchain-on-the-host">Docker (no toolchain on the host)<a class="headerlink" href="#docker-no-toolchain-on-the-host" title="Permanent link">#</a></h2>
@@ -108,8 +108,8 @@ ctest --test-dir build -L lit                     # same, via CTest
 QUANTFORGE_BUILD_DIR=$PWD/build python -m pytest -v
 scripts/ci_gpu_preflight.sh                       # checks a (CI) machine: toolchain, CUDA, torch, RAM
 scripts/sanitize.sh                               # compute-sanitizer memcheck + racecheck (27 pipeline variants, 54 runs)
-python python/quantforge/benchmark.py --cold --group-size 128 --shape 1x4096x4096 \
-    &quot;decode=true&quot; --compare benchmarks/baseline_decode_rtx4050_sm89.json   # perf regression (--cold: DRAM weights)
+python python/quantforge/tools/benchmark.py --cold --group-size 128 --shape 1x4096x4096 \
+    &quot;decode=true&quot; --compare benchmarks/baselines/baseline_decode_rtx4050_sm89.json   # perf regression (--cold: DRAM weights)
 scripts/check.sh --gpu --sanitize                 # everything
 </code></pre>
 <h2 id="use">Use<a class="headerlink" href="#use" title="Permanent link">#</a></h2>
@@ -117,8 +117,9 @@ scripts/check.sh --gpu --sanitize                 # everything
 build/tools/quantforge-opt in.mlir --quantforge-gpu-pipeline='chip=sm_80' -o lowered.mlir
 </code></pre>
 <pre><code class="language-python">import sys; sys.path.insert(0, &quot;python&quot;)
-from quantforge.e2e import W4A16Gemm, pack_int4
-from quantforge import quant, autotune
+from quantforge.compiler.e2e import W4A16Gemm, pack_int4
+from quantforge.quantize import quant
+from quantforge.planners import autotune
 
 # per-tensor scale / zero point, any shape (N even)
 kern = W4A16Gemm.build(M=100, K=70, N=90, pad=True)

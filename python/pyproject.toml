@@ -32,11 +32,11 @@ hf = ["transformers>=4.40", "safetensors", "pandas", "pyarrow"]
 test = ["pytest", "lit", "psutil"]
 
 [project.entry-points."vllm.general_plugins"]
-quantforge = "quantforge.vllm_plugin:register"
+quantforge = "quantforge.integrations.vllm_plugin:register"
 
 [project.scripts]
-quantforge-doctor = "quantforge.doctor:main"
-quantforge-pack = "quantforge.pack:main"
+quantforge-doctor = "quantforge.tools.doctor:main"
+quantforge-pack = "quantforge.tools.pack:main"
 
 [project.urls]
 Source = "https://github.com/Hieu475/QuantForge"
@@ -45,7 +45,8 @@ Issues = "https://github.com/Hieu475/QuantForge/issues"
 Blog = "https://hieu475.github.io/"
 
 [tool.setuptools]
-packages = ["quantforge", "quantforge.runtime"]
+packages = ["quantforge", "quantforge.compiler", "quantforge.planners", "quantforge.ops", "quantforge.quantize", "quantforge.integrations",
+            "quantforge.tools", "quantforge.runtime"]
 
 [tool.setuptools.dynamic]
 version = { attr = "quantforge.__version__" }

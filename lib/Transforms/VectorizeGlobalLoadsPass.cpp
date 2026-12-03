@@ -27,7 +27,7 @@
 //      The vector load ASSUMES the memref's base address is aligned to
 //      W * sizeof(elem) bytes (<= 16): allocations from cudaMalloc / PyTorch
 //      always are; callers passing interior views must check
-//      (python/quantforge/e2e.py does).
+//      (python/quantforge/compiler/e2e.py does).
 //===----------------------------------------------------------------------===//
 
 #define DEBUG_TYPE "quantforge-vectorize-global-loads"
@@ -57,9 +57,32 @@ namespace {
 
 constexpr int64_t kMaxDivisor = 1024;
 
+static int64_t knownDivisor(Value v, int depth = 0);
+
+/// The same for an affine expression over `operands` (dims first, then symbols):
+/// constants, operands, sums and products; anything else gives 1.
+static int64_t knownDivisor(AffineExpr e, unsigned numDims, ValueRange operands,
+                            int depth) {
+  if (auto c = dyn_cast<AffineConstantExpr>(e)) {
+    int64_t v = std::abs(c.getValue());
+    return v == 0 ? kMaxDivisor : std::min<int64_t>(kMaxDivisor, v & -v);
+  }
+  if (auto d = dyn_cast<AffineDimExpr>(e))
+    return knownDivisor(operands[d.getPosition()], depth + 1);
+  if (auto s = dyn_cast<AffineSymbolExpr>(e))
+    return knownDivisor(operands[numDims + s.getPosition()], depth + 1);
+  auto bin = cast<AffineBinaryOpExpr>(e);
+  if (bin.getKind() != AffineExprKind::Add && bin.getKind() != AffineExprKind::Mul)
+    return 1;
+  int64_t a = knownDivisor(bin.getLHS(), numDims, operands, depth);
+  int64_t b = knownDivisor(bin.getRHS(), numDims, operands, depth);
+  return bin.getKind() == AffineExprKind::Add ? std::min(a, b)
+                                              : std::min<int64_t>(kMaxDivisor, a * b);
+}
+
 /// Largest power of two (<= kMaxDivisor) known to divide `v` (as an unsigned
 /// quantity). 1 when nothing is known.
-static int64_t knownDivisor(Value v, int depth = 0) {
+static int64_t knownDivisor(Value v, int depth) {
   if (depth > 12)
     return 1;
   if (auto c = getConstantIntValue(v)) {
@@ -77,6 +100,12 @@ static int64_t knownDivisor(Value v, int depth = 0) {
   Operation *def = v.getDefiningOp();
   if (!def)
     return 1;
+  // the K offset of a split-K slice is `affine.apply (s0 * K/S)`: without this the offset counts as unaligned, `GroupRowOfTile` gives up and every
+  // row of a K tile loads the scales and zero points again
+  if (auto apply = dyn_cast<affine::AffineApplyOp>(def)) {
+    AffineMap map = apply.getAffineMap();
+    return knownDivisor(map.getResult(0), map.getNumDims(), apply.getMapOperands(), depth);
+  }
   if (auto mul = dyn_cast<arith::MulIOp>(def))
     return std::min<int64_t>(kMaxDivisor,
                              knownDivisor(mul.getLhs(), depth + 1) *

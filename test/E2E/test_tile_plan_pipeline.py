@@ -13,7 +13,7 @@ import torch  # noqa: E402
 
 from test_w4a16_e2e import _require_gpu  # noqa: E402
 from test_tile_plan_narrow import _check_through_the_op  # noqa: E402
-from quantforge.e2e import W4A16Gemm, W4A16GemmF16, dequant_reference, pack_int4  # noqa: E402
+from quantforge.compiler.e2e import W4A16Gemm, W4A16GemmF16, dequant_reference, pack_int4  # noqa: E402
 
 G = 128
 DECODE = "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=1"
@@ -21,7 +21,7 @@ SKINNY = "block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 block-t
 
 
 def test_pipeline_candidates_keep_the_tile_and_vary_depth_and_k():
-    from quantforge import tile_plan
+    from quantforge.planners import tile_plan
 
     cands = tile_plan.pipeline_candidates(SKINNY, 3584)
     assert cands[0] == SKINNY and len(cands) == len(set(cands)) == 3 * len(tile_plan._PIPES)
@@ -36,7 +36,7 @@ def test_pipeline_candidates_keep_the_tile_and_vary_depth_and_k():
 
 def test_lookup_takes_the_pipeline_plan_and_the_switch_ignores_it(monkeypatch, tmp_path):
     _require_gpu()
-    from quantforge import tile_plan
+    from quantforge.planners import tile_plan
 
     cache = tmp_path / "tune.json"
     monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(cache))
@@ -59,7 +59,7 @@ def test_lookup_takes_the_pipeline_plan_and_the_switch_ignores_it(monkeypatch, t
 @pytest.mark.parametrize("confirmed", [True, False])
 def test_a_deeper_pipeline_must_win_twice(rows, confirmed, monkeypatch, tmp_path):
     _require_gpu()
-    from quantforge import tile_plan
+    from quantforge.planners import tile_plan
 
     monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
     monkeypatch.delenv("QUANTFORGE_NO_PIPE_PLAN", raising=False)
@@ -85,7 +85,7 @@ def test_a_deeper_pipeline_must_win_twice(rows, confirmed, monkeypatch, tmp_path
 
 def test_a_small_gain_is_not_taken(monkeypatch, tmp_path):
     _require_gpu()
-    from quantforge import tile_plan
+    from quantforge.planners import tile_plan
 
     monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
     monkeypatch.delenv("QUANTFORGE_NO_PIPE_PLAN", raising=False)
@@ -96,7 +96,7 @@ def test_a_small_gain_is_not_taken(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("stages,distance", [(2, 1), (3, 2), (3, 1), (1, 0)])
 def test_deeper_pipelines_of_32_rows_through_the_op(stages, distance, monkeypatch):
-    from quantforge import tile_plan
+    from quantforge.planners import tile_plan
 
     _check_through_the_op(32, 3584, 4608, tile_plan.with_pipe(SKINNY, stages, distance), monkeypatch)
 
@@ -106,8 +106,8 @@ def test_deeper_pipelines_of_32_rows_through_the_op(stages, distance, monkeypatc
 def test_deeper_pipelines_of_the_decode_tile_through_the_op(m, stages, distance, monkeypatch):
     """1..16 rows with the exact-row kernels (`valid-rows`, no padded copy) and the padded ones, with and without bias."""
     _require_gpu()
-    import quantforge.torch_ops as qt
-    from quantforge import tile_plan
+    import quantforge.ops.torch_ops as qt
+    from quantforge.planners import tile_plan
 
     K, N = 3584, 4608
     opts = tile_plan.with_pipe(DECODE, stages, distance)

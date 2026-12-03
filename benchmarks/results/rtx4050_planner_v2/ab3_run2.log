@@ -1,0 +1,144 @@
+NVIDIA GeForce RTX 4050 Laptop GPU, 20 SMs; us per call through the op, cold weights; sides: old median pipe
+
+== K=3584 N=3584   planning took old 8 s, median 8 s, pipe 18 s
+   rows  16 M=  1:  same kernels on all sides
+   rows  16 M= 16:  same kernels on all sides
+   rows  32 M= 32:  old    52.2  median    50.2  pipe    49.2   median/old 1.041x pipe/old 1.062x   Marlin    42.0 (old 0.80, median 0.84, pipe 0.85)
+           old: plain    bm=32 wm=16 wn=32 bn=128 bk=128
+        median: plain    bm=32 wm=32 wn=16 bn=64 bk=64
+          pipe: plain    bm=32 wm=32 wn=16 bn=64 bk=64
+   rows  64 M= 64:  old    70.7  median    70.7  pipe    66.6   median/old 1.000x pipe/old 1.062x   Marlin    49.3 (old 0.70, median 0.70, pipe 0.74)
+           old: plain    bm=64 wm=32 wn=32 bn=64 bk=64
+        median: plain    bm=64 wm=32 wn=32 bn=64 bk=64
+          pipe: plain    bm=64 wm=32 wn=32 bn=64 bk=64 smem-stages=3 prefetch-distance=2
+   rows 128 M=128:  same kernels on all sides
+   rows 256 M=256:  same kernels on all sides
+
+== K=18944 N=3584   planning took old 11 s, median 11 s, pipe 22 s
+   rows  16 M=  1:  same kernels on all sides
+   rows  16 M= 16:  same kernels on all sides
+   rows  32 M= 32:  same kernels on all sides
+   rows  64 M= 64:  same kernels on all sides
+   rows 128 M=128:  same kernels on all sides
+   rows 256 M=256:  same kernels on all sides
+
+== K=3584 N=37888   planning took old 12 s, median 12 s, pipe 20 s
+   rows  16 M=  1:  old   431.1  median   434.3  pipe   404.5   median/old 0.993x pipe/old 1.066x   Marlin   379.1 (old 0.88, median 0.87, pipe 0.94)
+           old: plain    bn=128 wn=16 bk=128
+        median: plain    bn=128 wn=16 bk=128
+          pipe: plain    bn=128 wn=16 bk=32
+   rows  16 M= 16:  old   440.3  median   437.2  pipe   401.4   median/old 1.007x pipe/old 1.097x   Marlin   387.1 (old 0.88, median 0.89, pipe 0.96)
+           old: plain    bn=128 wn=16 bk=128
+        median: plain    bn=128 wn=16 bk=128
+          pipe: plain    bn=128 wn=16 bk=32
+   rows  32 M= 32:  old   484.4  median   428.0  pipe   432.1   median/old 1.132x pipe/old 1.121x   Marlin   395.3 (old 0.82, median 0.92, pipe 0.91)
+           old: plain    bm=32 wm=16 wn=32 bn=128 bk=128
+        median: plain    bm=32 wm=16 wn=32 bn=128 bk=32
+          pipe: plain    bm=32 wm=16 wn=32 bn=128 bk=32
+   rows  64 M= 64:  same kernels on all sides
+   rows 128 M=128:  same kernels on all sides
+   rows 256 M=256:  same kernels on all sides
+
+== K=3584 N=4608   planning took old 7 s, median 7 s, pipe 17 s
+   rows  16 M=  1:  same kernels on all sides
+   rows  16 M= 16:  same kernels on all sides
+   rows  32 M= 32:  old    55.5  median    55.7  pipe    53.2   median/old 0.997x pipe/old 1.043x   Marlin    52.2 (old 0.94, median 0.94, pipe 0.98)
+           old: plain    bm=32 wm=16 wn=32 bn=128 bk=128
+        median: plain    bm=32 wm=16 wn=32 bn=128 bk=128
+          pipe: plain    bm=32 wm=16 wn=32 bn=128 bk=64 smem-stages=2 prefetch-distance=1
+   rows  64 M= 64:  same kernels on all sides
+   rows 128 M=128:  old   132.1  median   141.4  pipe   132.1   median/old 0.934x pipe/old 1.000x   Marlin   105.5 (old 0.80, median 0.75, pipe 0.80)
+           old: plain    bm=64 wm=32 wn=64 bn=128 bk=32
+        median: plain    bm=64 wm=32 wn=64 bn=128 bk=64
+          pipe: plain    bm=64 wm=32 wn=64 bn=128 bk=32
+   rows 256 M=256:  same kernels on all sides
+
+== K=4096 N=4096   planning took old 7 s, median 7 s, pipe 17 s
+   rows  16 M=  1:  old    52.2  median    53.2  pipe    53.2   median/old 0.981x pipe/old 0.981x   Marlin    51.3 (old 0.98, median 0.96, pipe 0.96)
+           old: plain    bn=128 wn=16 bk=128
+        median: plain    bn=128 wn=16 bk=64
+          pipe: plain    bn=128 wn=16 bk=64
+   rows  16 M= 16:  old    52.2  median    52.2  pipe    52.2   median/old 1.000x pipe/old 1.000x   Marlin    52.2 (old 1.00, median 1.00, pipe 1.00)
+           old: plain    bn=128 wn=16 bk=128
+        median: plain    bn=128 wn=16 bk=64
+          pipe: plain    bn=128 wn=16 bk=64
+   rows  32 M= 32:  old    59.4  median    59.5  pipe    55.3   median/old 0.998x pipe/old 1.074x   Marlin    53.2 (old 0.90, median 0.89, pipe 0.96)
+           old: plain    bm=32 wm=16 wn=32 bn=128 bk=128
+        median: plain    bm=32 wm=16 wn=32 bn=128 bk=128
+          pipe: plain    bm=32 wm=16 wn=32 bn=128 bk=64 smem-stages=2 prefetch-distance=1
+   rows  64 M= 64:  same kernels on all sides
+   rows 128 M=128:  same kernels on all sides
+   rows 256 M=256:  same kernels on all sides
+
+== K=4096 N=11008   planning took old 7 s, median 7 s, pipe 17 s
+   rows  16 M=  1:  same kernels on all sides
+   rows  16 M= 16:  same kernels on all sides
+   rows  32 M= 32:  same kernels on all sides
+   rows  64 M= 64:  same kernels on all sides
+   rows 128 M=128:  same kernels on all sides
+   rows 256 M=256:  same kernels on all sides
+
+== K=11008 N=4096   planning took old 8 s, median 8 s, pipe 19 s
+   rows  16 M=  1:  same kernels on all sides
+   rows  16 M= 16:  same kernels on all sides
+   rows  32 M= 32:  old   149.7  median   150.5  pipe   142.3   median/old 0.994x pipe/old 1.052x   Marlin   132.1 (old 0.88, median 0.88, pipe 0.93)
+           old: plain    bm=32 wm=16 wn=32 bn=128 bk=128
+        median: plain    bm=32 wm=16 wn=32 bn=128 bk=128
+          pipe: plain    bm=32 wm=16 wn=32 bn=128 bk=64 smem-stages=2 prefetch-distance=1
+   rows  64 M= 64:  same kernels on all sides
+   rows 128 M=128:  old   375.8  median   375.8  pipe   362.5   median/old 1.000x pipe/old 1.037x   Marlin   260.1 (old 0.69, median 0.69, pipe 0.72)
+           old: plain    bm=64 wm=64 wn=32 bn=128 bk=32
+        median: plain    bm=64 wm=64 wn=32 bn=128 bk=32
+          pipe: plain    bm=64 wm=64 wn=32 bn=128 bk=32 smem-stages=1 prefetch-distance=0
+   rows 256 M=256:  same kernels on all sides
+
+== K=1536 N=17920   planning took old 7 s, median 7 s, pipe 19 s
+   rows  16 M=  1:  same kernels on all sides
+   rows  16 M= 16:  same kernels on all sides
+   rows  32 M= 32:  same kernels on all sides
+   rows  64 M= 64:  old   115.7  median   117.0  pipe   116.7   median/old 0.989x pipe/old 0.991x   Marlin    96.3 (old 0.83, median 0.82, pipe 0.82)
+           old: plain    bm=64 wm=64 wn=32 bn=128 bk=32
+        median: plain    bm=64 wm=64 wn=16 bn=128 bk=64
+          pipe: plain    bm=64 wm=64 wn=16 bn=128 bk=64
+   rows 128 M=128:  old   209.9  median   202.8  pipe   202.8   median/old 1.035x pipe/old 1.035x   Marlin   175.1 (old 0.83, median 0.86, pipe 0.86)
+           old: plain    bm=64 wm=32 wn=64 bn=128 bk=64
+        median: plain    bm=64 wm=32 wn=64 bn=128 bk=32
+          pipe: plain    bm=64 wm=32 wn=64 bn=128 bk=32
+   rows 256 M=256:  same kernels on all sides
+
+== K=896 N=9728   planning took old 6 s, median 6 s, pipe 15 s
+   rows  16 M=  1:  old    29.7  median    30.7  pipe    28.7   median/old 0.967x pipe/old 1.036x   Marlin    29.9 (old 1.01, median 0.97, pipe 1.04)
+           old: plain    bn=128 wn=32 bk=64
+        median: plain    bn=128 wn=16 bk=128
+          pipe: plain    bn=128 wn=16 bk=128 smem-stages=1 prefetch-distance=0
+   rows  16 M= 16:  old    30.7  median    30.7  pipe    29.7   median/old 1.000x pipe/old 1.034x   Marlin    30.9 (old 1.01, median 1.01, pipe 1.04)
+           old: plain    bn=128 wn=32 bk=64
+        median: plain    bn=128 wn=16 bk=128
+          pipe: plain    bn=128 wn=16 bk=128 smem-stages=1 prefetch-distance=0
+   rows  32 M= 32:  old    31.7  median    31.7  pipe    30.8   median/old 1.000x pipe/old 1.032x   Marlin    31.7 (old 1.00, median 1.00, pipe 1.03)
+           old: plain    bm=32 wm=16 wn=32 bn=128 bk=64
+        median: plain    bm=32 wm=16 wn=32 bn=128 bk=64
+          pipe: plain    bm=32 wm=16 wn=32 bn=128 bk=32
+   rows  64 M= 64:  same kernels on all sides
+   rows 128 M=128:  same kernels on all sides
+   rows 256 M=256:  same kernels on all sides
+
+== K=4096 N=28672   planning took old 11 s, median 11 s, pipe 18 s
+   rows  16 M=  1:  same kernels on all sides
+   rows  16 M= 16:  same kernels on all sides
+   rows  32 M= 32:  old   402.4  median   375.8  pipe   375.8   median/old 1.071x pipe/old 1.071x   Marlin   340.0 (old 0.84, median 0.90, pipe 0.90)
+           old: plain    bm=32 wm=16 wn=32 bn=128 bk=128
+        median: plain    bm=32 wm=16 wn=32 bn=128 bk=32
+          pipe: plain    bm=32 wm=16 wn=32 bn=128 bk=32
+   rows  64 M= 64:  old   513.0  median   480.3  pipe   478.2   median/old 1.068x pipe/old 1.073x   Marlin   365.6 (old 0.71, median 0.76, pipe 0.76)
+           old: plain    bm=64 wm=64 wn=32 bn=128 bk=32
+        median: plain    bm=64 wm=64 wn=64 bn=128 bk=32
+          pipe: plain    bm=64 wm=64 wn=64 bn=128 bk=32
+   rows 128 M=128:  same kernels on all sides
+   rows 256 M=256:  same kernels on all sides
+
+19 cells measured, 41 with the same kernels on all sides
+median against old   : geomean speed 1.010x over 19 measured cells; 11 with other kernels: median 1.000x, worst 0.934x, best 1.132x, 5 faster and 2 slower by more than 2 %
+  pipe against old   : geomean speed 1.045x over 19 measured cells; 19 with other kernels: median 1.043x, worst 0.981x, best 1.121x, 15 faster and 0 slower by more than 2 %
+  pipe against median: geomean speed 1.035x over 19 measured cells; 11 with other kernels: median 1.062x, worst 1.032x, best 1.089x, 11 faster and 0 slower by more than 2 %
+DONE /tmp/claude-1000/-home-nguyen-quoc-hieu-QuantForge/4997748a-557c-4279-846e-90318a1f0383/scratchpad/ab3_r2.json

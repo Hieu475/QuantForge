@@ -16,7 +16,7 @@ from test_w4a16_e2e import _require_gpu  # noqa: E402
 
 def _tiny_model(fuse=False):
     transformers = pytest.importorskip("transformers")
-    import quantforge.nn as qnn
+    import quantforge.integrations.nn as qnn
 
     cfg = transformers.LlamaConfig(hidden_size=256, intermediate_size=512, num_hidden_layers=2, num_attention_heads=4,
                                    num_key_value_heads=2, vocab_size=512, max_position_embeddings=128)
@@ -28,7 +28,7 @@ def _tiny_model(fuse=False):
 
 def test_save_w4a8_writes_the_quantised_tensors_and_the_config(tmp_path):
     _require_gpu()
-    import quantforge.w4a8_checkpoint as ck
+    import quantforge.quantize.w4a8_checkpoint as ck
     from safetensors.torch import load_file
 
     m = _tiny_model()
@@ -45,7 +45,7 @@ def test_save_w4a8_writes_the_quantised_tensors_and_the_config(tmp_path):
 
 def test_save_w4a8_refuses_models_vllm_could_not_load(tmp_path):
     _require_gpu()
-    import quantforge.w4a8_checkpoint as ck
+    import quantforge.quantize.w4a8_checkpoint as ck
 
     with pytest.raises(ValueError, match="fuse=False"):
         ck.save_w4a8(_tiny_model(fuse=True), tmp_path)
@@ -58,7 +58,7 @@ def test_save_w4a8_refuses_models_vllm_could_not_load(tmp_path):
 
 def test_vllm_config_knows_checkpoints():
     pytest.importorskip("vllm")
-    import quantforge.vllm_plugin as vp
+    import quantforge.integrations.vllm_plugin as vp
 
     cfg = vp.QuantForgeW4A8Config
     assert cfg.from_config({"quant_method": "quantforge_w4a8"}).checkpoint is True
@@ -72,7 +72,7 @@ def test_vllm_loads_a_w4a8_checkpoint_and_matches_the_huggingface_logits(tmp_pat
     pytest.importorskip("vllm")
     import subprocess
 
-    import quantforge.w4a8_checkpoint as ck
+    import quantforge.quantize.w4a8_checkpoint as ck
 
     m = _tiny_model()
     ck.save_w4a8(m, tmp_path)

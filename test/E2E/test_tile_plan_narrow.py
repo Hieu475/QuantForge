@@ -10,13 +10,13 @@ import pytest  # noqa: E402
 import torch  # noqa: E402
 
 from test_w4a16_e2e import _require_gpu  # noqa: E402
-from quantforge.e2e import W4A16Gemm, W4A16GemmF16, dequant_reference, pack_int4  # noqa: E402
+from quantforge.compiler.e2e import W4A16Gemm, W4A16GemmF16, dequant_reference, pack_int4  # noqa: E402
 
 K, N, G = 1536, 1536, 128
 
 
 def _narrow(rows):
-    from quantforge import tile_plan
+    from quantforge.planners import tile_plan
 
     return [tile_plan._opts_narrow(*c) for c in tile_plan._narrow_candidates(rows)]
 
@@ -29,8 +29,8 @@ def test_narrow_candidate_through_the_op(rows, index, monkeypatch):
 def _check_through_the_op(rows, K, N, opts, monkeypatch):
     """f16-store kernel (with and without bias), the f32 overwrite path with SiLU and SwiGLU, through the registered torch op."""
     _require_gpu()
-    import quantforge.torch_ops as qt
-    from quantforge import tile_plan
+    import quantforge.ops.torch_ops as qt
+    from quantforge.planners import tile_plan
 
     built = []                                       # the options of every kernel the op builds (the C++ runtime asks Python for them)
     for cls in (W4A16Gemm, W4A16GemmF16):
@@ -70,7 +70,7 @@ def _check_through_the_op(rows, K, N, opts, monkeypatch):
 
 def test_underfilled_depends_on_the_sm_count(monkeypatch):
     _require_gpu()
-    from quantforge import tile_plan
+    from quantforge.planners import tile_plan
 
     class Props:
         multi_processor_count = 82
@@ -92,7 +92,7 @@ def test_the_rule_is_timed_with_its_padded_rows(rows, monkeypatch, tmp_path):
     """N >= 20000: the rule is the 128-row tile, which the op pads to 256 rows here. The planner used to build it without padding, got no time for it
     and took any candidate, also a slower one. With every kernel "equally fast" it must keep the rule."""
     _require_gpu()
-    from quantforge import autotune, tile_plan
+    from quantforge.planners import autotune, tile_plan
 
     monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
     monkeypatch.delenv("QUANTFORGE_NO_TILE_PLAN", raising=False)
@@ -117,7 +117,7 @@ def test_the_rule_is_timed_with_its_padded_rows(rows, monkeypatch, tmp_path):
 def test_slow_first_timings_do_not_decide_the_plan(monkeypatch, tmp_path):
     """RTX 3090: the first two timings of a process read ~10 % slow. Here the rule and the first candidate, the really fastest one, get such readings."""
     _require_gpu()
-    from quantforge import autotune, tile_plan
+    from quantforge.planners import autotune, tile_plan
 
     monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
     monkeypatch.delenv("QUANTFORGE_NO_TILE_PLAN", raising=False)
@@ -152,7 +152,7 @@ def test_slow_first_timings_do_not_decide_the_plan(monkeypatch, tmp_path):
 
 def test_atomic_limits_grow_with_the_sm_count(monkeypatch):
     _require_gpu()
-    from quantforge import atomic_plan
+    from quantforge.planners import atomic_plan
 
     class Props:
         multi_processor_count = 20
@@ -172,9 +172,9 @@ def test_atomic_limits_grow_with_the_sm_count(monkeypatch):
 def test_atomic_plan_of_a_wide_layer_through_the_op(rows, kk, split, tile, monkeypatch, tmp_path):
     """N = 3584 (beyond the 20-SM limits) with the many-block grids of a large GPU: the op takes the cached split-K plan and is correct."""
     _require_gpu()
-    import quantforge.torch_ops as qt
-    from quantforge import atomic_plan, autotune, tile_plan
-    from quantforge.e2e import W4A16GemmAtomic
+    import quantforge.ops.torch_ops as qt
+    from quantforge.planners import atomic_plan, autotune, tile_plan
+    from quantforge.compiler.e2e import W4A16GemmAtomic
 
     if not qt.CPP_RUNTIME:
         pytest.skip("the split-K path is in the C++ runtime")
@@ -219,7 +219,7 @@ def test_atomic_plan_of_a_wide_layer_through_the_op(rows, kk, split, tile, monke
                                        (256, (64, 32, 64, 64))])
 def test_wide_candidate_through_the_op(rows, tile, monkeypatch):
     """N >= 20000 with a 32- / 64-row tile instead of the 128-row rule: correct in the kernels the op builds."""
-    from quantforge import tile_plan
+    from quantforge.planners import tile_plan
 
     bm, wm, wn, bk = tile
     assert tile in (tile_plan._MID_BM32 + tile_plan._MID_BM64)
@@ -234,9 +234,9 @@ def test_split_k_above_64_rows_through_the_op(m, bucket, split, tile, monkeypatc
     """The C++ op takes the cached split-K plan of the row bucket (zeroed buffer, atomic kernel, conversion + bias) and is correct, also when the rows
     are padded to the bucket."""
     _require_gpu()
-    import quantforge.torch_ops as qt
-    from quantforge import atomic_plan, autotune, tile_plan
-    from quantforge.e2e import W4A16GemmAtomic
+    import quantforge.ops.torch_ops as qt
+    from quantforge.planners import atomic_plan, autotune, tile_plan
+    from quantforge.compiler.e2e import W4A16GemmAtomic
 
     if not qt.CPP_RUNTIME:
         pytest.skip("the split-K path is in the C++ runtime")
@@ -279,7 +279,7 @@ def test_split_k_above_64_rows_through_the_op(m, bucket, split, tile, monkeypatc
 
 def test_split_k_of_mid_rows_is_for_long_k_only(monkeypatch, tmp_path):
     _require_gpu()
-    from quantforge import atomic_plan, autotune, tile_plan
+    from quantforge.planners import atomic_plan, autotune, tile_plan
 
     monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
     monkeypatch.delenv("QUANTFORGE_NO_ATOMIC", raising=False)
@@ -294,10 +294,31 @@ def test_split_k_of_mid_rows_is_for_long_k_only(monkeypatch, tmp_path):
     assert atomic_plan.plan_atomic(18944, 3584, G, rows=384, measure=False) is None
 
 
+@pytest.mark.parametrize("sms,N,eligible", [(82, 3584, True), (82, 4608, True), (82, 5248, False), (82, 37888, False), (20, 1536, False), (20, 3584, False)])
+def test_split_k_of_16_rows_beyond_long_k_needs_idle_sms_on_a_large_gpu(sms, N, eligible, monkeypatch, tmp_path):
+    _require_gpu()
+    from types import SimpleNamespace
+
+    from quantforge.planners import atomic_plan, autotune, tile_plan
+
+    monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
+    monkeypatch.delenv("QUANTFORGE_NO_ATOMIC", raising=False)
+    monkeypatch.delenv("QUANTFORGE_NO_NARROW_SPLIT", raising=False)
+    monkeypatch.setattr(autotune, "_pack_plans", dict)
+    gpu = tile_plan._gpu()
+    K = 3584                                                                      # K < 2.5 N for every N above 1433
+    autotune._store({f"atomic{atomic_plan._KEY_VERSION}|{gpu}|g{G}|K{K}|N{N}": "4|some-opts"})
+    fake = SimpleNamespace(multi_processor_count=sms, name=torch.cuda.get_device_properties(0).name)      # the cache key carries the GPU name
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_: fake)
+    assert atomic_plan.plan_atomic(K, N, G, rows=16, measure=False) == ((4, "some-opts") if eligible else None)
+    monkeypatch.setenv("QUANTFORGE_NO_NARROW_SPLIT", "1")                         # the off switch also hides a cached plan: the A side of an A/B
+    assert atomic_plan.plan_atomic(K, N, G, rows=16, measure=False) is None
+
+
 @pytest.mark.parametrize("sms,planned", [(82, True), (20, False)])
 def test_preplan_covers_the_padded_rule_on_a_large_gpu(sms, planned, monkeypatch):
     _require_gpu()
-    from quantforge import atomic_plan, tile_plan
+    from quantforge.planners import atomic_plan, tile_plan
 
     class Props:
         multi_processor_count = sms
@@ -317,7 +338,7 @@ def test_preplan_covers_the_padded_rule_on_a_large_gpu(sms, planned, monkeypatch
 def test_plans_of_a_padded_rule_do_not_come_from_the_old_keys(monkeypatch, tmp_path):
     """Plans of N >= 20000 cached before the rule was timed with its padded rows can be slower than the rule."""
     _require_gpu()
-    from quantforge import autotune, tile_plan
+    from quantforge.planners import autotune, tile_plan
 
     monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
     monkeypatch.delenv("QUANTFORGE_NO_TILE_PLAN", raising=False)
@@ -335,7 +356,7 @@ def test_plans_of_a_padded_rule_do_not_come_from_the_old_keys(monkeypatch, tmp_p
 
 def test_lookup_prefers_the_narrow_plan_and_keeps_older_plans(monkeypatch, tmp_path):
     _require_gpu()
-    from quantforge import autotune, tile_plan
+    from quantforge.planners import autotune, tile_plan
 
     monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
     monkeypatch.delenv("QUANTFORGE_NO_TILE_PLAN", raising=False)

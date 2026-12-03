@@ -1,0 +1,29 @@
+NVIDIA GeForce RTX 3090, 82 SMs; us per call through the op, cold weights
+
+== 16-row class, K=18944 N=3584: 58 schedules measured, 0 not counted
+       M=1 op  kernel   M=16 op  kernel   schedule
+         48.1              50.2           Marlin
+         80.9    78.8      80.9    78.8   today's plan
+         80.9    78.8      80.9    78.8   split  4 bn=64 wn=16 bk=128 smem-stages=3 prefetch-distance=1
+         80.9    78.8      80.9    77.8   split  4 bn=64 wn=16 bk=128
+         84.0    80.9      85.0    81.9   split  4 bn=64 wn=16 bk=128 smem-stages=1 prefetch-distance=0
+        111.6   112.6     110.6   111.6   plain    bn=64 wn=16 bk=128 smem-stages=2 prefetch-distance=1
+        129.0   129.0     121.9   121.9   plain    bn=32 wn=8 bk=128 smem-stages=3 prefetch-distance=1
+        126.0   124.9     126.0   126.0   plain    bn=32 wn=16 bk=128 smem-stages=2 prefetch-distance=1
+   best split against today's plan  M=1: 1.00x (Marlin/best 0.59, today 0.59)  M=16: 1.00x (Marlin/best 0.62, today 0.62)
+   best plain against today's plan  M=1: 0.72x (Marlin/best 0.43, today 0.59)  M=16: 0.73x (Marlin/best 0.45, today 0.62)
+
+== 32-row class, K=18944 N=3584: 58 schedules measured, 0 not counted
+      M=32 op  kernel   schedule
+         81.9           Marlin
+        106.5   104.4   split  4 bm=32 wm=32 wn=16 bn=64 bk=128 smem-stages=3 prefetch-distance=1
+        107.5   104.4   today's plan
+        107.5   105.5   split  4 bm=32 wm=32 wn=16 bn=64 bk=128
+        107.5   105.5   split  4 bm=32 wm=32 wn=16 bn=64 bk=128 smem-stages=2 prefetch-distance=1
+        153.6   153.6   plain    bm=32 wm=16 wn=16 bn=32 bk=128
+        153.6   154.6   plain    bm=32 wm=16 wn=16 bn=32 bk=128 smem-stages=3 prefetch-distance=1
+        157.7   156.7   plain    bm=32 wm=16 wn=16 bn=32 bk=128 smem-stages=2 prefetch-distance=1
+   best split against today's plan  M=32: 1.01x (Marlin/best 0.77, today 0.76)
+   best plain against today's plan  M=32: 0.70x (Marlin/best 0.53, today 0.76)
+
+DONE results/planner_v2/probe_18944x3584.json

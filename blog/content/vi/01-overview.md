@@ -118,7 +118,7 @@ Marlin có phải là thước đo công bằng duy nhất? Cùng phương pháp
 
 ## Kết quả: toàn bộ model
 
-Kernel chỉ hữu ích nếu một model thật chạy đúng và nhanh hơn. `quantforge.nn.quantize_model` thay các layer `nn.Linear` của bất kỳ causal LM Hugging Face nào, gộp các phép chiếu q/k/v thành một GEMM và các phép chiếu gate/up của MLP SiLU-gated thành một GEMM với epilogue gộp `silu(gate) * up`. Bảng là decode batch 1 với CUDA graph, perplexity trên toàn bộ tập test Wikitext-2 (dòng Phi: chỉ 8 cửa sổ đầu), INT4 round-to-nearest đơn giản (group 128) với head INT8.
+Kernel chỉ hữu ích nếu một model thật chạy đúng và nhanh hơn. `quantforge.integrations.nn.quantize_model` thay các layer `nn.Linear` của bất kỳ causal LM Hugging Face nào, gộp các phép chiếu q/k/v thành một GEMM và các phép chiếu gate/up của MLP SiLU-gated thành một GEMM với epilogue gộp `silu(gate) * up`. Bảng là decode batch 1 với CUDA graph, perplexity trên toàn bộ tập test Wikitext-2 (dòng Phi: chỉ 8 cửa sổ đầu), INT4 round-to-nearest đơn giản (group 128) với head INT8.
 
 {{chart:e2e_speed}}
 
@@ -165,7 +165,7 @@ Số tốc độ vô giá trị nếu kernel sai tinh vi, nên dự án dựa nh
 ## Cách dùng
 
 ```python
-import torch, quantforge.nn as qnn
+import torch, quantforge.integrations.nn as qnn
 from transformers import AutoModelForCausalLM
 
 model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2.5-1.5B-Instruct", dtype=torch.float16)

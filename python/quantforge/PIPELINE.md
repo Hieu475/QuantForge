@@ -5,7 +5,7 @@ quantforge-opt in.mlir --quantforge-gpu-pipeline='chip=sm_80' -o lowered.mlir
 ```
 
 Input: tensor-level IR with `qf.unpack` / `qf.dequant` / `linalg.matmul`
-(see `python/quantforge/e2e.py::w4a16_gemm_ir`). `qf.dequant` takes per-tensor
+(see `python/quantforge/compiler/e2e.py::w4a16_gemm_ir`). `qf.dequant` takes per-tensor
 (rank-0) **or group-wise** scale / zero point (`tensor<K/G x N>` against a
 `tensor<K x N>` weight; the group extent must divide K). `qf.unpack` may be
 omitted: `qf.dequant` of an `i8` `[K, N]` tensor is the W8A16 kernel. Output: LLVM-dialect module with
@@ -38,16 +38,21 @@ the kernel(s) embedded as `gpu.binary` (PTX) and a host function +
 | `decode` | false | skinny-M schedule (M ≤ 16): 16×64 block tile, 16×16 warp tile, K tile 128, 1 stage; explicitly given tile/stage options still win. M a multiple of 16, N of 64 (pad with `pad=True`) |
 | `block-tile-m`, `block-tile-n` | 128, 128 | C tile per thread block (multiples of the warp tile; M, N must be multiples) |
 | `vectorize-loads` | true | merge the per-element global loads of the fused dequantisation (packed bytes, group-wise scale / zero point) into 16-byte vector loads. **Assumes the weight / scale / zero-point buffers are 16-byte aligned** (the Python harness checks) |
-| `accumulate` | true | `true`: `C += A @ W` (accumulators start from C: bias / residual by initialisation). `false`: `C = A @ W`: `quantforge-overwrite-output` zeroes the initial accumulator loads (only loads that feed `vector.insert` chains, never the loop-carried look-ahead registers), so the caller need not zero the output and no read of C happens. Tensor Core + `hoist-acc` path only |
+| `accumulate` | true | `true`: `C += A @ W` (accumulators start from C: bias / residual by initialisation). `false`: `C = A @ W`: `quantforge-overwrite-output` zeroes the initial accumulator loads (only loads that feed `vector.insert` chains, never the loop-carried look-ahead registers), so the caller need not zero the output and no read of C happens. Tensor Core path with `hoist-acc` and `register-tile` only (rejected otherwise, see below the table) |
 | `epilogue` | none | `none` \| `relu` \| `silu` \| `gelu` \| `swiglu`: `quantforge-fuse-epilogue` applies the activation to the f32 accumulator fragments right before their store, `out = act(out_init + A @ W)`. silu / gelu use the PTX `ex2.approx.ftz.f32` (inline asm: `convert-gpu-to-nvvm` rejects `llvm.intr.exp2` and there is no libdevice); gelu is the tanh form written as `x * sigmoid(2c (x + 0.044715 x^3))`. f32 accumulators only. `swiglu`: gate and up weights interleaved by column (`quant.interleave_gate_up`), so the two columns of each MMA accumulator pair a thread holds are (gate_j, up_j); the store becomes `C[r, c/2] = silu(v0) * v1` into the root output memref (subview chain folded), output half as wide; implies `accumulate=false` (the pair is written where another block may still read it) |
 | `prefetch-distance` | 0 | `quantforge-prefetch-weight-loads`: issue the weight loads (packed bytes, scale, zero point) of the K loop this many tiles ahead, carried in registers through `iter_args` (~14 regs / thread / tile). Bit-identical results. Measured (decode, group-wise): 1 → −19 % on K ≫ N (1 × 11008 × 4096: 196 → 158 µs), neutral on 4096², ≥ 2 never helps; the autotuner tries distance 1. Needs `vectorize-loads` |
 | `smem-stages` | 2 | K-loop buffering: 2 = prefetch tile i+1 while computing tile i; 1 = copy, wait, compute. Falls back to 1 if the buffers exceed 48 KiB |
-| `register-tile` | true | Tensor Core only: unroll the warp's m16×n8 loops and keep its whole 64×64 accumulator in registers across the K loop |
+| `register-tile` | true | Tensor Core only: unroll the warp's m16×n8 loops and keep its whole 64×64 accumulator in registers across the K loop. Required by `accumulate=false` and by every `epilogue` but `atomic-add` |
 | `hoist-acc` | true | accumulator tile lives in registers across the innermost K loop |
 | `smem-pad` | 8 | row padding (elements) of shared tiles — removes ldmatrix bank conflicts |
 | `block-tile-k` | 32 | K extent of the shared tiles |
 | `warp-tile-m`, `warp-tile-n` | 64, 64 | C tile per warp (block is 128×128) |
 | `sink-index` | true | sink index constants into `gpu.launch` before outlining (Tensor Core path only, see below) |
+
+**Outputs that are final only after the K loop.** Every activation (`epilogue`), the converting stores (`int8-dequant`, `f16-store`) and `accumulate=false` are right only when the
+accumulator stays in registers across the whole K loop: `tensor-core`, `threads`, `smem`, `hoist-acc` and `register-tile` all on. Without that the kernel reads and writes C in every
+K iteration, so an activation would be applied each time and an overwritten C would keep the last K tile only. The pipeline rejects those combinations. (`atomic-add` adds the part of
+each iteration and is exact without `register-tile`; a plain `C += A @ W` is exact with any of these options.)
 
 ## Performance (RTX 4050 Laptop, sm_89, f32 accumulate, best of N)
 
@@ -68,7 +73,7 @@ the K loop (×3.4), vector/`cp.async` tile copies (×1.2–1.3), double bufferin
 
 ## Measured against Marlin
 
-See README.md / `benchmarks/compare_marlin.py`: 0.7–0.9× Marlin's speed on the RTX 4050
+See README.md / `benchmarks/ops/compare_marlin.py`: 0.7–0.9× Marlin's speed on the RTX 4050
 (group size 128), 2–2.5× faster than a pre-dequantised fp16 cuBLAS GEMM at decode.
 The vectorised scale / zero-point / packed-weight loads (`vectorize-loads`) took the
 group-wise decode kernel from 118 to 83 µs (1 × 4096 × 4096, warm L2) and the group-wise
@@ -188,14 +193,14 @@ uses parameter `[k / G, n]`. The fused kernel recomputes the dequantisation whil
 staging the B tile, so the scale / zero point of a thread's 8 columns are one
 16-byte + one 8-byte load per work item (`vectorize-loads`). Cost relative to
 per-tensor parameters at 4096³: ~12 % (2048³: ~10 %), decode ~15–20 %.
-Checkpoints in AWQ / GPTQ layout are repacked by `quantforge.quant.from_awq` /
+Checkpoints in AWQ / GPTQ layout are repacked by `quantforge.quantize.quant.from_awq` /
 `from_gptq`; act-order (`desc_act`) GPTQ goes through `quant.from_gptq_act_order`, which permutes the rows offline and returns the activation permutation (`perm=` in the torch op).
 
 ## Decode (M ≤ 16)
 
 `decode=true` keeps one 16-row tile per block and spreads the N dimension over
 blocks (64 columns each), so a single read of the INT4 weights is the whole cost:
-the kernel is bandwidth-bound. `python/quantforge/autotune.py` searches tile /
+the kernel is bandwidth-bound. `python/quantforge/planners/autotune.py` searches tile /
 stage options per shape and caches the winner. Split-K was not needed for the
 shapes measured (4096 × 4096..11008); K ≫ N (e.g. 11008 × 4096) leaves only 64
 blocks and is the case where it would help.
@@ -222,7 +227,7 @@ blocks and is the case where it would help.
 ```
 lit test/Transforms                       # QUANTFORGE_BUILD_DIR=<build>, FILECHECK=FileCheck-18
 python test/E2E/test_w4a16_e2e.py         # runs on the GPU, compares with PyTorch
-python python/quantforge/benchmark.py 2048
+python python/quantforge/tools/benchmark.py 2048
 ```
 
 ## Runtime (host side)
@@ -324,7 +329,7 @@ Unlike K-folding it needs no second copy of the weights and serves every row cou
 `i8 x i8 -> i32` goes through the same pipeline as the W4A16 kernels (`linalg.matmul_transpose_b`, B as `[N, K]`: `ldmatrix` cannot transpose 8-bit data). What it needed:
 `FoldExtSIIntoContract` in `quantforge-vectorization` (the vectorised matmul is `contract(extsi a, extsi b, acc)`; LLVM 18 folds only `extf`), the pipeline option `thread-tile-k` (32 selects
 `mma.m16n8k32`; 16 would give `m16n8k16`, which is no faster than f16), `smem-pad=16` (a row of an int8 tile must stay 16-byte aligned for `ldmatrix`) and i32 support in `quantforge-overwrite-output`.
-Schedule: `quantforge.e2e.INT8_GEMM_OPTS` (best of 129 exact combinations). `SharedMemoryPromotionPass::isTileSizedSubview` recognises operand tiles by shape (`[M-tile x K]`, `[K x N-tile]`); a transposed B is
+Schedule: `quantforge.compiler.e2e.INT8_GEMM_OPTS` (best of 129 exact combinations). `SharedMemoryPromotionPass::isTileSizedSubview` recognises operand tiles by shape (`[M-tile x K]`, `[K x N-tile]`); a transposed B is
 `[N-tile x K]` and used to be found only when block N happened to equal block M / warp M, otherwise the *warp* tile was promoted into a buffer shared by all warps (wrong results for 48 of 180 combinations);
 `[N-tile x K]` is accepted now, and `test/E2E/test_int8_gemm.py` covers the combinations that failed.
 
@@ -342,7 +347,7 @@ INT4 weights with INT8 activations need no new pass: the program is a `linalg.ge
 (all `i8` arithmetic; the packed byte, scale and zero point are read with `tensor.extract` at `k divui 2` / `k divui 128`, **not** through affine maps with `floordiv`: those expand to signed floor-division sequences that `quantforge-simplify-index-math` cannot fold, so the byte loads stayed scalar `ld.global.u8` (80 per tile instead of 16 `ld.global.u32`; -7 % time)) followed by the `matmul_transpose_b` and the `int8-dequant` generic above. After bufferisation the producer is a standalone elementwise kernel writing an `[N x K]` int8 buffer, and the existing
 `quantforge-fuse-producer-into-loads` pass (it is not specific to `qf.dequant`: any store whose backward slice is pure and reads only inputs) recomputes it at the loads that stage the B tile and deletes the kernel and the buffer,
 so the 4-bit weights are the only weight traffic and the whole GEMM + dequantisation is one kernel (`w4a8_gemm_dq`, 1 launch in the profiler). The accumulation is int32 over all of K: the group scale is an *integer* and is folded
-into the int8 weight before the `mma`, the only float scale is per output channel and lives in the epilogue (QServe's progressive quantisation). `quantforge.quant.w4a8_quantize` picks (gs, zp) per group by minimum squared error among the
+into the int8 weight before the `mma`, the only float scale is per output channel and lives in the epilogue (QServe's progressive quantisation). `quantforge.quantize.quant.w4a8_quantize` picks (gs, zp) per group by minimum squared error among the
 pairs for which `(q - zp) * gs` stays inside int8, because the kernel's 8-bit arithmetic wraps. Cost: the dequantisation (and, per row block, its repetition) is ALU work in the main loop, 50-58 TOPS against 59-72 for the int8 kernel (ncu: 3.7x the instructions of the int8 kernel, issue-bound; the 8-bit arithmetic is still done in 16-bit registers and re-packed with `bfi`: a SWAR form on the loaded 32-bit word, as `quantforge-vectorize-dequant` does for the f16 path, is the next step and would be worth about 3 % of whole-model prefill).
 
 ### Packed W4A8 dequantisation (`quantforge-vectorize-dequant`, `pack_k8` layout)

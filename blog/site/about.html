@@ -18,7 +18,7 @@
 <ul>
 <li>A <code>qf</code> MLIR dialect (<code>qf.unpack</code>, <code>qf.dequant</code>) and about twenty passes that lower a quantised matmul to PTX: tiling, shared-memory promotion with <code>cp.async</code> pipelines, fusion of the dequantisation into the weight loads, vectorised loads, packed <code>f16x2</code> dequantisation, register-resident accumulators, <code>mma.sync</code> Tensor Core lowering, weight prefetch, fused epilogues.</li>
 <li>A PyTorch custom op (<code>quantforge::w4a16_gemm</code>) with a C++ dispatcher hot path, works under <code>torch.compile</code> and CUDA graphs.</li>
-<li><code>quantforge.nn</code> / <code>quantforge.gptq</code>: quantise any Hugging Face causal LM (RTN or GPTQ) or load real AWQ / GPTQ checkpoints.</li>
+<li><code>quantforge.integrations.nn</code> / <code>quantforge.quantize.gptq</code>: quantise any Hugging Face causal LM (RTN or GPTQ) or load real AWQ / GPTQ checkpoints.</li>
 <li>37 FileCheck tests, about 70 GPU end-to-end tests, and a <code>compute-sanitizer</code> (memcheck + racecheck) script that runs 54 pipeline variants.</li>
 </ul>
 <h2 id="how-to-read-the-numbers">How to read the numbers<a class="headerlink" href="#how-to-read-the-numbers" title="Permanent link">#</a></h2>

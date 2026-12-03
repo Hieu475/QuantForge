@@ -24,12 +24,12 @@
 </div>
 </details><h2 id="performance-snapshot">Performance snapshot<a class="headerlink" href="#performance-snapshot" title="Permanent link">#</a></h2>
 <p>RTX 4050 Laptop (sm_89, 20 SMs, ~192 GB/s), f32 accumulate, group size 128 for the
-Marlin comparison. Reproduce with <code>benchmarks/compare_marlin.py</code> and
-<code>python/quantforge/benchmark.py</code>.</p>
+Marlin comparison. Reproduce with <code>benchmarks/ops/compare_marlin.py</code> and
+<code>python/quantforge/tools/benchmark.py</code>.</p>
 <p><strong>vs. Marlin</strong> (vLLM 0.25.1's hand-written W4A16 kernel; same INT4 weights and scales;
 device kernel time from the CUPTI trace, L2 flushed before every call so the weights
 come from DRAM; kernels timed in interleaved rounds after a GPU warm-up (laptop clocks drift ±30 % otherwise); QuantForge autotuned per shape;
-<a href="https://github.com/Hieu475/QuantForge/blob/main/benchmarks/marlin_rtx4050_sm89.json"><code>benchmarks/marlin_rtx4050_sm89.json</code></a>):</p>
+<a href="https://github.com/Hieu475/QuantForge/blob/main/benchmarks/baselines/marlin_rtx4050_sm89.json"><code>benchmarks/baselines/marlin_rtx4050_sm89.json</code></a>):</p>
 <table>
 <thead>
 <tr>
@@ -142,7 +142,7 @@ come from DRAM; kernels timed in interleaved rounds after a GPU warm-up (laptop 
 </tbody>
 </table>
 <h3 id="against-other-kernels-gemlite-bitsandbytes">Against other kernels (gemlite, bitsandbytes)<a class="headerlink" href="#against-other-kernels-gemlite-bitsandbytes" title="Permanent link">#</a></h3>
-<p>Same method as above (<code>benchmarks/compare_baselines.py</code>, <a href="https://github.com/Hieu475/QuantForge/blob/main/benchmarks/compare_baselines_rtx4050_sm89.json"><code>benchmarks/compare_baselines_rtx4050_sm89.json</code></a>),
+<p>Same method as above (<code>benchmarks/ops/compare_baselines.py</code>, <a href="https://github.com/Hieu475/QuantForge/blob/main/benchmarks/baselines/compare_baselines_rtx4050_sm89.json"><code>benchmarks/baselines/compare_baselines_rtx4050_sm89.json</code></a>),
 kernel time in µs, the fastest of the three INT4 kernels in bold. gemlite is a Triton W4A16 kernel (0.6.0, its own autotuner,
 same INT4 weights and scales); bitsandbytes uses its NF4 code book on the same fp16 matrix (a different quantiser, listed for speed
 only); cuBLAS reads the pre-dequantised fp16 weights (4× the bytes).</p>
@@ -253,7 +253,7 @@ only); cuBLAS reads the pre-dequantised fp16 weights (4× the bytes).</p>
 the fastest kernel from M = 32 up. The Triton kernel's strength is its autotuned decode path; its prefill kernel is ~15 % slower than
 QuantForge's.</p>
 <h3 id="end-to-end-against-vllm">End to end against vLLM<a class="headerlink" href="#end-to-end-against-vllm" title="Permanent link">#</a></h3>
-<p>vLLM 0.25.1 (offline engine, CUDA graphs, one request, 256 new tokens, best of 3; <code>benchmarks/vllm_e2e.py</code>) on Qwen2.5-0.5B-Instruct:
+<p>vLLM 0.25.1 (offline engine, CUDA graphs, one request, 256 new tokens, best of 3; <code>benchmarks/vllm/vllm_e2e.py</code>) on Qwen2.5-0.5B-Instruct:
 fp16 <strong>165 tokens/s</strong>, the official GPTQ-Int4 checkpoint with Marlin kernels <strong>310 tokens/s</strong> (1.88× faster). QuantForge inside a plain
 Hugging Face model with a static cache and a CUDA graph: fp16 129, INT4 (+ INT8 head) 209 tokens/s (1.62×), 226 with
 <code>torch.compile</code> (1.75×). In absolute terms vLLM is faster, because its model implementation is fully fused (norms, rotary, residuals,
@@ -272,8 +272,8 @@ compute-bound kernel is ~25 % slower than cuBLAS fp16 with group-wise parameters
 harness on the very commit that recorded it gives 50.2 µs (0.99×). With the current method the kernel is on the DRAM
 limit: <code>ncu</code> (<code>dram__bytes_read</code>, caches flushed) shows 9.2 MB read from DRAM for the 8.65 MB of weights and scales, i.e.
 ~184 GB/s at 50 µs, and a 1 GB flush instead of the 256 MB one changes neither kernel's time (50.3 µs both).
-The table above was regenerated in one run (<code>benchmarks/compare_marlin.py --autotune</code>, interleaved rounds);
-<code>benchmarks/l2_residency_check.py</code> reproduces the flush and DRAM-byte checks.</p>
+The table above was regenerated in one run (<code>benchmarks/ops/compare_marlin.py --autotune</code>, interleaved rounds);
+<code>benchmarks/ops/l2_residency_check.py</code> reproduces the flush and DRAM-byte checks.</p>
 </blockquote>
 <p>Without group-wise parameters (per-tensor scale), TFLOP/s, 4096³: 36.9 (cuBLAS fp16
 43.6); 1 × 4096 × 4096 decode: ~49 µs with the weights L2-resident (the kernel is latency-bound there, 3.7× faster than cuBLAS). Numbers from a

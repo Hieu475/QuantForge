@@ -1,0 +1,10 @@
+NVIDIA GeForce RTX 3090, 82 SMs
+M=16 K=3584 N=4608 group 128
+  KS= 1 blocks= 72: cold    50.2 us, warm    47.8 us (173 GB/s of INT4 weights)
+  KS= 2 blocks=144: cold    28.7 us, warm    26.3 us (314 GB/s of INT4 weights)
+    verify: max|err| = 0.00025 (max|ref| = 75.68)  OK
+  KS= 4 blocks=288: cold    19.5 us, warm    17.6 us (469 GB/s of INT4 weights)
+  KS= 7 blocks=504: cold    19.5 us, warm    17.6 us (470 GB/s of INT4 weights)
+  KS=14 blocks=1008: cold    20.5 us, warm    18.6 us (443 GB/s of INT4 weights)
+  KS=28 blocks=2016: cold    23.6 us, warm    21.3 us (388 GB/s of INT4 weights)
+  KS=4 warm: A stages2 16.1  stages4 17.2  | B prefetch PF2 18.7  PF8 17.2 us

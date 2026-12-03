@@ -17,7 +17,7 @@ OTHER_FORMATS = [("Qwen/Qwen2.5-0.5B-Instruct-AWQ", "awq_marlin"), ("Qwen/Qwen2.
 
 def test_quantforge_quantization_method_is_registered():
     pytest.importorskip("vllm")
-    import quantforge.vllm_plugin as vp
+    import quantforge.integrations.vllm_plugin as vp
     from vllm.model_executor.layers.quantization import get_quantization_config
     from vllm.model_executor.layers.quantization.auto_gptq import AutoGPTQConfig
 
@@ -31,7 +31,7 @@ def test_quantforge_quantization_method_is_registered():
 
 def test_config_reads_gptq_8bit_and_awq_checkpoints():
     pytest.importorskip("vllm")
-    import quantforge.vllm_plugin as vp
+    import quantforge.integrations.vllm_plugin as vp
 
     cfg = vp.QuantForgeConfig
     assert cfg.override_quantization_method({"quant_method": "awq"}, "quantforge") == "quantforge"
@@ -72,7 +72,7 @@ def test_register_never_raises_even_without_a_usable_vllm(monkeypatch):
     """vLLM calls the entry point on every start: with a missing or too old vLLM it may only warn."""
     import warnings
 
-    import quantforge.vllm_plugin as vp
+    import quantforge.integrations.vllm_plugin as vp
 
     monkeypatch.setattr(vp, "HAVE_VLLM", False)
     monkeypatch.setattr(vp, "_IMPORT_ERROR", ImportError("cannot import name 'AutoGPTQConfig'"), raising=False)

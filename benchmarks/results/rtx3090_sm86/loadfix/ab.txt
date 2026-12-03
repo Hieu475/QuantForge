@@ -1,0 +1,22 @@
+NVIDIA GeForce RTX 3090, 82 SMs; cold weights; us through the op
+ 18944x 3584 rows=  1 split ld.global O/N  48/ 20 | O    79.9 N    66.6 | N against O 1.200x + | A/A 1.000x =
+ 18944x 3584 rows= 16 split ld.global O/N  48/ 20 | O    80.9 N    68.6 | N against O 1.179x + | A/A 1.000x =
+ 18944x 3584 rows= 32 split ld.global O/N  48/ 20 | O   106.5 N    97.3 | N against O 1.095x + | A/A 1.000x =
+ 18944x 3584 rows= 64 split ld.global O/N  24/ 12 | O   169.0 N   170.0 | N against O 0.994x = | A/A 1.000x =
+ 18944x 3584 rows=128 split ld.global O/N  24/ 12 | O   321.5 N   303.1 | N against O 1.061x + | A/A 1.000x =
+  3584x 3584 rows=  1 plain ld.global O/N  30/ 30 | O    25.6 N    25.6 | N against O 1.000x = | A/A 1.000x =
+  3584x 3584 rows= 16 plain ld.global O/N  30/ 30 | O    25.6 N    25.6 | N against O 1.000x = | A/A 1.000x =
+  3584x 3584 rows= 32 split ld.global O/N  48/ 20 | O    28.7 N    26.6 | N against O 1.077x + | A/A 1.000x =
+  3584x 3584 rows= 64 split ld.global O/N  12/  8 | O    42.0 N    43.0 | N against O 0.976x = | A/A 0.977x =
+  3584x 3584 rows=128 plain ld.global O/N  12/ 12 | O    66.7 N    66.6 | N against O 1.002x = | A/A 1.000x =
+  3584x 4608 rows=  1 plain ld.global O/N  30/ 30 | O    26.6 N    26.6 | N against O 1.000x = | A/A 1.040x =
+  3584x 4608 rows= 16 plain ld.global O/N  30/ 30 | O    26.6 N    26.6 | N against O 1.000x = | A/A 1.000x =
+  3584x 4608 rows= 32 plain ld.global O/N  12/ 12 | O    42.0 N    41.0 | N against O 1.025x = | A/A 1.000x =
+  3584x 4608 rows= 64 plain ld.global O/N   8/  8 | O    56.3 N    56.3 | N against O 1.000x = | A/A 1.000x =
+  3584x 4608 rows=128 plain ld.global O/N  12/ 12 | O    80.9 N    80.9 | N against O 1.000x = | A/A 1.000x =
+  8960x 1536 rows=  1 split ld.global O/N  48/ 20 | O    22.5 N    19.5 | N against O 1.158x + | A/A 1.000x =
+  8960x 1536 rows= 16 split ld.global O/N  48/ 20 | O    23.6 N    20.5 | N against O 1.150x + | A/A 1.000x =
+  8960x 1536 rows= 32 split ld.global O/N  24/ 12 | O    38.9 N    30.7 | N against O 1.267x + | A/A 1.000x =
+  8960x 1536 rows= 64 split ld.global O/N  12/  8 | O    43.0 N    45.1 | N against O 0.955x = | A/A 1.000x =
+  8960x 1536 rows=128 split ld.global O/N  24/ 12 | O    87.0 N    67.6 | N against O 1.288x + | A/A 1.000x =
+DONE compiler_ab

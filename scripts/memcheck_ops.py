@@ -11,9 +11,11 @@ import sys, torch, warnings
 warnings.simplefilter("ignore")
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-import quantforge.torch_ops as qt
-from quantforge import kfold, quant, w4a8_op, int8_plan, moe
-from quantforge.e2e import pack_int4
+import quantforge.ops.torch_ops as qt
+from quantforge.ops import kfold, w4a8_op, moe
+from quantforge.quantize import quant
+from quantforge.planners import int8_plan
+from quantforge.compiler.e2e import pack_int4
 dev = "cuda"; g = torch.Generator(device=dev).manual_seed(0)
 ROWS = (1, 2, 4, 8, 16, 17, 32, 33, 64, 65, 96, 128, 200, 256, 300)
 which = sys.argv[1]
@@ -23,7 +25,7 @@ if which == "w4a16":
         q = torch.randint(0, 16, (K, N), device=dev, dtype=torch.int8, generator=g)
         sc = (torch.rand(K // 128, N, device=dev, generator=g, dtype=torch.float32) * .02 + .005).half(); zp = torch.randint(0, 16, (K // 128, N), device=dev, dtype=torch.int8, generator=g)
         packed = pack_int4(q); b = torch.randn(N, device=dev, generator=g).half() if bias else None
-        from quantforge import atomic_plan
+        from quantforge.planners import atomic_plan
         atomic_plan.preplan(K, N, 128)                                   # event timing only (the profiler cannot run under the sanitizer)
         for S_ in (1, 2):
             if S_ > 1 and K % 256: continue

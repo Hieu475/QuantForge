@@ -10,7 +10,8 @@ import torch
 warnings.filterwarnings("ignore")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from quantforge import gptq as qg, w4a8_op  # noqa: E402
+from quantforge.quantize import gptq as qg  # noqa: E402
+from quantforge.ops import w4a8_op  # noqa: E402
 from rotation_ppl import quant_a  # noqa: E402
 
 

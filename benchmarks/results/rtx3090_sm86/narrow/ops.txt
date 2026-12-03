@@ -1,0 +1,48 @@
+         M x K x N   Marlin    W4A16     W4A8   W4A16/Marlin  W4A8/Marlin   (us per call, cold weights)
+tile plan rows=96 K=1536 N=1536: default 33.8 us, best 20.5 us block-tile-m=32 warp-tile-m=16 warp-tile-n=16 block-tile-n=32 smem-stages=1 prefetch-distance=1 block-tile-k=128
+tile plan rows=128 K=1536 N=1536: default 51.2 us, best 25.6 us block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=160 K=1536 N=1536: default 34.8 us, best 25.6 us block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=192 K=1536 N=1536: default 51.2 us, best 27.6 us block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=64 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=256 K=1536 N=1536: default 54.3 us, best 34.8 us block-tile-m=64 warp-tile-m=32 warp-tile-n=16 block-tile-n=32 smem-stages=1 prefetch-distance=1 block-tile-k=64
+    1x 1536x  1536      9.2     10.2     10.2          0.90x        0.90x
+   16x 1536x  1536     10.2     15.4     11.3          0.67x        0.91x
+   32x 1536x  1536     12.3     15.4     12.3          0.80x        1.00x
+   64x 1536x  1536     18.6     17.4     12.3          1.07x        1.51x
+   96x 1536x  1536     28.7     19.5     13.3          1.47x        2.15x
+  128x 1536x  1536     25.6     24.6     16.4          1.04x        1.56x
+  192x 1536x  1536     29.7     27.6     17.4          1.07x        1.71x
+  256x 1536x  1536     34.8     35.8     21.5          0.97x        1.62x
+tile plan rows=96 K=1536 N=2048: default 31.7 us, best 24.6 us block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=128 K=1536 N=2048: default 51.2 us, best 25.6 us block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=64 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=160 K=1536 N=2048: default 33.8 us, best 26.6 us block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=192 K=1536 N=2048: default 54.3 us, best 33.8 us block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=256 K=1536 N=2048: default 54.3 us, best 39.9 us block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 smem-stages=1 prefetch-distance=1 block-tile-k=64
+    1x 1536x  2048      9.2     13.3     13.3          0.69x        0.69x
+   16x 1536x  2048     10.2     15.4     14.3          0.67x        0.71x
+   32x 1536x  2048     13.3     15.4     12.3          0.87x        1.08x
+   64x 1536x  2048     21.5     20.5     14.3          1.05x        1.50x
+   96x 1536x  2048     32.8     24.6     16.4          1.33x        2.00x
+  128x 1536x  2048     28.7     25.6     17.4          1.12x        1.65x
+  192x 1536x  2048     35.8     32.8     20.5          1.09x        1.75x
+  256x 1536x  2048     44.0     39.9     24.6          1.10x        1.79x
+    1x 1536x 17920     25.6     30.7     34.8          0.83x        0.74x
+   16x 1536x 17920     28.7     31.7     32.8          0.90x        0.88x
+   32x 1536x 17920     40.0     43.0     27.6          0.93x        1.45x
+   64x 1536x 17920     71.7     70.7     36.9          1.01x        1.94x
+   96x 1536x 17920    109.6    107.5     61.4          1.02x        1.78x
+  128x 1536x 17920    123.9    137.2     60.4          0.90x        2.05x
+  192x 1536x 17920    176.1    191.5     79.9          0.92x        2.21x
+  256x 1536x 17920    233.5    225.3    102.4          1.04x        2.28x
+tile plan rows=96 K=8960 N=1536: default 166.9 us, best 91.1 us block-tile-m=32 warp-tile-m=16 warp-tile-n=16 block-tile-n=32 smem-stages=1 prefetch-distance=1 block-tile-k=128
+tile plan rows=128 K=8960 N=1536: default 268.3 us, best 118.8 us block-tile-m=32 warp-tile-m=16 warp-tile-n=16 block-tile-n=32 smem-stages=1 prefetch-distance=1 block-tile-k=128
+tile plan rows=160 K=8960 N=1536: default 173.1 us, best 122.9 us block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=192 K=8960 N=1536: default 270.2 us, best 130.0 us block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 smem-stages=1 prefetch-distance=1 block-tile-k=64
+tile plan rows=256 K=8960 N=1536: default 270.3 us, best 165.9 us block-tile-m=64 warp-tile-m=32 warp-tile-n=16 block-tile-n=32 smem-stages=1 prefetch-distance=1 block-tile-k=64
+    1x 8960x  1536     16.4     23.6     41.0          0.70x        0.40x
+   16x 8960x  1536     18.4     28.7     42.0          0.64x        0.44x
+   32x 8960x  1536     25.6     37.9     39.9          0.68x        0.64x
+   64x 8960x  1536     45.1     52.2     44.0          0.86x        1.02x
+   96x 8960x  1536     68.6     88.1     51.2          0.78x        1.34x
+  128x 8960x  1536     72.7    115.7     61.4          0.63x        1.18x
+  192x 8960x  1536    102.4    130.0     65.5          0.79x        1.56x
+  256x 8960x  1536    120.8    178.2     86.0          0.68x        1.40x

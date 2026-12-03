@@ -33,13 +33,13 @@ python -c "from vllm import LLM; LLM('Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4', qua
 | you have | use | why / what to expect (RTX 4050 laptop, vs vLLM's Marlin) |
 |---|---|---|
 | a 4-bit GPTQ / AWQ checkpoint, small batches (chat, 1-16 requests) | `quantization="quantforge"` | same numerics as Marlin (asymmetric zero points kept, which Marlin cannot load); 0.93-1.0x at 1-16 requests |
-| the same, many concurrent requests or long prompts, and W4A8 quality is acceptable | `quantization="quantforge_w4a8"` (online from the fp16 model, or a checkpoint from `benchmarks/make_w4a8_checkpoint.py`) | INT8 activations on the INT8 tensor cores: 1.04-1.18x of Marlin from 128 requests, 1.07-1.14x prefill; 0.95-0.99x below; perplexity +0.4 (GPTQ checkpoint, rotated) to +1.5 online (see "Online W4A8") |
+| the same, many concurrent requests or long prompts, and W4A8 quality is acceptable | `quantization="quantforge_w4a8"` (online from the fp16 model, or a checkpoint from `benchmarks/checkpoints/make_w4a8_checkpoint.py`) | INT8 activations on the INT8 tensor cores: 1.04-1.18x of Marlin from 128 requests, 1.07-1.14x prefill; 0.95-0.99x below; perplexity +0.4 (GPTQ checkpoint, rotated) to +1.5 online (see "Online W4A8") |
 | a mixture-of-experts GPTQ model (OLMoE, Qwen-MoE, Mixtral shapes) | `quantization="quantforge"` | grouped kernels, no host synchronisation: 0.93-0.96x of Marlin MoE in decode, 0.88x in prefill (one model measured) |
 | no LLVM / `nvcc` on the serving machine | `quantforge-pack install` a kernel pack | see "Kernel packs"; `quantforge-doctor` checks it |
 
 Start-up cost (Qwen2.5-1.5B, online W4A8, vLLM 0.25.1): 143 s the first time (kernels compiled, tile schedules measured), 38 s from the caches; a kernel pack of the model skips the compiling and the measuring.
 
-Quality through vLLM itself (`benchmarks/vllm_ppl.py`, Qwen2.5-1.5B-Instruct, wikitext-2 test, 40 windows of 512 tokens, the kernels vLLM really runs):
+Quality through vLLM itself (`benchmarks/vllm/vllm_ppl.py`, Qwen2.5-1.5B-Instruct, wikitext-2 test, 40 windows of 512 tokens, the kernels vLLM really runs):
 
 | model / path | perplexity |
 |---|--:|
@@ -54,7 +54,7 @@ With this repository's own GPTQ (128 windows of wikitext-2 *train* for calibrati
 | same calibration, same model | perplexity |
 |---|--:|
 | GPTQ W4A16 through `quantforge` (asymmetric: Marlin refuses to load it) | 12.605 |
-| GPTQ W4A8 checkpoint (`benchmarks/make_w4a8_checkpoint.py`, INT8 activations, integer group scales) | 12.864 |
+| GPTQ W4A8 checkpoint (`benchmarks/checkpoints/make_w4a8_checkpoint.py`, INT8 activations, integer group scales) | 12.864 |
 | the same GPTQ in the rotated basis (`make_w4a8_checkpoint.py --rotate`) | **12.331** |
 
 So the exact path reproduces Marlin to the third decimal. Without the rotation the faster W4A8 path costs +0.26 perplexity with GPTQ weights; **with the block-Hadamard rotation (below) W4A8 is more accurate than W4A16 GPTQ**: 12.331 against 12.605 (+0.40 over fp16 against +0.67), and 13.395 against 13.949 for online round-to-nearest weights. Before the rotation: +0.92 over fp16 against +0.67 for W4A16; online round-to-nearest weights cost more (13.991 against the public GPTQ's 13.636).
@@ -72,19 +72,24 @@ interleaved runs; details, other models and every negative result in the section
 | `quantforge_w4a8` (INT4 weights, INT8 activations, Hadamard-rotated) / Marlin | 0.92 | 0.93 | 0.97 | 0.98 | **1.01** | **1.11** | **1.16** |
 | `quantforge_w4a8_plain` (the same without the rotation) / Marlin | 0.95 | 0.96 | 0.99 | 0.99 | **1.04** | **1.13** | **1.18** |
 
-The W4A8 row is the dense-GEMM answer to "faster than Marlin": at the level of one layer (`benchmarks/compare_marlin_ops.py`: the ops the plugin calls, CUDA-graph replay, cold weights, interleaved rounds)
+The W4A8 row is the dense-GEMM answer to "faster than Marlin": at the level of one layer (`benchmarks/ops/compare_marlin_ops.py`: the ops the plugin calls, CUDA-graph replay, cold weights, interleaved rounds)
 the W4A8 op against Marlin's GEMM is
 
 | rows | 1 | 16 | 32 | 64 | 96 | 128 | 192 | 256 |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| 4096 x 4096 | 0.88 | 0.91 | 0.95 | **1.02** | **1.06** | **1.15** | **1.17** | **1.22** |
-| 4096 x 11008 | 0.94 | 0.95 | 0.97 | **1.05** | **1.02** | **1.14** | **1.13** | **1.25** |
-| 11008 x 4096 | 0.82 | 0.82 | 0.92 | 0.94 | 0.94 | **1.09** | 0.92 | **1.24** |
-| 8960 x 1536 (1.5B down) | 0.80 | 0.84 | 0.82 | 0.97 | **1.11** | 0.88 | **1.15** | **1.21** |
+| 4096 x 4096 | 0.87 | 0.89 | 0.97 | 0.97 | 0.93 | **1.04** | **1.08** | **1.17** |
+| 4096 x 11008 | 0.93 | 0.93 | 0.98 | 0.99 | 0.97 | **1.07** | **1.07** | **1.17** |
+| 11008 x 4096 | 0.81 | 0.80 | 0.96 | 0.86 | 0.95 | **1.05** | **1.10** | **1.12** |
+| 8960 x 1536 (1.5B down) | 0.78 | 0.84 | 0.91 | 0.86 | **1.10** | 0.85 | **1.12** | **1.22** |
 
-(the W4A16 op, exact Marlin numerics, is 1.00 / 1.00 / 0.90 / 0.75 / 0.89 / 0.76 / 0.94 / 0.84 on 4096 x 4096). What changed it: the INT8 kernel's schedule is now *measured per layer shape* (`int8_plan.py`; `ncu` showed the kernel
+> **Correction (2026-12-01).** The earlier table was too kind to this repository. `compare_marlin_ops.py` timed Marlin first after each GPU warm-up, in every round, and that first timing reads slow: with the old tool and the fixed one
+> run back to back on the same code (two passes each, RTX 4050), Marlin's times were 10 % too long on average and up to 23 %, ours 0.2-2 %. The fixed tool throws one timing away after each warm-up and alternates the order; it also repeats
+> better (median difference between two passes 0.1-0.8 % instead of 2.1-2.4 %). The table is the mean of its two passes. W4A8 beats Marlin in 12 of these 32 cells (the old tool: 17), as a rule from 128 rows, not from 64. The vLLM tokens/s above
+> do not come from this tool, and `compare_marlin.py` (the tables of "Performance snapshot", CUPTI kernel times) does not show the effect (at most 0.6 % on Marlin).
+
+(the W4A16 op, exact Marlin numerics, is 0.99 / 0.98 / 0.96 / 0.69 / 0.85 / 0.74 / 0.85 / 0.83 on 4096 x 4096). What changed it: the INT8 kernel's schedule is now *measured per layer shape* (`int8_plan.py`; `ncu` showed the kernel
 waiting on global loads, long-scoreboard 67 % of the stalls, and a 64 x 64 block with a 256-deep K tile keeps more weight bytes in flight than the old rule's 64 x 128 block: 115 -> 65 us at 64 rows, 253 -> 145 us at 64 x 4096 x 11008) and the integer scales are kept K-major
-(8 adjacent output channels = one vector load). Below ~64 rows Marlin is still ahead because the W4A8 op has two extra costs it does not: quantising the activations (one kernel, ~3 us and its launch gap) and, at 1-16 rows, a decode kernel that is not as tight.
+(8 adjacent output channels = one vector load). Below ~128 rows Marlin is mostly still ahead because the W4A8 op has two extra costs it does not: quantising the activations (one kernel, ~3 us and its launch gap) and, at 1-16 rows, a decode kernel that is not as tight.
 
 Prefill (vLLM, 16 prompts of ~1000 tokens, Qwen2.5-1.5B, two runs): W4A16 0.90-0.92x of Marlin (11445 / 11068 tokens/s for Marlin, 10289 / 10188 here; an earlier claim of 1.1-1.15x does not hold on this model: the GEMMs take 1162 ms against Marlin's 1050 and a padded tail chunk still copies), W4A8 1.07-1.14x. The W4A8 path is not the same numerics as Marlin's W4A16 (INT8 activations; weights quantised by round-to-nearest on load, or GPTQ-quantised into a
 W4A8 checkpoint: wikitext-2 perplexity of Qwen2.5-0.5B 23.7 / 21.1 against 20.5 for GPTQ W4A16). Qwen2.5-3B reaches 0.93 / 0.87 / 0.78 / 0.76-0.82 of Marlin at 1 / 32 / 64 / 96-256 requests with W4A16;
@@ -93,7 +98,7 @@ Llama-3.2-1B (checkpoint made with this repository) gives the same greedy text a
 ## RTX 3090 (sm_86, 82 SMs)
 
 One session on one of the two cards of a shared server (driver 535.183.01, torch 2.11.0+cu129, vLLM 0.25.1+cu129), an empty plan cache (the plugin planned its own schedules while loading), two interleaved
-rounds (spread at most 2.5 %), every run with no other process seen on that GPU (sampled every 5 s). Throughput: `benchmarks/vllm_batch_sweep.py` (generated tokens/s over the concurrent requests, short prompts, 128 new tokens,
+rounds (spread at most 2.5 %), every run with no other process seen on that GPU (sampled every 5 s). Throughput: `benchmarks/vllm/vllm_batch_sweep.py` (generated tokens/s over the concurrent requests, short prompts, 128 new tokens,
 best of 3, `QF_GPU_UTIL=0.8`). `quantforge` and Marlin serve the same GPTQ-Int4 checkpoint; `quantforge_w4a8` quantises the fp16 checkpoint online, so **its 4-bit weights are not Marlin's** (and its activations are INT8).
 
 | concurrent requests | 1 | 16 | 32 | 64 | 96 | 128 | 160 | 192 | 224 | 256 |
@@ -113,8 +118,16 @@ Perplexity in the same session (wikitext-2 test, 40 windows of 512 tokens; long 
 | Qwen2.5-1.5B | 11.932 | 13.636 | 13.637 | 13.376 |
 
 * **The RTX 4050 summary above does not carry over:** here the exact W4A16 path is behind Marlin at every batch size (0.71-0.87x on the 7B), also at 1-16 requests. W4A8 is behind below 32 requests and ahead from 32 (7B) / 64 (1.5B).
-* Per GEMM on the 7B shapes (`benchmarks/compare_marlin_ops.py`, cold weights), W4A16 / Marlin speed at 64..256 rows: 0.83-1.07x for the 3584-input layers (`qkv`, `o_proj`, `gate_up`; `gate_up` alone 0.90-0.99x) and
-  0.64-0.87x for `down_proj` (18944 x 3584); at 1-16 rows 0.48-0.85x. In vLLM the step is slower than 28 layers of these differences explain, by a few milliseconds at some batch sizes (cause unknown).
+* Per GEMM on the 7B shapes (`benchmarks/ops/compare_marlin_ops.py` after its 2026-12-01 fix, cold weights; a later session with the current planner and its own fresh plan cache, one run, 1 / 16 / 32 / 64 / 128 / 256 rows), speed against Marlin:
+
+  | rows | 1-16 | 32 | 64-256 |
+  |---|--:|--:|--:|
+  | W4A16, 3584-input layers (`qkv`, `o_proj`, `gate_up`) | 0.60-0.91 | 0.63-0.85 | 0.85-0.94 |
+  | W4A16, `down_proj` (18944 x 3584) | 0.57-0.60 | 0.73 | 0.78-0.85 |
+  | W4A8, all four shapes | 0.39-0.76 | 0.88-1.38 | **1.28-2.47** |
+
+  (The numbers published here before came from the tool with the bias described under "Headline results" and from an older planner.)
+* **After the split-K load fix (2026-12-02)**, same tool, two further runs on this card with the fixed compiler: `down_proj` W4A16 / Marlin 0.65-0.68 at 1-16 rows, 0.82 at 32, 0.84-0.88 at 64-128 (the fix made split-K kernels 6-20 % faster through the op: 79.9 -> 66.6 us at 1 row; the two runs agree within 0.03). `o_proj` (3584 x 3584, 16-row split-K now allowed on a GPU above 20 SMs): 25.6 -> 19.5 us at 1 row, W4A16 / Marlin 0.60 -> 0.79. 256 rows of `down_proj` read 849-953 us (Marlin 531): the planner is unstable there, not yet understood. The vLLM runs of that day were disturbed by a load on the card that nothing in the process list showed and are not quoted; the 7B throughput table above predates the fix. Details: [CHANGELOG](CHANGELOG.md).
 * The first 7B run of this card gave 0.55-0.81x for W4A16. What changed it: limits of the planners that had been measured on 20 SMs (split-K width, narrow column blocks), a planner bug for the 128-row rule of very wide
   outputs, and planning `gate_up` at 96..256 rows (details and the dead ends in the [CHANGELOG](CHANGELOG.md)). Schedules differ somewhat from one fresh plan cache to the next (several candidates are within a few per cent).
 
@@ -131,16 +144,29 @@ at the row counts of the 7B that use it (18944 x 3584: 360 -> 291, 367 -> 329, 5
 table. Dividing A by that session's Marlin therefore gives, as an estimate across sessions, 0.82 / 0.84 / 0.85 at 96 / 128 / 192 requests on the 7B (was 0.79 / 0.81 / 0.83) and 0.90-0.95 at 96..256 on the 1.5B (was 0.82-0.90). The 7B plan at
 128 rows passed the planner's 8 % margin only just (0.917x of the plain kernel), so another fresh cache may leave it out.
 
+**Median-timing planners and the pipeline-depth stage** (a later session; also not in the first tables). Qwen2.5-7B, vLLM. "Old" is the previous planner (`QUANTFORGE_PLAN_STAT=min QUANTFORGE_NO_PIPE_PLAN=1`), "new" the default; each
+planned into its own empty cache; three interleaved rounds. The card also held another user's idle `llama-server` (162 MiB, no utilisation in any sample); no other process appeared.
+
+| concurrent requests | 1 | 16 | 32 | 64 | 96 | 128 | 192 | 256 |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| new / old, mean of three rounds | **+0.9 %** | **+2.3 %** | +1.2 % | 0.0 % | -0.4 % | -0.5 % | +0.2 % | 0.0 % |
+| new / Marlin (one Marlin run) | 0.73 | 0.78 | 0.79 | 0.84 | 0.83 | 0.84 | 0.86 | 0.88 |
+
+Only 1 and 16 requests are a gain: the same in all three rounds (repeats of one side within 0.1 %; at 1 request the 0.9 % is a single step of the whole tokens/s that are reported). At 32 the rounds read +2.4 / +0.2 / +1.1 % with repeats
+1.1-1.4 % apart, and 64..256 are within those repeats. Through the op, the gain is the deeper load pipeline (`smem-stages=2`) at 16 rows: `o_proj` 30.7 -> 25.6 us, `qkv` 31.7 -> 25.7 us at one row (steps of the timer are about 1 us).
+At 16 requests, 28 layers of these savings predict 0.29 ms per step and 0.23 ms was observed; at 1 request they predict 0.31 ms and about 0.08 ms was observed (cause unknown). Unlike on the RTX 4050, the pipeline stage gave `gate_up` no new schedule here, and
+the median timing alone gave no gain (five cells where it chose another kernel: -7 % to +3 %). The extra stage makes planning these four shapes take 2-4x as long (12-37 s against 6-15 s), once per shape.
+
 ## Performance snapshot
 
 RTX 4050 Laptop (sm_89, 20 SMs, ~192 GB/s), f32 accumulate, group size 128 for the
-Marlin comparison. Reproduce with `benchmarks/compare_marlin.py` and
-`python/quantforge/benchmark.py`.
+Marlin comparison. Reproduce with `benchmarks/ops/compare_marlin.py` and
+`python/quantforge/tools/benchmark.py`.
 
 **vs. Marlin** (vLLM 0.25.1's hand-written W4A16 kernel; same INT4 weights and scales;
 device kernel time from the CUPTI trace, L2 flushed before every call so the weights
 come from DRAM; kernels timed in interleaved rounds after a GPU warm-up (laptop clocks drift ±30 % otherwise); QuantForge autotuned per shape;
-[`benchmarks/marlin_rtx4050_sm89.json`](benchmarks/marlin_rtx4050_sm89.json)):
+[`benchmarks/baselines/marlin_rtx4050_sm89.json`](benchmarks/baselines/marlin_rtx4050_sm89.json)):
 
 | M × K × N | Marlin (µs) | QuantForge (µs) | cuBLAS fp16 (µs, 4× the weight bytes) | QuantForge / Marlin speed |
 |---|--:|--:|--:|--:|
@@ -161,7 +187,7 @@ come from DRAM; kernels timed in interleaved rounds after a GPU warm-up (laptop 
 
 ### Against other kernels (gemlite, bitsandbytes)
 
-Same method as above (`benchmarks/compare_baselines.py`, [`benchmarks/compare_baselines_rtx4050_sm89.json`](benchmarks/compare_baselines_rtx4050_sm89.json)),
+Same method as above (`benchmarks/ops/compare_baselines.py`, [`benchmarks/baselines/compare_baselines_rtx4050_sm89.json`](benchmarks/baselines/compare_baselines_rtx4050_sm89.json)),
 kernel time in µs, the fastest of the three INT4 kernels in bold. gemlite is a Triton W4A16 kernel (0.6.0, its own autotuner,
 same INT4 weights and scales); bitsandbytes uses its NF4 code book on the same fp16 matrix (a different quantiser, listed for speed
 only); cuBLAS reads the pre-dequantised fp16 weights (4× the bytes).
@@ -187,7 +213,7 @@ QuantForge's.
 
 ### End to end against vLLM
 
-vLLM 0.25.1 (offline engine, CUDA graphs, one request, 256 new tokens, best of 3; `benchmarks/vllm_e2e.py`) on Qwen2.5-0.5B-Instruct:
+vLLM 0.25.1 (offline engine, CUDA graphs, one request, 256 new tokens, best of 3; `benchmarks/vllm/vllm_e2e.py`) on Qwen2.5-0.5B-Instruct:
 fp16 **165 tokens/s**, the official GPTQ-Int4 checkpoint with Marlin kernels **310 tokens/s** (1.88× faster). QuantForge inside a plain
 Hugging Face model with a static cache and a CUDA graph: fp16 129, INT4 (+ INT8 head) 209 tokens/s (1.62×), 226 with
 `torch.compile` (1.75×). In absolute terms vLLM is faster, because its model implementation is fully fused (norms, rotary, residuals,
@@ -207,8 +233,8 @@ compute-bound kernel is ~25 % slower than cuBLAS fp16 with group-wise parameters
 > harness on the very commit that recorded it gives 50.2 µs (0.99×). With the current method the kernel is on the DRAM
 > limit: `ncu` (`dram__bytes_read`, caches flushed) shows 9.2 MB read from DRAM for the 8.65 MB of weights and scales, i.e.
 > ~184 GB/s at 50 µs, and a 1 GB flush instead of the 256 MB one changes neither kernel's time (50.3 µs both).
-> The table above was regenerated in one run (`benchmarks/compare_marlin.py --autotune`, interleaved rounds);
-> `benchmarks/l2_residency_check.py` reproduces the flush and DRAM-byte checks.
+> The table above was regenerated in one run (`benchmarks/ops/compare_marlin.py --autotune`, interleaved rounds);
+> `benchmarks/ops/l2_residency_check.py` reproduces the flush and DRAM-byte checks.
 
 Without group-wise parameters (per-tensor scale), TFLOP/s, 4096³: 36.9 (cuBLAS fp16
 43.6); 1 × 4096 × 4096 decode: ~49 µs with the weights L2-resident (the kernel is latency-bound there, 3.7× faster than cuBLAS). Numbers from a
@@ -230,11 +256,11 @@ for whatever GPU it finds, so one pack serves every sm_80+ card). A **kernel pac
 
 ```bash
 # on a machine with the toolchain (once per set of models; `build` plans first, then records the kernels in a fresh process)
-python -m quantforge.pack build --out ./qwen15-pack --model Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4     # any HF id / config.json; --tp 1 2 for tensor parallel
-python -m quantforge.pack ext   --out ./qwen15-pack                                                 # the C++ runtime for this torch (no nvcc needed to load it)
-python -m quantforge.pack check ./qwen15-pack --model Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4          # every row count 1..300 and up to 8192 with JIT off: fails on any gap
+python -m quantforge.tools.pack build --out ./qwen15-pack --model Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4     # any HF id / config.json; --tp 1 2 for tensor parallel
+python -m quantforge.tools.pack ext   --out ./qwen15-pack                                                 # the C++ runtime for this torch (no nvcc needed to load it)
+python -m quantforge.tools.pack check ./qwen15-pack --model Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4          # every row count 1..300 and up to 8192 with JIT off: fails on any gap
 
-python -m quantforge.pack archive ./qwen15-pack qwen15-pack.tar.gz                                 # one file to ship: the release pack (nine dense models, three mixture-of-experts configs, 23 extensions for torch 2.8-2.15 x Python 3.10-3.13) is 37.7 MiB
+python -m quantforge.tools.pack archive ./qwen15-pack qwen15-pack.tar.gz                                 # one file to ship: the release pack (nine dense models, three mixture-of-experts configs, 23 extensions for torch 2.8-2.15 x Python 3.10-3.13) is 37.7 MiB
 
 # on the machine that serves (pip install the package, no compiler, no LLVM)
 quantforge-pack install qwen15-pack.tar.gz                                                       # file or https URL -> ~/.cache/quantforge/pack (or --dest DIR + QUANTFORGE_PACK=DIR)
@@ -253,7 +279,7 @@ At 64-256 concurrent requests (GEMMs of 65-256 rows, compute bound), same setup,
 
 The weak regime is 32-64 concurrent requests, where the 32- and 64-row GEMMs are compute bound and the compiler's mma loop reaches ~29 of the 44 TFLOP/s the hardware peaks at (Marlin ~37); split-K with atomics (`atomic_plan`, rows 32 / 64) lifted the narrow layers there (1.5B at 64 requests 0.81 -> 0.84, 3B 0.76 -> 0.78), the wide GEMMs are what is left (see `CHANGELOG.md`). The same check was run for a pack of nine models at once (Qwen2.5 0.5B / 1.5B / 3B / 7B, Llama-3.2 1B / 3B, Llama-3.1 8B, Mistral-7B-v0.3, Phi-3.5-mini: 28 distinct layer shapes, 950 kernels, 49 MiB with the 96-256-row buckets, built in 8 minutes the first time): every row count from 1 to 130 plus samples up to 8192 runs with the JIT off, no dense fallback and no kernel missing (`pack check` fails on either). `pack build --w4a8` also records the kernels of the W4A8 hybrid op (`quantization="quantforge_w4a8"`, both weight layouts, every row count); a nine-model pack with it is 1566 kernels / 94 MiB and `pack check --w4a8` finds no gap. Qwen2.5-1.5B online W4A8 from that pack alone (JIT and caches off) against Marlin at 1 / 16 / 64 / 128 / 192 / 256 requests (`QF_GPU_UTIL=0.7`): 0.93 / 0.94 / 0.86 / 0.95 / **1.06 / 1.06** (7915 and 8131 against 7482 and 7661 tokens/s at 192 and 256). A W4A8 shape the pack lacks is served by the W4A16 kernels (dual layout) or a dense torch matmul (compact), with a one-time warning (`w4a8_op.FALLBACKS`).
 A shape the pack does not hold is not an error:
-the op warns once and serves it with a dense torch path (dequantise + cuBLAS: correct, several times slower), so a model never fails to load because of a missing kernel; `quantforge.torch_ops.DENSE_FALLBACKS` counts those calls.
+the op warns once and serves it with a dense torch path (dequantise + cuBLAS: correct, several times slower), so a model never fails to load because of a missing kernel; `quantforge.ops.torch_ops.DENSE_FALLBACKS` counts those calls.
 `QUANTFORGE_PACK` takes several directories; `~/.cache/quantforge/pack` and the package's own `kernel_pack` are always searched. Limits: the tile rules and plans were measured on one RTX 4050 (a pack built on another GPU
 carries that GPU's plans; the plans of another GPU model are not used without the compiler), the C++ extension is tied to the torch major.minor / CUDA / Python it was built for (`ext/torchX.Y-cuZ.W-abi1-pyNNN/`): a pack can carry several (`scripts/build_ext_matrix.sh` builds a matrix of torch 2.8-2.15 and Python 3.10-3.13 from throwaway venvs; the release ships them), and `quantforge-pack install --build-ext` / `quantforge-pack ext` builds the missing one (`--cuda-home` picks the toolkit), otherwise it is built on first use if `nvcc` exists, else the slower, equally correct Python op runs (measured on torch 2.15, 36 instead of 21 us per call). The kernels themselves are PTX and do not depend on torch: a pack built with torch 2.11 runs under torch 2.15 once the extension exists.
 
@@ -274,25 +300,25 @@ torch). Checked on the RTX 4050: `quantforge-doctor` passes inside the container
 ### INT8 W8A8 (the INT8 tensor cores: 2.0x in hardware, lost around the GEMM)
 
 `quantize_model(model, "int8_w8a8")` (`INT8W8A8Linear`, cuBLASLt `torch._int_mm`, column-major B). Measured on the RTX 4050: the INT8 `mma` peaks at 88.2 TOPS against 44.1 for fp16
-(`benchmarks/mma_peak.cu`, the instruction LLVM 18 can emit, unlike FP8), cuBLASLt reaches 80-83 TOPS against 37-38 TFLOP/s (a row-major B silently falls to 24 TOPS), but whole-model prefill is
+(`benchmarks/ops/mma_peak.cu`, the instruction LLVM 18 can emit, unlike FP8), cuBLASLt reaches 80-83 TOPS against 37-38 TFLOP/s (a row-major B silently falls to 24 TOPS), but whole-model prefill is
 0.90x (Qwen2.5-0.5B) and 1.07x (Llama-3.2-1B) of fp16 because the activation quantisation and the scale epilogue cost about as much as the saving; perplexity +0.33 to +0.41 on wikitext-2. A kernel generated by the
 compiler with those two fused is the open path to beat cuBLAS fp16 at prefill (about 1.8x for large layers by the arithmetic of the blog post); it is not built.
 
-**A compiler-generated INT8 GEMM (experimental).** `quantforge.e2e.Int8Gemm` compiles `C[int32] = A[int8] @ Bt[int8]^T` through the existing pipeline onto the INT8 Tensor Cores
+**A compiler-generated INT8 GEMM (experimental).** `quantforge.compiler.e2e.Int8Gemm` compiles `C[int32] = A[int8] @ Bt[int8]^T` through the existing pipeline onto the INT8 Tensor Cores
 (`mma.m16n8k32.s8`; options `thread-tile-k=32 smem-pad=16 accumulate=false`, `block-swizzle=16` for weights larger than the L2). Bit-exact against cuBLASLt for all 129 schedules of a sweep, 59-65 TOPS on large shapes
-(instruction peak 88, cuBLASLt 70-78) and **1.1-1.7x cuBLAS fp16 on every shape tried** (`benchmarks/int8_gemm_probe.py`). `Int8GemmDq` adds `epilogue=int8-dequant`: the dequantisation
+(instruction peak 88, cuBLASLt 70-78) and **1.1-1.7x cuBLAS fp16 on every shape tried** (`benchmarks/ops/int8_gemm_probe.py`). `Int8GemmDq` adds `epilogue=int8-dequant`: the dequantisation
 `y[f16] = (A @ Bt^T) * sx[m] * sw[n] + bias[n]` is folded into the GEMM's stores, **one kernel, no int32 intermediate** (bit-exact against the f32 reference; **1.29-1.81x cuBLAS fp16 for the whole GEMM + dequantisation**).
 `quantize_model(model, "int8_w8a8")` uses it (`INT8W8A8Linear`, per-token activation scale, per-channel weight scale): whole-model prefill of 2048 tokens is **1.10x (Qwen2.5-0.5B), 1.18x (Llama-3.2-1B) and 1.20x (Qwen2.5-1.5B)**
 of fp16 (the cuBLASLt route was 0.91-1.08x), wikitext-2 perplexity +0.33..0.41. The layer GEMMs are 1.46x faster; 28 % of the fp16 prefill is the element-wise ops of an eager Hugging Face model, the head stays fp16 and the activation quantisation costs 7.6 ms (profile in the blog). q/k/v and gate/up share one quantisation and one GEMM (1-3 %), and `silu(gate) * up` + the per-token quantisation of `down_proj`'s input is one compiled function (`_silu_mul_quantize`; perplexity unchanged to 0.01): 8-14 % faster than without it; the RMSNorm in front of q/k/v and gate/up also quantises its own output (one compiled function returns the fp16 output and the int8 values + scales, `_install_norm_quantisation`; 5-10 % more). Whole-model prefill of the three models: **1.37x / 1.46x / 1.49x of eager fp16** (90.0 / 184.6 / 239.7 ms), or **1.28x / 1.34x / 1.43x of fp16 with compiled RMSNorms** (84.3 / 169.6 / 229.1 ms: compiling the norms alone is worth 4-9 % for fp16 too, so that is the fairer baseline); perplexity unchanged (+0.006 at most). `block-swizzle=8` only pays for a weight larger than the L2 (2.3x there, 12-14 % slower below). It
 needed an integer extension-folding pattern in the vectorization pass, the `thread-tile-k` option, an i32-aware overwrite pass, a fix to the shared-memory promotion pass (a transposed B tile was only recognised when block N equalled
 block M: half the output or more was wrong for the other block shapes; the sweep that compared every result with cuBLASLt found it) and the new epilogue kind.
 
-**W4A8 (INT4 weights, INT8 activations, experimental).** `quantize_model(model, "w4a8")` (`W4A8Linear`, kernel `quantforge.e2e.W4A8GemmDq`): QServe-style progressive quantisation (INT8 per channel, then INT4 per group of 128 with an
+**W4A8 (INT4 weights, INT8 activations, experimental).** `quantize_model(model, "w4a8")` (`W4A8Linear`, kernel `quantforge.compiler.e2e.W4A8GemmDq`): QServe-style progressive quantisation (INT8 per channel, then INT4 per group of 128 with an
 *integer* scale and zero point), so the tensor cores get `(nibble - zero) * scale` as int8 built while the tile is staged, the accumulation is one int32 over K and the only float scale is the per-channel one of the `int8-dequant` store: one kernel,
 no compiler change (the weight is a `linalg.generic` the producer-fusion pass recomputes at the loads; `python/quantforge/PIPELINE.md`). Kernel: 1.30-1.48x cuBLAS fp16 and 1.45-2.20x the QuantForge W4A16 kernel at 2048 rows (55-63 TOPS), 6-21 % behind the INT8 kernel
-(`benchmarks/w4a8_gemm.py`). Whole-model prefill (2048 tokens, with the fused silu * up and norm quantisations below): 1.23x / 1.26x / 1.34x of fp16 with compiled norms for Qwen2.5-0.5B / Llama-3.2-1B / Qwen2.5-1.5B (INT8: 1.30x / 1.33x / 1.43x; before the packed dequantisation pass 1.16x / 1.22x / 1.28x; 1.03x / 1.07x / 1.10x without the fusions) against 0.83x / 0.88x for INT4 W4A16, at INT4 quality (perplexity 23.7 / 22.1 against 22.9 / 22.3 for W4A16 RTN; 14.7 against 12.7 for fp16 on the 1.5B)
+(`benchmarks/ops/w4a8_gemm.py`). Whole-model prefill (2048 tokens, with the fused silu * up and norm quantisations below): 1.23x / 1.26x / 1.34x of fp16 with compiled norms for Qwen2.5-0.5B / Llama-3.2-1B / Qwen2.5-1.5B (INT8: 1.30x / 1.33x / 1.43x; before the packed dequantisation pass 1.16x / 1.22x / 1.28x; 1.03x / 1.07x / 1.10x without the fusions) against 0.83x / 0.88x for INT4 W4A16, at INT4 quality (perplexity 23.7 / 22.1 against 22.9 / 22.3 for W4A16 RTN; 14.7 against 12.7 for fp16 on the 1.5B)
 and the smallest memory (0.47 / 1.05 / 1.19 GB against 1.01 / 2.48 / 3.10 for fp16). INT8 W8A8 is faster (1.37-1.49x of eager fp16) and closer to fp16 when the memory is affordable. On Qwen2.5-3B (about 6 GB in fp16: it does not fit this 5.6 GB card; set `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, fragmentation otherwise runs the benchmark out of memory) W4A8 prefill of 2048 tokens takes 356 ms in 2.07 GB against 498 ms in 2.25 GB for INT4 W4A16 (1.40x), INT8 W8A8 310 ms in 3.42 GB; wikitext-2 perplexity RTN / GPTQ: W4A8 13.47 / 12.54, INT4 W4A16 13.13 / 12.06, INT8 12.15. Prefill / large-batch format (fewer than 17 rows use a dequantised fp16 matmul); needs in/out features that are multiples of 128;
-`quantforge.gptq.quantize_model_gptq(model, ids, fmt="w4a8")` adds GPTQ (wikitext-2 perplexity, fp16 head, RTN -> GPTQ: Qwen2.5-0.5B 23.7 -> 21.1 (INT4 W4A16 GPTQ 20.5), Llama-3.2-1B 22.1 -> 19.9 (20.2), Qwen2.5-1.5B 14.7 -> 13.7 (13.4); `benchmarks/w4a8_gptq.py`; no act-order). The first version used a symmetric range and was 5 perplexity points worse than INT4: the group zero point matters (blog, update 5).
+`quantforge.quantize.gptq.quantize_model_gptq(model, ids, fmt="w4a8")` adds GPTQ (wikitext-2 perplexity, fp16 head, RTN -> GPTQ: Qwen2.5-0.5B 23.7 -> 21.1 (INT4 W4A16 GPTQ 20.5), Llama-3.2-1B 22.1 -> 19.9 (20.2), Qwen2.5-1.5B 14.7 -> 13.7 (13.4); `benchmarks/hf/w4a8_gptq.py`; no act-order). The first version used a symmetric range and was 5 perplexity points worse than INT4: the group zero point matters (blog, update 5).
 
 ## Build
 
@@ -321,8 +347,8 @@ ctest --test-dir build -L lit                     # same, via CTest
 QUANTFORGE_BUILD_DIR=$PWD/build python -m pytest -v
 scripts/ci_gpu_preflight.sh                       # checks a (CI) machine: toolchain, CUDA, torch, RAM
 scripts/sanitize.sh                               # compute-sanitizer memcheck + racecheck (27 pipeline variants, 54 runs)
-python python/quantforge/benchmark.py --cold --group-size 128 --shape 1x4096x4096 \
-    "decode=true" --compare benchmarks/baseline_decode_rtx4050_sm89.json   # perf regression (--cold: DRAM weights)
+python python/quantforge/tools/benchmark.py --cold --group-size 128 --shape 1x4096x4096 \
+    "decode=true" --compare benchmarks/baselines/baseline_decode_rtx4050_sm89.json   # perf regression (--cold: DRAM weights)
 scripts/check.sh --gpu --sanitize                 # everything
 ```
 
@@ -335,8 +361,9 @@ build/tools/quantforge-opt in.mlir --quantforge-gpu-pipeline='chip=sm_80' -o low
 
 ```python
 import sys; sys.path.insert(0, "python")
-from quantforge.e2e import W4A16Gemm, pack_int4
-from quantforge import quant, autotune
+from quantforge.compiler.e2e import W4A16Gemm, pack_int4
+from quantforge.quantize import quant
+from quantforge.planners import autotune
 
 # per-tensor scale / zero point, any shape (N even)
 kern = W4A16Gemm.build(M=100, K=70, N=90, pad=True)
@@ -368,7 +395,7 @@ kern = autotune.autotune(M=1, K=4096, N=11008, group_size=128)
 ### Quantise a whole model
 
 ```python
-import torch, quantforge.nn as qnn
+import torch, quantforge.integrations.nn as qnn
 from transformers import AutoModelForCausalLM
 
 model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2.5-1.5B-Instruct", dtype=torch.float16)
@@ -378,10 +405,10 @@ out = model.generate(ids.cuda(), max_new_tokens=64)             # the Linears ar
 ```
 
 `quantize_model` replaces every `nn.Linear` (the `lm_head` stays dense unless asked) with
-`quantforge.nn.QuantLinear`, fuses q / k / v into one GEMM and a SiLU-gated MLP into gate + up (swiglu
+`quantforge.integrations.nn.QuantLinear`, fuses q / k / v into one GEMM and a SiLU-gated MLP into gate + up (swiglu
 epilogue) for Llama / Qwen / Mistral style blocks, and works under `torch.compile` and CUDA graphs.
 Layers whose `in_features` is not a multiple of the group size fall back to 64 / 32 / 16 (else stay dense).
-`QuantLinear.from_quantized(packed, scale, zero, ...)` wraps GPTQ / AWQ tensors converted with `quantforge.quant`.
+`QuantLinear.from_quantized(packed, scale, zero, ...)` wraps GPTQ / AWQ tensors converted with `quantforge.quantize.quant`.
 
 Real AWQ / GPTQ checkpoints go through `load_quantized_checkpoint` (4-bit, group-wise; `desc_act` act-order GPTQ is
 handled with a row permutation, `zeros_offset=0` for `gptq_v2`):
@@ -393,15 +420,15 @@ qnn.load_quantized_checkpoint(model, "Qwen2.5-0.5B-Instruct-GPTQ-Int4/model.safe
 
 The embeddings and norms are copied from the checkpoint as well (AWQ folds its activation scales into the norms, so
 the dense base model's norms are *not* the right ones). Checked against a dense twin (same dequantised weights in
-`nn.Linear`) with `benchmarks/hf_load_checkpoint.py`, wikitext-2 16 x 512: Qwen2.5-0.5B GPTQ-Int4 ppl 26.336
+`nn.Linear`) with `benchmarks/hf/hf_load_checkpoint.py`, wikitext-2 16 x 512: Qwen2.5-0.5B GPTQ-Int4 ppl 26.336
 vs 26.335, 59/59 greedy tokens identical, 182 tok/s CUDA-graph decode; AWQ ppl 26.689 vs 26.689, 59/59, 184 tok/s;
 **TinyLlama-1.1B-Chat GPTQ with `desc_act=True`** (TheBloke; all 154 layers act-ordered) ppl 17.259 vs 17.259, 60/60 greedy tokens;
 **a real FP8 checkpoint** (`RedHatAI/Qwen2.5-0.5B-Instruct-FP8-dynamic`, `method="fp8"`, per-channel scales expanded to group 128)
 ppl 22.543 vs 22.543 for its twin and 22.441 for the fp16 base model (greedy decoding diverges after 28 of 59 tokens: near-ties
 flip under the different fp16 rounding of the twin's matmul; the logits agree to 99.4 % top-1).
-Example with perplexity and decode speed: `benchmarks/hf_quantize_model.py` (RTN INT4, group 128, INT8 head). Perplexity on the
+Example with perplexity and decode speed: `benchmarks/hf/hf_quantize_model.py` (RTN INT4, group 128, INT8 head). Perplexity on the
 **whole** Wikitext-2 test split (the Phi row: first 8 windows only, marked *); decode speed is the mean of 7 interleaved CUDA-graph
-runs in one session on the 6 GB RTX 4050 (`benchmarks/decode_repeat.py`, spread in the table below):
+runs in one session on the 6 GB RTX 4050 (`benchmarks/hf/decode_repeat.py`, spread in the table below):
 
 | model | fp16 | INT4 + INT8 head |
 |---|---|---|
@@ -424,7 +451,7 @@ the GEMMs grow.
 ### Better 4-bit quality: GPTQ in the library
 
 ```python
-import quantforge.gptq as qgptq
+import quantforge.quantize.gptq as qgptq
 calib = qgptq.calibration_ids(tokenizer, train_text, nsamples=128, seqlen=512)    # [128, 512] token ids
 qgptq.quantize_model_gptq(model, calib, group_size=128)                          # INT4, replaces RTN
 qnn.quantize_model(model, "int8", only=("lm_head",), fuse=False)                  # lossless INT8 head
@@ -434,7 +461,7 @@ Sequential GPTQ (Hessian of every Linear input from the already quantised blocks
 through the Cholesky factor of H^-1, scales rounded to f16 before the error is propagated, calibration token norms capped at
 10x the median, see below). 49 s for Qwen2.5-0.5B, ~150 s for 1.5B, 300 s for 3B on the RTX 4050. Wikitext-2 perplexity on the
 **whole test split** (564-584 windows of 512 tokens; calibration: 128 x 512 tokens from the first 20 000 rows of the *train* split;
-INT8 head; `benchmarks/hf_gptq.py --nseq 0 --fp16`):
+INT8 head; `benchmarks/hf/hf_gptq.py --nseq 0 --fp16`):
 
 | model | fp16 | RTN INT4 | GPTQ INT4 | share of the RTN loss recovered |
 |---|--:|--:|--:|--:|
@@ -448,7 +475,7 @@ The speed of the kernels does not change (same layout).
 
 **A pitfall that the first version of this table hid.** On 8 test windows GPTQ looked better than RTN everywhere; on the
 whole test split it was *worse than RTN on Llama-3.2-1B* (24.08 against 22.28) and recovered only 24 % on Qwen2.5-1.5B.
-`benchmarks/ppl_per_window.py` showed GPTQ better than RTN in 83 % of the windows but with a few windows completely broken
+`benchmarks/hf/ppl_per_window.py` showed GPTQ better than RTN in 83 % of the windows but with a few windows completely broken
 (loss 9-10 per token instead of ~3), and a layer-by-layer comparison traced it to `layers.1.mlp.down_proj`: the layer that
 creates the "massive activation" of the attention-sink token (its input has a token 675x the median norm in Llama-3.2,
 790x in Qwen2.5-1.5B). That token dominates the Hessian and the error compensation then damages other tokens. Capping every
@@ -460,7 +487,7 @@ round-to-nearest at a cap of 10 (30: two windows, one by 2.8 nats; 5: none, but 
 Qwen-0.5B, so a fixed list of layers does not work. Options that did not help consistently, hence off by default: `clip=True`
 (per-group range shrinking), `act_order=True` (the layers lose the q/k/v fusion), larger damping, more calibration windows.
 
-**How robust is it?** (`benchmarks/hf_gptq.py --seed/--train`, `benchmarks/arc_eval.py`; whole Wikitext-2 test split, cap 10)
+**How robust is it?** (`benchmarks/hf/hf_gptq.py --seed/--train`, `benchmarks/hf/arc_eval.py`; whole Wikitext-2 test split, cap 10)
 
 | check | Qwen2.5-0.5B | Llama-3.2-1B | Qwen2.5-1.5B |
 |---|--:|--:|--:|
@@ -484,7 +511,7 @@ Zero-shot ARC accuracy of the GPTQ models (lm-evaluation-harness scoring, `acc` 
 (76.8 -> 65.6) and GPTQ gets back 7.5 of them (73.1; 75.0 with a cap of 30, within about 2 standard errors); for the other three models the differences
 between the variants are mostly within the standard error, i.e. these small models lose little on ARC at INT4 either way.
 
-**Run-to-run spread** (`benchmarks/decode_repeat.py`, `benchmarks/kernel_repeat.py`). Batch-1 CUDA-graph decode, 7 repetitions with fp16 and INT4
+**Run-to-run spread** (`benchmarks/hf/decode_repeat.py`, `benchmarks/ops/kernel_repeat.py`). Batch-1 CUDA-graph decode, 7 repetitions with fp16 and INT4
 (+ INT8 head) interleaved, mean +- standard deviation, one session:
 
 | model | fp16 (tok/s) | INT4 + INT8 head (tok/s) | speed-up |
@@ -503,8 +530,8 @@ both kernels together).
 ### As a PyTorch op
 
 ```python
-import quantforge.torch_ops                       # registers torch.ops.quantforge.w4a16_gemm
-y = quantforge.torch_ops.w4a16_linear(x, packed, scale, zero_point, group_size=128, bias=b)
+import quantforge.ops.torch_ops                       # registers torch.ops.quantforge.w4a16_gemm
+y = quantforge.ops.torch_ops.w4a16_linear(x, packed, scale, zero_point, group_size=128, bias=b)
 # x: f16 [..., K]  ->  y: f16 [..., N] (f32 accumulation); also works under torch.compile
 ```
 
@@ -518,13 +545,15 @@ Kernels are compiled for a *row bucket* (≤ 16, 64, 128, 256, 384, 512, … 409
 activations are zero-padded to the bucket) on first use, so 24 different prompt lengths need 9 kernels, and the
 compiled libraries are kept in `~/.cache/quantforge/kernels` (key = IR + options + tool binaries + shim source;
 `QUANTFORGE_KERNEL_CACHE` relocates it, `QUANTFORGE_NO_KERNEL_CACHE=1` disables it): a restarted server
-compiles nothing (the test suite takes 4 s instead of 46 s on a warm cache). Kernels are compiled per shape and cached; **warm each shape up once before
+compiles nothing (the test suite takes 4 s instead of 46 s on a warm cache). The first start also measures schedules for every
+layer shape; the planners compile their candidates in parallel (`QUANTFORGE_COMPILE_JOBS`, default half the CPUs, at most 8; 1 = one after
+another). Kernels are compiled per shape and cached; **warm each shape up once before
 capturing a graph** (module loading is not allowed during capture). `set_autotune(True)` tunes
 the tile options per shape instead of using the default decode schedule.
 Measured 4096 × 4096, weights L2-resident (8 MB < 24 MB L2): op ≈ 52–61 µs per call (eager or
 graph) against Marlin's 19–25 µs — with the L2 warm the QuantForge kernel (~43 µs) is
 latency-bound, Marlin is not. With the weights streamed from DRAM (a real model has far more weight
-than L2) the kernel is faster than Marlin (table above); the extra small kernels around it
+than L2) the kernel is on par with Marlin at decode ("Performance snapshot"); the extra small kernels around it
 (output init, f16 conversion, M < 16 padding) cost a few µs.
 
 The generated kernels issue 16-byte vector loads on the packed weights, scales and zero
@@ -541,15 +570,23 @@ The whole lowering is described in [`python/quantforge/PIPELINE.md`](python/quan
 | `include/QuantForge`, `lib/Dialect` | the `qf` dialect (`qf.unpack`, `qf.dequant` with per-tensor / group-wise parameters) |
 | `lib/Transforms` | passes + `--quantforge-gpu-pipeline` (`GPUPipeline.cpp`) |
 | `tools/quantforge-opt` | `mlir-opt`-style driver (all upstream passes + QuantForge's) |
-| `python/quantforge` | `e2e.py` (compile + run harness), `quant.py` (group-wise quantization, AWQ/GPTQ repack), `autotune.py`, `benchmark.py`, `smoke.py`, CUDA runtime shim |
+| `python/quantforge/compiler` | `e2e.py`: compile + run harness (drives `quantforge-opt`, `mlir-translate`, `ptxas`; loads and launches the kernels) |
+| `python/quantforge/planners` | `autotune.py` (tune cache, timing), `tile_plan.py`, `atomic_plan.py`, `int8_plan.py`: per-shape kernel choices |
+| `python/quantforge/ops` | `torch_ops.py` (`torch.ops.quantforge.*`), `kfold.py`, `bir.py`, `w4a8_op.py`, `moe.py` |
+| `python/quantforge/quantize` | `quant.py` (group-wise quantization, AWQ/GPTQ repack), `gptq.py`, checkpoint writers |
+| `python/quantforge/integrations` | `nn.py` (Hugging Face modules, `quantize_model`), `vllm_plugin.py` |
+| `python/quantforge/tools` | `pack.py` (kernel packs), `doctor.py`, `benchmark.py`, `baseline.py`, `smoke.py` |
+| `python/quantforge/runtime` | C / C++ / CUDA: the CUDA driver shim of the harness and the C++ torch runtime |
 | `test/Transforms`, `test/Dialect` | lit/FileCheck tests |
 | `test/E2E` | GPU tests: compile → run → compare with PyTorch |
-| `benchmarks/` | recorded baselines (JSON, with environment) and `compare_marlin.py` |
-| `scripts/` | `check.sh`, `sanitize.sh` |
+| `benchmarks/` | `ops/`, `hf/`, `vllm/`, `checkpoints/`, `baselines/` (recorded JSON), `proto/`, `results/` (raw runs); see `benchmarks/README.md` |
+| `scripts/` | `check.sh`, `sanitize.sh`, CI helpers |
+
+The old flat module names (`import quantforge.nn`, `python -m quantforge.pack`) still resolve to these modules.
 
 ## End-to-end on a real model
 
-`benchmarks/qwen_end_to_end.py` and `benchmarks/qwen_decode_graph.py` run **Qwen2.5-0.5B-Instruct**
+`benchmarks/hf/qwen_end_to_end.py` and `benchmarks/hf/qwen_decode_graph.py` run **Qwen2.5-0.5B-Instruct**
 with its official GPTQ-Int4 checkpoint, every decoder Linear replaced by the QuantForge kernel (the
 `gate_proj` + `up_proj` fused into one GEMM with the `swiglu` epilogue, `q/k/v_proj` fused into one
 GEMM with `quant.concat_columns`), on the RTX 4050 laptop GPU:
@@ -592,7 +629,7 @@ python -c "from vllm import LLM; LLM('Qwen/Qwen2.5-0.5B-Instruct-GPTQ-Int4', qua
 `quantization="quantforge"` loads a 4-bit GPTQ checkpoint exactly as vLLM does (tensor parallelism, fused qkv / gate_up layers, `desc_act`) and converts it once into
 the QuantForge layout; every linear layer then runs `torch.ops.quantforge.w4a16_gemm` (works under vLLM's `torch.compile` and CUDA graphs). Same GPTQ checkpoint,
 same engine, throughput in tokens/s summed over the concurrent requests (RTX 4050, best of 3, two independent runs agreed to 1-2 %;
-`benchmarks/vllm_batch_sweep.py`):
+`benchmarks/vllm/vllm_batch_sweep.py`):
 
 | model | requests | Marlin (vLLM) | QuantForge | QuantForge / Marlin |
 |---|--:|--:|--:|--:|
@@ -604,10 +641,10 @@ same engine, throughput in tokens/s summed over the concurrent requests (RTX 405
 | | 16 | 2012 | 1542 | 0.77 |
 | | 64 | 4929 | 3528 | 0.72 |
 
-Output agrees with Marlin (`benchmarks/vllm_compare_outputs.py`: 4 of 5 prompts identical over 64 greedy tokens, the fifth for 34 tokens; mean |log-probability
+Output agrees with Marlin (`benchmarks/vllm/vllm_compare_outputs.py`: 4 of 5 prompts identical over 64 greedy tokens, the fifth for 34 tokens; mean |log-probability
 difference| 0.002, max 0.017). The kernel-level table (M = 1, K x N) showed where the rest went: qkv 1536 x 2048 0.94x, gate/up 1536 x 17920 0.93x, but `o_proj`
 1536 x 1536 **0.73x**, `down_proj` 8960 x 1536 **0.62x** and 4864 x 896 **0.55x**: a long K with a narrow N gives only 12-24 blocks for 20 SMs. No tile / prefetch
-option fixes it (swept), so the plugin **folds K** (`python/quantforge/kfold.py`, `QUANTFORGE_KFOLD=0` to disable): K is cut into S slices that are laid side by side as
+option fixes it (swept), so the plugin **folds K** (`python/quantforge/ops/kfold.py`, `QUANTFORGE_KFOLD=0` to disable): K is cut into S slices that are laid side by side as
 columns of one wider GEMM (and as S rows of the activation). The tensor-core tile already has 16 rows, so while `M * S <= 16` the S-fold redundant arithmetic is free, the weights
 are still read once, by S times as many blocks with a K loop S times shorter. No compiler change; costs a second copy of the weights of the folded layers (only layers with
 N <= 2048). Kernel level, M = 1 (us, whole op in a CUDA graph): 4864 x 896 37.7 -> 23.3, 8960 x 1536 68.5 -> 43.0, 1536 x 1536 14.4 -> 12.6. Inside vLLM, same checkpoint
@@ -630,7 +667,7 @@ N <= 2048). Kernel level, M = 1 (us, whole op in a CUDA graph): 4864 x 896 37.7 
 
 **Split-K with an in-kernel reduction (`epilogue=atomic-add`, a later session).** The narrow, long-K layers (`down_proj`: 8960 x 1536 on the 1.5B, 4864 x 896 on the 0.5B) only had K-folding, which serves `16 // S` rows, so from 4 requests up they ran the plain kernel at 0.6-0.8 of Marlin (8960 x 1536 at 16 rows: 60 us against 41). The K reduction is now cut over S blocks that add their partial results with `red.global.add.f32` to a zeroed f32 buffer (`quantforge-fuse-epilogue`; the partial buffer and the reduce kernel of the old experimental `split-k` are gone, so there is no per-call allocation and the call is CUDA-graph safe), and the op converts it to f16 + bias with one more kernel; no second copy of the weights, any 1..16 rows. A planner (`atomic_plan.py`, measured once per GPU and shape) turns it on only where it is at least 12 % faster: 8960 x 1536 60 -> 46 us, 4864 x 896 26.7 -> 24.3 us; 1536 x 1536 and 896 x 896 keep the plain kernel. vLLM decode, QuantForge / Marlin at 1 / 4 / 16 / 64 requests (two interleaved runs each): **1.5B 0.92 / 0.92 / 0.92 / 0.81** (was 0.91 / 0.88 / 0.86 / 0.81; 129 / 509 / 1924 / 4783 tokens/s against Marlin 142 / 554 / 2091 / 5893), **0.5B 0.96 / 0.96 / 0.93 / 0.88** (was 0.95 / 0.95 / 0.92 / 0.88; 297 / 1133 / 4082 / 10387 against 308 / 1181 / 4368 / 11721). The summation order of the atomic adds varies, so two runs differ by an ulp in the layer outputs; `QUANTFORGE_NO_ATOMIC=1` restores the deterministic path. What is left at the kernel level is the gate / up layer (0.89-0.90, 79 % of the DRAM bandwidth) and the 64-row kernels (0.67 at 4096 x 4096): a hand-written CUDA prototype with Marlin's register-resident B layout (`benchmarks/proto/bir_w4a16.cu`, 16 rows) reached 52.2 us at 4096 x 4096 (compiler 50, Marlin 49.6) and 178 / 155 us at 4096 x 11008 (compiler 135.7, Marlin ~126), so repacking the weights is not what separates them from Marlin.
 
-Fold helps for 1-4 requests (+9 % / +15 % at the time, about +4 % now that the plain schedules are better) and does nothing from 16 requests up (more than `16 // S` rows: the plain kernel runs). The last two columns add, first, the width-aware default schedules (the tile options of the 17 to 64-row kernels and of the narrow-output decode kernels were tuned on 4096 x 4096 and were 1.5 to 3 times too slow for the small shapes of these models; autotune picks 32 / 64-column blocks and a look-ahead there, and I turned its winners into rules, `benchmarks/sweep_skinny.py`), then a second sweep that found 32 and 64-column blocks 11 to 52 % faster than 128-column ones for N <= 2048 at 32 and 64 rows (for wide outputs no candidate of 74 beat the defaults by more than 4 %, `benchmarks/sweep_skinny_blocks.py`) and a fused epilogue kernel for the folded layers (3 kernels per call instead of 5 to 7: 20 to 35 % faster per layer, but invisible in whole-model time, about 1 to 2 %, because the GPU is busy 97 % of the time anyway). Together: the 0.5B model reaches 0.87 to 0.96 of Marlin at 1 to 64 requests, the 1.5B model 0.74 to 0.87; the absolute speed rose by 4 to 7 % over the previous column. Ratios come from one run of Marlin and QuantForge back to back; Marlin itself moves by about 4 % between runs with the laptop's clocks.
+Fold helps for 1-4 requests (+9 % / +15 % at the time, about +4 % now that the plain schedules are better) and does nothing from 16 requests up (more than `16 // S` rows: the plain kernel runs). The last two columns add, first, the width-aware default schedules (the tile options of the 17 to 64-row kernels and of the narrow-output decode kernels were tuned on 4096 x 4096 and were 1.5 to 3 times too slow for the small shapes of these models; autotune picks 32 / 64-column blocks and a look-ahead there, and I turned its winners into rules, `benchmarks/ops/sweep_skinny.py`), then a second sweep that found 32 and 64-column blocks 11 to 52 % faster than 128-column ones for N <= 2048 at 32 and 64 rows (for wide outputs no candidate of 74 beat the defaults by more than 4 %, `benchmarks/ops/sweep_skinny_blocks.py`) and a fused epilogue kernel for the folded layers (3 kernels per call instead of 5 to 7: 20 to 35 % faster per layer, but invisible in whole-model time, about 1 to 2 %, because the GPU is busy 97 % of the time anyway). Together: the 0.5B model reaches 0.87 to 0.96 of Marlin at 1 to 64 requests, the 1.5B model 0.74 to 0.87; the absolute speed rose by 4 to 7 % over the previous column. Ratios come from one run of Marlin and QuantForge back to back; Marlin itself moves by about 4 % between runs with the laptop's clocks.
 
 **Split-K in the compiler (experimental, off by default).** The `ncu` comparison at 64 rows shows Marlin running 20 persistent blocks (one per SM, tensor pipe 67-75 % busy) where this
 compiler launches 32-76 blocks (50 %). `--quantforge-gpu-pipeline='... split-k=S'` cuts the K reduction into S grid chunks (`linalg::tileReductionUsingForall`, merged into one 3-D `scf.forall`, partial
@@ -679,7 +716,7 @@ INT8 per-token activation quantisation is hurt by outlier channels, and 4-bit we
 Here `W B` is computed once when the weights are quantised (online at load, or in GPTQ with the Hessian rotated to `B^T H B`), and the activation side costs one pass over the activations: inside the INT8
 quantisation kernel above 64 rows (`quantize_rows_rot`: the rotated row waits in shared memory for its scale, bit-identical to rotating and then quantising), as a small kernel below. 2-4 % of the decode step at 1-64 requests, 1-2 % above.
 
-Wikitext-2 perplexity (`benchmarks/vllm_ppl.py`, the kernels vLLM really runs; fake-quantisation of the same experiment: `research/rotation_ppl.py`):
+Wikitext-2 perplexity (`benchmarks/vllm/vllm_ppl.py`, the kernels vLLM really runs; fake-quantisation of the same experiment: `research/rotation_ppl.py`):
 
 | model | fp16 | W4A8, no rotation | W4A8 rotated |
 |---|--:|--:|--:|
@@ -716,7 +753,7 @@ A MoE layer is many small GEMMs with the same shape and different weights. The c
 `expert-problems` / `expert-roles`): the ordinary dense kernel is launched with `grid.z` = a list of *row-block problems*, takes the expert of each from a device `int32` array
 (`meta[z]`; a negative entry is padding and the block returns at once) and advances its weight / scale / zero-point pointers by that expert's slab, its activation / output
 pointers by the problem's slab. Rows are sorted by expert and padded to the row tile, so every row block belongs to one expert; everything has static shapes and no host
-synchronisation (CUDA graphs capture it). `quantforge.moe` wraps it: three small CUDA kernels (`runtime/moe_kernels.cu`: routing, gather, combine) around two grouped GEMMs (gate/up with the fused
+synchronisation (CUDA graphs capture it). `quantforge.ops.moe` wraps it: three small CUDA kernels (`runtime/moe_kernels.cu`: routing, gather, combine) around two grouped GEMMs (gate/up with the fused
 SwiGLU epilogue, then down); `QuantForgeMoEMethod` in the vLLM plugin takes vLLM's own MoE weight loader and router and replaces only the expert computation (vLLM 0.25.1 and 0.34.0, 4-bit GPTQ / AWQ, silu-gated experts, no expert parallelism).
 
 Measured on OLMoE-1B-7B GPTQ (64 experts, top-8, 3.7 GiB; the checkpoint quantises the router too, which vLLM cannot load, so the router was dequantised to fp16 in a local copy used by both sides),
@@ -742,7 +779,7 @@ The generated text is identical to the one of vLLM's Marlin MoE on four prompts 
 An ordinary fp16 / bf16 checkpoint (no GPTQ needed) is quantised to W4A8 (round-to-nearest, `quant.w4a8_quantize`, after the Hadamard rotation of ["Hadamard rotation of W4A8"](#hadamard-rotation-of-w4a8-new-in-050); `quantforge_w4a8_plain` skips it, `quantforge_w4a8_g64` uses groups of 64) while vLLM loads it: `LLM("Qwen/Qwen2.5-0.5B-Instruct", quantization="quantforge_w4a8", dtype="float16")`.
 Every linear layer whose sizes are multiples of 128 calls `torch.ops.quantforge.w4a8_hybrid` (`w4a8_op.py`): above 16 rows the compiled W4A8 kernel on the INT8 tensor cores (the per-token activation quantisation is the compiled
 `_int8_quantize_tokens`; with an eager one the prefill was half as fast), up to 16 rows the W4A16 decode kernels (with K-folding), both from the same weight; the branch is inside the op, so `torch.compile` and CUDA graphs see none.
-Measured on vLLM 0.25.1 (RTX 4050; `benchmarks/vllm_prefill.py`: prefill of 16 prompts of 975 tokens, decode of 1 / 16 requests; tokens/s, best of 3):
+Measured on vLLM 0.25.1 (RTX 4050; `benchmarks/vllm/vllm_prefill.py`: prefill of 16 prompts of 975 tokens, decode of 1 / 16 requests; tokens/s, best of 3):
 
 | model, method | prefill | decode 1 | decode 16 |
 |---|--:|--:|--:|
@@ -754,11 +791,11 @@ Measured on vLLM 0.25.1 (RTX 4050; `benchmarks/vllm_prefill.py`: prefill of 16 p
 | 1.5B GPTQ-Int4, `gptq_marlin` | 11517 | 135 | 1998 |
 | 1.5B GPTQ-Int4, `quantforge` (W4A16) | 7034 | 117 | 1638 |
 
-**High concurrency (a 6 GB card, vLLM, Qwen2.5-1.5B, `QF_GPU_UTIL=0.7` of `benchmarks/vllm_batch_sweep.py`; two interleaved runs):** the INT8 tensor cores pay off where the GEMMs are compute bound. Marlin 5642 / 7074 / 7480 / 7663 tokens/s at 64 / 128 / 192 / 256 requests; QuantForge W4A16 4823 / 5666 / 6470 / 6564 (0.85 / 0.80 / 0.87 / 0.86); **QuantForge W4A8 4890 / 6727 / 7963 / 8175 (0.87 / 0.95 / 1.06 / 1.07)**, i.e. it is faster than Marlin from about 192 concurrent requests on, at the quality of W4A8 (INT8 activations; perplexity 23.7 round-to-nearest, 21.1 with the GPTQ-quantised W4A8 checkpoint, against 20.5 for GPTQ W4A16 on the 0.5B). Mind the KV cache: with the 0.55 memory budget of the sweep script the two-layout weights leave no room for 256 sequences and the run is slower for that reason alone.
+**High concurrency (a 6 GB card, vLLM, Qwen2.5-1.5B, `QF_GPU_UTIL=0.7` of `benchmarks/vllm/vllm_batch_sweep.py`; two interleaved runs):** the INT8 tensor cores pay off where the GEMMs are compute bound. Marlin 5642 / 7074 / 7480 / 7663 tokens/s at 64 / 128 / 192 / 256 requests; QuantForge W4A16 4823 / 5666 / 6470 / 6564 (0.85 / 0.80 / 0.87 / 0.86); **QuantForge W4A8 4890 / 6727 / 7963 / 8175 (0.87 / 0.95 / 1.06 / 1.07)**, i.e. it is faster than Marlin from about 192 concurrent requests on, at the quality of W4A8 (INT8 activations; perplexity 23.7 round-to-nearest, 21.1 with the GPTQ-quantised W4A8 checkpoint, against 20.5 for GPTQ W4A16 on the 0.5B). Mind the KV cache: with the 0.55 memory budget of the sweep script the two-layout weights leave no room for 256 sequences and the run is slower for that reason alone.
 
 **Update: the one-copy layout (`compact`) is now the default** and, with tuned decode and 32 / 64-row INT8 schedules, runs at 0.95 / 0.96 / 0.95 / 0.97 / 0.95 / 0.96 of Marlin at 1 / 16 / 32 / 64 / 96 / 128 requests and 1.06 at 192-256 (Qwen2.5-1.5B, two interleaved runs; weights 1.13 GiB instead of 2.04): the numbers of the table above and of the next paragraph describe the older two-layout default (`QUANTFORGE_W4A8_DECODE=w4a16`).
 
-`QUANTFORGE_W4A8_DECODE=compact` keeps ONE copy of the nibbles: the decode reads the W4A8 layout itself (`e2e.W4A8DecodeGemm`, an f16 `matmul_transpose_b` with the weight tile built by a producer fused into the loads; `benchmarks/w4a8_decode_layout.py`: 1.0-1.75x slower than the dedicated W4A16 decode kernel) and the weights take 1.13 GiB instead of 2.04 GiB on the 1.5B; with the packed dequantisation pass below: prefill 36948 / 13273 / 6678 tokens/s (0.5B / 1.5B / 3B: 1.12x / 1.15x / 1.15x of Marlin), decode 269 / 3928 (0.5B), 115 / 1719 (1.5B), 69 / 1029 (3B) at 1 / 16 requests (after the f16-store epilogue and `valid-rows` also reached this kernel), i.e. 0.82-0.91x of Marlin. The fp16 weight of a layer that will be quantised is held on the CPU while the checkpoint is read (vLLM moves one module at a time to the GPU while it processes it), so the GPU never holds the whole fp16 model: **Qwen2.5-3B (6 GB in fp16) runs on this 5.6 GB card** in compact mode, 2.01 GiB of weights, prefill 6308 / decode 61 and 935 tokens/s at 1 / 16 requests, against 5782 / 81 / 1201 for GPTQ-Int4 with Marlin and 3923 / 71 / 1063 for the W4A16 plugin (`QUANTFORGE_W4A8_LOAD_ON_CPU=0` restores the old behaviour; the two-layout mode needs ~3.9 GiB and does not fit).
+`QUANTFORGE_W4A8_DECODE=compact` keeps ONE copy of the nibbles: the decode reads the W4A8 layout itself (`e2e.W4A8DecodeGemm`, an f16 `matmul_transpose_b` with the weight tile built by a producer fused into the loads; `benchmarks/ops/w4a8_decode_layout.py`: 1.0-1.75x slower than the dedicated W4A16 decode kernel) and the weights take 1.13 GiB instead of 2.04 GiB on the 1.5B; with the packed dequantisation pass below: prefill 36948 / 13273 / 6678 tokens/s (0.5B / 1.5B / 3B: 1.12x / 1.15x / 1.15x of Marlin), decode 269 / 3928 (0.5B), 115 / 1719 (1.5B), 69 / 1029 (3B) at 1 / 16 requests (after the f16-store epilogue and `valid-rows` also reached this kernel), i.e. 0.82-0.91x of Marlin. The fp16 weight of a layer that will be quantised is held on the CPU while the checkpoint is read (vLLM moves one module at a time to the GPU while it processes it), so the GPU never holds the whole fp16 model: **Qwen2.5-3B (6 GB in fp16) runs on this 5.6 GB card** in compact mode, 2.01 GiB of weights, prefill 6308 / decode 61 and 935 tokens/s at 1 / 16 requests, against 5782 / 81 / 1201 for GPTQ-Int4 with Marlin and 3923 / 71 / 1063 for the W4A16 plugin (`QUANTFORGE_W4A8_LOAD_ON_CPU=0` restores the old behaviour; the two-layout mode needs ~3.9 GiB and does not fit).
 
 So the prefill is at the level of fp16 / Marlin (1.05x on the 1.5B) and 1.6-1.7x the W4A16 plugin, the decode is the W4A16 kernels' (0.80-0.85x of Marlin). It is not a clear win over Marlin: its advantages are that it quantises a plain checkpoint and
 that the prefill GEMMs run on the INT8 tensor cores; its costs are that the weights are kept in both layouts (about one byte per weight, the memory of INT8 rather than of INT4), the quantisation is round-to-nearest (no GPTQ; perplexity of the 0.5B
@@ -766,12 +803,12 @@ that the prefill GEMMs run on the INT8 tensor cores; its costs are that the weig
 
 ### GPTQ checkpoints made with this repository, served by vLLM
 
-`benchmarks/make_gptq_checkpoint.py <hf model> <out dir> --train <wikitext-2 train parquet>` quantises a Hugging Face model with the GPTQ of this repository (`quantize_model_gptq(..., fuse=False)`) and writes it with `quantforge.gptq_checkpoint.save_gptq` in the ordinary AutoGPTQ tensor layout (`qweight` / `qzeros` / `scales` / `g_idx` per decoder linear layer, the rest fp16; act-order layers are refused for now): `LLM("out_dir", quantization="quantforge")` loads it. Checked on Llama-3.2-1B-Instruct (GQA with 8 KV heads, tied head, no q/k/v bias; 96 s to quantise on the RTX 4050): `benchmarks/vllm_check_gptq_checkpoint.py` runs the checkpoint in vLLM and the same dequantised weights in Hugging Face: all 5 prompts give identical greedy text (289 of 289 tokens), mean |log-probability difference| 0.001-0.003. From a kernel pack alone (JIT off) it decodes 151 / 583 / 2119 / 5419 / 6791 / 7375 tokens/s at 1 / 4 / 16 / 64 / 128 / 256 requests, and the online W4A8 path on the fp16 checkpoint 151 / 581 / 2137 / 5427 / 7565 / 8995 (`QF_GPU_UTIL=0.7`). The checkpoint keeps the zero points (asymmetric, `sym=false`), which is better quantisation but vLLM's Marlin loads symmetric GPTQ only: there is no Marlin run to compare with, `quantization="quantforge"` is the way to serve it.
+`benchmarks/checkpoints/make_gptq_checkpoint.py <hf model> <out dir> --train <wikitext-2 train parquet>` quantises a Hugging Face model with the GPTQ of this repository (`quantize_model_gptq(..., fuse=False)`) and writes it with `quantforge.quantize.gptq_checkpoint.save_gptq` in the ordinary AutoGPTQ tensor layout (`qweight` / `qzeros` / `scales` / `g_idx` per decoder linear layer, the rest fp16; act-order layers are refused for now): `LLM("out_dir", quantization="quantforge")` loads it. Checked on Llama-3.2-1B-Instruct (GQA with 8 KV heads, tied head, no q/k/v bias; 96 s to quantise on the RTX 4050): `benchmarks/vllm/vllm_check_gptq_checkpoint.py` runs the checkpoint in vLLM and the same dequantised weights in Hugging Face: all 5 prompts give identical greedy text (289 of 289 tokens), mean |log-probability difference| 0.001-0.003. From a kernel pack alone (JIT off) it decodes 151 / 583 / 2119 / 5419 / 6791 / 7375 tokens/s at 1 / 4 / 16 / 64 / 128 / 256 requests, and the online W4A8 path on the fp16 checkpoint 151 / 581 / 2137 / 5427 / 7565 / 8995 (`QF_GPU_UTIL=0.7`). The checkpoint keeps the zero points (asymmetric, `sym=false`), which is better quantisation but vLLM's Marlin loads symmetric GPTQ only: there is no Marlin run to compare with, `quantization="quantforge"` is the way to serve it.
 
 ### W4A8 checkpoints for vLLM (GPTQ quality, loads in seconds)
 
-`benchmarks/make_w4a8_checkpoint.py <model> <out_dir> --train <wikitext-2 train parquet>` quantises a Hugging Face model with the GPTQ of this format (`quantize_model_gptq(..., fmt="w4a8")`; `--rtn` for round-to-nearest; `--rotate` for the Hadamard rotation, decided per layer; `--group 64`) and writes it with
-`quantforge.w4a8_checkpoint.save_w4a8`: per decoder linear layer `weight` (int8 `[N, K/2]`, the `pack_k8` layout), `group_scale` / `group_zero` (int8 `[N, K/128]`), `w_scale` (f32 `[N]`), everything else dense fp16, and
+`benchmarks/checkpoints/make_w4a8_checkpoint.py <model> <out_dir> --train <wikitext-2 train parquet>` quantises a Hugging Face model with the GPTQ of this format (`quantize_model_gptq(..., fmt="w4a8")`; `--rtn` for round-to-nearest; `--rotate` for the Hadamard rotation, decided per layer; `--group 64`) and writes it with
+`quantforge.quantize.w4a8_checkpoint.save_w4a8`: per decoder linear layer `weight` (int8 `[N, K/2]`, the `pack_k8` layout), `group_scale` / `group_zero` (int8 `[N, K/128]`), `w_scale` (f32 `[N]`), everything else dense fp16, and
 `quantization_config = {"quant_method": "quantforge_w4a8"}` in `config.json`. `LLM("out_dir", quantization="quantforge_w4a8")` then loads the quantised tensors as they are (the loader shards them like any other layer): no fp16 copy, no round-to-nearest
 step. Qwen2.5-3B (GPTQ, perplexity 12.54 against 13.47 for the online round-to-nearest): 1.99 GiB, **loads in 2 s** (25 s online), prefill 6678 tokens/s, decode 65 / 994 at 1 / 16 requests (compact mode), the same speed as the online path.
 The first-token log-probabilities of vLLM and of the Hugging Face model the checkpoint came from agree to 0.001 (`test/E2E/test_w4a8_checkpoint.py`, slow tests with `QUANTFORGE_SLOW_TESTS=1`). Every decoder linear layer must have sizes that are multiples of 128; the layout is `format_version` 1.
@@ -783,13 +820,13 @@ activation scale) through `torch._scaled_mm` (cuBLASLt) on the FP8 tensor cores 
 (72-77 against 37-38 TFLOP/s sustained; an earlier version of this document said 1.8-2.6x from an fp16 baseline measured before the GPU reached its sustained clocks). It is **not** generated by the QuantForge compiler (LLVM 18 cannot emit the FP8 `mma`). Quality is good
 (Qwen2.5-0.5B wikitext-2 perplexity 19.10 against 18.79 for fp16 and 22.91 for INT4 RTN; Llama-3.2-1B 18.13 against 17.91), but the **speed is not**: whole-model
 prefill of Qwen2.5-0.5B takes 117 ms for 1 x 2048 tokens against 108 ms in fp16 (0.92x; per-tensor scales: 103 ms, but 326 against 214 ms for 8 x 512), because the quantise /
-rescale passes around the GEMM cost as much as the GEMM saves at these layer sizes (`benchmarks/hf_fp8_w8a8.py`). Per layer the speed ranges from 0.35x to 1.5x of fp16
+rescale passes around the GEMM cost as much as the GEMM saves at these layer sizes (`benchmarks/hf/hf_fp8_w8a8.py`). Per layer the speed ranges from 0.35x to 1.5x of fp16
 depending on the shape. A speed-up would need the activation quantisation and the scale epilogue fused into the GEMM (a compiler job). Use it for the 2x smaller weights
 and the quality, not for speed.
 
 ### Other models (from a Hugging Face cache)
 
-`benchmarks/hf_quantize_and_run.py` takes any fp16 Llama / Qwen2 / OLMo-2 / Phi-3 style model, quantises
+`benchmarks/hf/hf_quantize_and_run.py` takes any fp16 Llama / Qwen2 / OLMo-2 / Phi-3 style model, quantises
 every decoder Linear to INT4 (round-to-nearest, asymmetric, group 128 — a plain quantiser: use GPTQ / AWQ
 checkpoints for quality), runs it on the kernels (q/k/v and gate/up fused) and compares it with the
 original fp16 model and with the same INT4 weights dequantised to dense fp16. wikitext-2 test, 8 × 512
@@ -804,7 +841,7 @@ tokens, RTX 4050 laptop (6 GB):
 | Llama-3.2-3B-Instruct | does not fit | – | 18.544 | – | – → 55 |
 | Phi-3.5-mini-instruct (3.8 B) | does not fit | – | 9.618 | – | – (HF generate: 54) |
 
-A 7 B model fits the 6 GB card too, from a bitsandbytes NF4 checkpoint (`benchmarks/hf_bnb_to_quantforge.py`
+A 7 B model fits the 6 GB card too, from a bitsandbytes NF4 checkpoint (`benchmarks/hf/hf_bnb_to_quantforge.py`
 dequantises each Linear and re-quantises it to uniform INT4, layer by layer in place, since NF4's
 non-uniform code cannot be fed to an INT4 GEMM): `Mistral-7B-Instruct-v0.3` has wikitext-2 perplexity
 8.366 under bitsandbytes and 8.506 under QuantForge (the extra 0.14 is the second quantisation), 4.2 GB of
@@ -829,7 +866,7 @@ are handled, models whose `in_features` is not a multiple of 128 are rejected.
   above was measured at the start of the work; the tile planners, 32-row buckets and split-K added later raised the end-to-end ratios, see "Headline results" and the CHANGELOG): there the GEMM is
   compute bound and the compiler's mma loop reaches ~29 of the 44 TFLOP/s the hardware peaks at (Marlin ~37). The gap is not DRAM, tile choice or dequantisation
   arithmetic (ablated); a hand-written CUDA prototype that keeps B in registers like Marlin reaches 33-36 TFLOP/s when balanced (`PIPELINE.md`), closing it needs
-  that layout (a change of the weight format), which is not done. The W4A8 path (INT8 tensor cores, measured schedules) is what beats Marlin from ~64 rows of GEMM and from 128 concurrent requests end to end (1.04 / 1.13 / 1.18x at 128 / 192 / 256), at W4A8 quality; at 1-32 rows of one GEMM it is 0.8-1.0x of Marlin (the INT8 kernel itself is on par; the activation quantisation and, at 1-16 rows, the decode kernel cost the rest).
+  that layout (a change of the weight format), which is not done. The W4A8 path (INT8 tensor cores, measured schedules) is what beats Marlin as a rule from ~128 rows of GEMM and from 128 concurrent requests end to end (1.04 / 1.13 / 1.18x at 128 / 192 / 256), at W4A8 quality; at 1-96 rows of one GEMM it is mostly 0.8-1.0x of Marlin (the INT8 kernel itself is on par; the activation quantisation and, at 1-16 rows, the decode kernel cost the rest).
 * W4A8 rotation: measured on Qwen2.5 (0.5B, 1.5B), OLMo-2 1B, Phi-3.5-mini and Llama-3.2 (1B, 3B) only; it is not a free win (rotated everywhere, Llama-3.2-3B gets 1.1 perplexity worse because of one massive-activation layer) and the online method relies on a rule (the `down_proj` of the first four layers stays unrotated) that seven models support, not prove. Use `quantforge_w4a8_plain` as the reference when trying a new family; the GPTQ path decides per layer from calibration data.
 * MoE: 4-bit silu-gated experts only, one model run end to end (see "Mixture-of-experts models"), 0.93-0.96 of Marlin MoE at 1-32 concurrent requests, 0.88 in prefill. Not supported: expert parallelism, AMD / Apple GPUs, GPUs older than sm_80, tensor-parallel
   runs were not tested on more than one GPU, act-order layers cannot be written by `save_gptq`. Two GPU models were measured (an RTX 4050 laptop GPU and, for the two Qwen2.5 sizes above, an RTX 3090); the planners measure per GPU, a pack built on
@@ -843,7 +880,7 @@ are handled, models whose `in_features` is not a multiple of 128 are rejected.
   works through `quant.from_gptq_act_order` (rows permuted offline, `perm=` in `w4a16_linear`
   gathers the activations: one extra small kernel per call).
   Zero points are stored unpacked (`int8 [K/G, N]`); AWQ / GPTQ checkpoints are repacked
-  offline in Python (`quantforge.quant`). Besides round-trip tests against independent packers,
+  offline in Python (`quantforge.quantize.quant`). Besides round-trip tests against independent packers,
   real 4-bit checkpoints (Qwen2.5-0.5B-Instruct AWQ and GPTQ-Int4, group size 128, layers of
   shape 896 → 4864, 4864 → 896, 896 → 128, 896 → 896) are run through the kernels and compared
   with vLLM's AWQ dequantisation and an f32 reference built from the GPTQ file format

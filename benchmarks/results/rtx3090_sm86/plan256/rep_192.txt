@@ -1,0 +1,7 @@
+NVIDIA GeForce RTX 3090, 82 SMs; 192 rows, 18944x3584; us through the op, cold weights
+  fresh1     475.1 [475.1..477.2]   holds: atomic1='4|block-tile-m=64 warp-tile-m=32 warp-tile-n=64 block-tile-n=128 block'; pipe1=''; tile1n='block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 smem-sta'
+  fresh2     473.1 [472.1..485.4]   holds: atomic1='4|block-tile-m=64 warp-tile-m=32 warp-tile-n=64 block-tile-n=128 block'; pipe1=''; tile1n='block-tile-m=64 warp-tile-m=32 warp-tile-n=16 block-tile-n=32 smem-sta'
+  fresh3     442.4 [440.3..453.6]   holds: atomic1='4|block-tile-m=64 warp-tile-m=32 warp-tile-n=32 block-tile-n=64 block-'; pipe1=''; tile1n='block-tile-m=64 warp-tile-m=32 warp-tile-n=16 block-tile-n=32 smem-sta'
+  fresh4     452.6 [452.6..452.6]   holds: atomic1='4|block-tile-m=64 warp-tile-m=32 warp-tile-n=32 block-tile-n=64 block-'; pipe1=''; tile1n=''
+  base       452.6 [452.6..452.6]   holds: atomic1='4|block-tile-m=64 warp-tile-m=32 warp-tile-n=32 block-tile-n=64 block-'; pipe1=''; tile1n='block-tile-m=64 warp-tile-m=32 warp-tile-n=32 block-tile-n=64 smem-sta'; tilei8_1=''
+DONE plan_repeat

@@ -75,7 +75,7 @@ INT4 weights are read packed from HBM; cuBLAS reads pre-dequantised fp16.</p>
 the K loop (×3.4), vector/<code>cp.async</code> tile copies (×1.2–1.3), double buffering
 (×1.05–1.08 at ≥2048).</p>
 <h2 id="measured-against-marlin">Measured against Marlin<a class="headerlink" href="#measured-against-marlin" title="Permanent link">#</a></h2>
-<p>See README.md / <code>benchmarks/compare_marlin.py</code>: 0.7–0.9× Marlin's speed on the RTX 4050
+<p>See README.md / <code>benchmarks/ops/compare_marlin.py</code>: 0.7–0.9× Marlin's speed on the RTX 4050
 (group size 128), 2–2.5× faster than a pre-dequantised fp16 cuBLAS GEMM at decode.
 The vectorised scale / zero-point / packed-weight loads (<code>vectorize-loads</code>) took the
 group-wise decode kernel from 118 to 83 µs (1 × 4096 × 4096, warm L2) and the group-wise
@@ -124,7 +124,7 @@ hand in CUDA, see "Small batch" below.</p>
 <h2 id="decode-m-16">Decode (M ≤ 16)<a class="headerlink" href="#decode-m-16" title="Permanent link">#</a></h2>
 <p><code>decode=true</code> keeps one 16-row tile per block and spreads the N dimension over
 blocks (64 columns each), so a single read of the INT4 weights is the whole cost:
-the kernel is bandwidth-bound. <code>python/quantforge/autotune.py</code> searches tile /
+the kernel is bandwidth-bound. <code>python/quantforge/planners/autotune.py</code> searches tile /
 stage options per shape and caches the winner. Split-K was not needed for the
 shapes measured (4096 × 4096..11008); K ≫ N (e.g. 11008 × 4096) leaves only 64
 blocks and is the case where it would help.</p>

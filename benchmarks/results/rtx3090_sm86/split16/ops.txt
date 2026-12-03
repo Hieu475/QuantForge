@@ -1,0 +1,19 @@
+NVIDIA GeForce RTX 3090, 82 SMs; us per call through the op, cold weights
+K=3584 N=3584 M= 1: off    25.6 [25.6..25.6] (split 0)   on    25.6 [24.7..25.7] (split 0)   on/off speed 1.000x overlap   Marlin    15.4   rel err off 2.1e-04 on 2.1e-04
+K=3584 N=3584 M= 4: off    25.6 [25.6..26.6] (split 0)   on    25.6 [25.6..25.6] (split 0)   on/off speed 1.000x overlap   Marlin    15.4   rel err off 2.5e-04 on 2.5e-04
+K=3584 N=3584 M= 8: off    25.6 [25.6..25.6] (split 0)   on    25.6 [25.6..25.6] (split 0)   on/off speed 1.000x overlap   Marlin    15.4   rel err off 3.5e-04 on 3.5e-04
+K=3584 N=3584 M=16: off    25.6 [25.6..25.6] (split 0)   on    25.6 [25.6..25.6] (split 0)   on/off speed 1.000x overlap   Marlin    16.4   rel err off 3.6e-04 on 3.6e-04
+K=3584 N=4608 M= 1: off    26.1 [25.6..26.7] (split 0)   on    26.6 [25.6..26.6] (split 0)   on/off speed 0.981x overlap   Marlin    16.4   rel err off 3.4e-04 on 3.4e-04
+K=3584 N=4608 M= 4: off    26.6 [26.6..27.6] (split 0)   on    26.6 [26.6..26.7] (split 0)   on/off speed 1.000x overlap   Marlin    17.4   rel err off 3.3e-04 on 3.3e-04
+K=3584 N=4608 M= 8: off    26.6 [26.6..27.6] (split 0)   on    26.6 [26.6..26.6] (split 0)   on/off speed 1.000x overlap   Marlin    17.4   rel err off 3.1e-04 on 3.1e-04
+K=3584 N=4608 M=16: off    26.6 [25.6..26.6] (split 0)   on    26.1 [25.6..26.6] (split 0)   on/off speed 1.020x overlap   Marlin    19.5   rel err off 3.7e-04 on 3.7e-04
+K=18944 N=3584 M= 1: off    81.9 [81.9..84.0] (split 4)   on    81.9 [81.9..82.9] (split 4)   on/off speed 1.000x overlap   Marlin    48.1   rel err off 3.8e-04 on 3.8e-04
+K=18944 N=3584 M= 4: off    81.9 [81.9..86.0] (split 4)   on    82.4 [81.9..84.0] (split 4)   on/off speed 0.994x overlap   Marlin    48.1   rel err off 3.4e-04 on 3.4e-04
+K=18944 N=3584 M= 8: off    82.9 [81.9..85.0] (split 4)   on    82.9 [82.9..82.9] (split 4)   on/off speed 1.000x overlap   Marlin    48.1   rel err off 3.8e-04 on 3.8e-04
+K=18944 N=3584 M=16: off    82.4 [81.9..85.0] (split 4)   on    82.4 [81.9..84.0] (split 4)   on/off speed 1.000x overlap   Marlin    50.2   rel err off 3.4e-04 on 3.4e-04
+K=3584 N=37888 M= 1: off   106.5 [106.5..107.5] (split 0)   on   106.5 [105.5..106.5] (split 0)   on/off speed 1.000x overlap   Marlin    88.1   rel err off 4.2e-04 on 4.2e-04
+K=3584 N=37888 M= 4: off   106.5 [106.5..107.5] (split 0)   on   106.5 [106.5..106.5] (split 0)   on/off speed 1.000x overlap   Marlin    88.1   rel err off 3.8e-04 on 3.8e-04
+K=3584 N=37888 M= 8: off   106.5 [106.5..108.5] (split 0)   on   106.5 [106.5..107.5] (split 0)   on/off speed 1.000x overlap   Marlin    89.1   rel err off 3.9e-04 on 3.9e-04
+K=3584 N=37888 M=16: off   105.5 [105.5..105.5] (split 0)   on   105.5 [105.5..105.5] (split 0)   on/off speed 1.000x overlap   Marlin    96.3   rel err off 3.7e-04 on 3.7e-04
+same kernel  overlap : 16 cells, on/off speed 0.981x .. 1.020x
+DONE split16_ab

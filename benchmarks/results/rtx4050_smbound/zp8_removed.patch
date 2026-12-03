@@ -1,0 +1,432 @@
+diff --git a/python/quantforge/e2e.py b/python/quantforge/e2e.py
+index a3d75f8..1bc52eb 100644
+--- a/python/quantforge/e2e.py
++++ b/python/quantforge/e2e.py
+@@ -1060,8 +1060,18 @@ func.func @{cls.NAME}(%a: tensor<{M}x{K}xf16>, %bp: tensor<{N}x{K // 2}xi8>, %zp
+         self._fn(ctypes.byref(self._result), *(ctypes.byref(x) for x in d))
+ 
+ 
+-def w4a16_f16_ir(M: int, K: int, N: int, group_size: int, name: str = "w4a16_gemm_f16", bias: bool = False) -> str:
+-    """qf IR of the f16-store GEMM: y[f16] = f16(A @ dequant(W) + bias[n]) (`epilogue=f16-store`)."""
++def _int4_dequant_ir(K: int, N: int, group_size: int, zp8: bool) -> str:
++    """The `qf.dequant` line(s) of a group-wise INT4 weight `%w` -> `%wf`. `zp8`: every zero point of the weight is 8 (symmetric GPTQ), so the
++    operand is that constant and the kernel neither loads nor converts zero points (it keeps the `%zp` argument and does not read it: same ABI).
++    Measured on an RTX 4050 with the weights in L2, where the kernel and not DRAM is the limit: 14-20 % faster 16-row decode."""
++    rows = K // group_size
++    types = f"tensor<{K}x{N}xi8>, tensor<{rows}x{N}xf16>, {'tensor<i8>' if zp8 else f'tensor<{rows}x{N}xi8>'}"
++    constant = "%z8 = arith.constant dense<8> : tensor<i8>\n  " if zp8 else ""
++    return f"{constant}%wf = qf.dequant %w, %scale, {'%z8' if zp8 else '%zp'} : {types} -> tensor<{K}x{N}xf16>"
++
++
++def w4a16_f16_ir(M: int, K: int, N: int, group_size: int, name: str = "w4a16_gemm_f16", bias: bool = False, zp8: bool = False) -> str:
++    """qf IR of the f16-store GEMM: y[f16] = f16(A @ dequant(W) + bias[n]) (`epilogue=f16-store`). `zp8`: see `_int4_dequant_ir`."""
+     G = group_size
+     b_arg = f"%bias: tensor<{N}xf16> {{quantforge.int8_bias}}, " if bias else ""
+     b_in, b_ty, b_map, b_blk = (", %bias", f", tensor<{N}xf16>", ", #mn", ", %b: f16") if bias else ("", "", "", "")
+@@ -1072,7 +1082,7 @@ def w4a16_f16_ir(M: int, K: int, N: int, group_size: int, name: str = "w4a16_gem
+ func.func @{name}(%act: tensor<{M}x{K}xf16>, %wp: tensor<{K}x{N // 2}xi8>, %scale: tensor<{K // G}x{N}xf16>, %zp: tensor<{K // G}x{N}xi8>,
+                   {b_arg}%y: tensor<{M}x{N}xf16> {{quantforge.int8_out}}) -> tensor<{M}x{N}xf16> {{
+   %w = qf.unpack %wp : tensor<{K}x{N // 2}xi8> -> tensor<{K}x{N}xi8>
+-  %wf = qf.dequant %w, %scale, %zp : tensor<{K}x{N}xi8>, tensor<{K // G}x{N}xf16>, tensor<{K // G}x{N}xi8> -> tensor<{K}x{N}xf16>
++  {_int4_dequant_ir(K, N, G, zp8)}
+   %e = tensor.empty() : tensor<{M}x{N}xf32>
+   %c = linalg.matmul ins(%act, %wf : tensor<{M}x{K}xf16>, tensor<{K}x{N}xf16>) outs(%e : tensor<{M}x{N}xf32>) -> tensor<{M}x{N}xf32>
+   %r = linalg.generic {{indexing_maps = [#mmn{b_map}, #mmn], iterator_types = ["parallel", "parallel"], quantforge.no_tile, quantforge.no_vectorize}}
+@@ -1109,15 +1119,15 @@ class W4A16GemmF16:
+ 
+     @classmethod
+     def build(cls, M: int, K: int, N: int, group_size: int = 128, bias: bool = False, workdir=None, chip: str = "sm_80",
+-              pipeline_opts: str = "", valid_rows: int = 0) -> "W4A16GemmF16":
+-        """`valid_rows` R (1 <= R < M, one M block): the caller passes activations ``[R, K]`` and gets ``[R, N]`` back, no padded copy: the
++              pipeline_opts: str = "", valid_rows: int = 0, zp8: bool = False) -> "W4A16GemmF16":
++        """`zp8`: for weights whose zero points are all 8 (see `_int4_dequant_ir`); `launch` takes the same tensors. `valid_rows` R (1 <= R < M, one M block): the caller passes activations ``[R, K]`` and gets ``[R, N]`` back, no padded copy: the
+         kernel zero-fills the missing rows of the activation tile (cp.async src-size 0, nothing is read past the tensor) and does not store them."""
+         _check_shape(M, K, N, tile_sizes(pipeline_opts))
+         if valid_rows:
+             if not 0 < valid_rows < M or M > 16:
+                 raise ValueError("valid_rows must satisfy 0 < valid_rows < M <= 16")
+             pipeline_opts = f"{pipeline_opts} valid-rows={valid_rows}".strip()
+-        ir = w4a16_f16_ir(M, K, N, group_size, cls.NAME, bias)
++        ir = w4a16_f16_ir(M, K, N, group_size, cls.NAME, bias, zp8)
+         import tempfile
+ 
+         opts = f"{pipeline_opts} epilogue=f16-store".strip()
+@@ -1155,7 +1165,8 @@ class W4A16GemmAtomic:
+ 
+     @classmethod
+     def build(cls, M: int, K: int, N: int, group_size: int = 128, split_k: int = 2, workdir=None, chip: str = "sm_80",
+-              pipeline_opts: str = "", valid_rows: int = 0) -> "W4A16GemmAtomic":
++              pipeline_opts: str = "", valid_rows: int = 0, zp8: bool = False) -> "W4A16GemmAtomic":
++        """`zp8`: for weights whose zero points are all 8 (see `_int4_dequant_ir`); `launch` takes the same tensors."""
+         _check_shape(M, K, N, tile_sizes(pipeline_opts))
+         if M > 256 or split_k < 2 or K % (split_k * group_size):     # 256: the largest row bucket `atomic_plan` plans
+             raise ValueError("W4A16GemmAtomic: M <= 256, split_k >= 2 and K a multiple of split_k * group_size")
+@@ -1167,7 +1178,7 @@ class W4A16GemmAtomic:
+         ir = f"""func.func @{cls.NAME}(%act: tensor<{M}x{K}xf16>, %wp: tensor<{K}x{N // 2}xi8>, %scale: tensor<{K // G}x{N}xf16>, %zp: tensor<{K // G}x{N}xi8>,
+                       %c: tensor<{M}x{N}xf32> {{quantforge.int8_out}}) -> tensor<{M}x{N}xf32> {{
+   %w = qf.unpack %wp : tensor<{K}x{N // 2}xi8> -> tensor<{K}x{N}xi8>
+-  %wf = qf.dequant %w, %scale, %zp : tensor<{K}x{N}xi8>, tensor<{K // G}x{N}xf16>, tensor<{K // G}x{N}xi8> -> tensor<{K}x{N}xf16>
++  {_int4_dequant_ir(K, N, G, zp8)}
+   %r = linalg.matmul ins(%act, %wf : tensor<{M}x{K}xf16>, tensor<{K}x{N}xf16>) outs(%c : tensor<{M}x{N}xf32>) -> tensor<{M}x{N}xf32>
+   return %r : tensor<{M}x{N}xf32>
+ }}
+diff --git a/python/quantforge/kfold.py b/python/quantforge/kfold.py
+index 7c0dc8f..02b6213 100644
+--- a/python/quantforge/kfold.py
++++ b/python/quantforge/kfold.py
+@@ -57,20 +57,20 @@ def _factor(scale: torch.Tensor, scale_f: torch.Tensor) -> int:
+ 
+ def _kfold_impl(x: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, zero: torch.Tensor, packed_f: torch.Tensor,
+                 scale_f: torch.Tensor, zero_f: torch.Tensor, group_size: int,
+-                bias: Optional[torch.Tensor] = None) -> torch.Tensor:
++                bias: Optional[torch.Tensor] = None, zp8: Optional[torch.Tensor] = None) -> torch.Tensor:
+     lead = x.shape[:-1]
+     x2 = x.reshape(-1, x.shape[-1])
+     S = _factor(scale, scale_f)
+     if S > 1 and x2.shape[0] * S <= 16:
+         y = _folded_gemm(x2, packed_f, scale_f, zero_f, S, group_size, bias)
+     else:
+-        y = torch.ops.quantforge.w4a16_gemm(x2, packed, scale, zero, group_size, bias, "none")
++        y = torch.ops.quantforge.w4a16_gemm(x2, packed, scale, zero, group_size, bias, "none", zp8)
+     return y.reshape(*lead, y.shape[-1])
+ 
+ 
+ def _kfold_fake(x: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, zero: torch.Tensor, packed_f: torch.Tensor,
+                 scale_f: torch.Tensor, zero_f: torch.Tensor, group_size: int,
+-                bias: Optional[torch.Tensor] = None) -> torch.Tensor:
++                bias: Optional[torch.Tensor] = None, zp8: Optional[torch.Tensor] = None) -> torch.Tensor:
+     return x.new_empty((*x.shape[:-1], scale.shape[1]), dtype=torch.float16)
+ 
+ 
+@@ -88,12 +88,13 @@ def no_fold(device) -> tuple:
+ 
+ 
+ def linear(x: torch.Tensor, packed, scale, zero, folded, group_size: int,
+-           bias: Optional[torch.Tensor] = None, perm: Optional[torch.Tensor] = None) -> torch.Tensor:
++           bias: Optional[torch.Tensor] = None, perm: Optional[torch.Tensor] = None,
++           zp8: Optional[torch.Tensor] = None) -> torch.Tensor:
+     """``x @ dequant(W) + bias`` with the folded weights ``folded = (packed_f, scale_f, zero_f)`` (``no_fold`` for none);
+     the calls with more than ``16 // S`` rows take the plain kernel. ``x``: f16 ``[..., K]``."""
+     if perm is not None:
+         x = x.index_select(-1, perm.to(x.device))
+-    return torch.ops.quantforge.w4a16_gemm_kfold(x, packed, scale, zero, *folded, group_size, bias)
++    return torch.ops.quantforge.w4a16_gemm_kfold(x, packed, scale, zero, *folded, group_size, bias, zp8)
+ 
+ 
+ @recording_paused
+diff --git a/python/quantforge/pack.py b/python/quantforge/pack.py
+index 59c15a6..e602541 100644
+--- a/python/quantforge/pack.py
++++ b/python/quantforge/pack.py
+@@ -84,7 +84,7 @@ def sweep_layers(shapes, group: int = 128, rows=ROWS, log=print) -> None:
+     """Run each layer through the op for every row count (what the plugin does at run time)."""
+     import torch
+ 
+-    from . import atomic_plan, kfold
++    from . import atomic_plan, kfold, torch_ops
+     from .quant import pack_int4
+ 
+     dev = torch.device("cuda")
+@@ -100,11 +100,14 @@ def sweep_layers(shapes, group: int = 128, rows=ROWS, log=print) -> None:
+         zero = torch.randint(0, 16, (K // group, N), device=dev, dtype=torch.int8, generator=g)
+         S = kfold.plan_ksplit(K, N, group, 4)
+         atomic_plan.preplan(K, N, group)
+-        folded = kfold.fold_k(packed, scale, zero, S) if S > 1 else kfold.no_fold(dev)
+         b = (torch.rand(N, device=dev, generator=g) - 0.5).half() if bias else None
+-        for M in rows:
+-            x = (torch.rand(M, K, device=dev, generator=g) * 2 - 1).half()
+-            kfold.linear(x, packed, scale, zero, folded, group, b, None)
++        # both kinds of weights: any zero points, and all 8 (symmetric checkpoints run other kernels, see `torch_ops.zero_point_mark`)
++        for zp in (zero, torch.full_like(zero, 8)):
++            folded = kfold.fold_k(packed, scale, zp, S) if S > 1 else kfold.no_fold(dev)
++            mark = torch_ops.zero_point_mark(zp)
++            for M in rows:
++                x = (torch.rand(M, K, device=dev, generator=g) * 2 - 1).half()
++                kfold.linear(x, packed, scale, zp, folded, group, b, None, mark)
+         torch.cuda.synchronize()
+         log(f"  {name:8s} K={K:6d} N={N:6d} bias={int(bias)} fold={S}: {time.time() - t0:5.1f} s")
+ 
+diff --git a/python/quantforge/runtime/torch_runtime.cpp b/python/quantforge/runtime/torch_runtime.cpp
+index b309b4e..f97fad5 100644
+--- a/python/quantforge/runtime/torch_runtime.cpp
++++ b/python/quantforge/runtime/torch_runtime.cpp
+@@ -157,7 +157,7 @@ at::Tensor call_fallback(const at::Tensor &x, const at::Tensor &packed, const at
+ // its output; without it every chunk of a long prefill was computed into a fresh buffer and then copied: 73 MB per chunk for N = 17920, ~12 % of a prefill).
+ at::Tensor w4a16_gemm_rows(const at::Tensor &x, const at::Tensor &packed, const at::Tensor &scale,
+                            const at::Tensor &zero, int64_t group_size, const c10::optional<at::Tensor> &bias,
+-                           std::string activation, const c10::optional<at::Tensor> &dst = c10::nullopt) {
++                           std::string activation, bool zp8 = false, const c10::optional<at::Tensor> &dst = c10::nullopt) {
+   TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf, "x must be a float16 CUDA tensor");
+   TORCH_CHECK(x.dim() >= 1 && packed.dim() == 2, "bad shapes");
+   // INT4: packed [K, N/2]. INT8 (group-wise only): plain int8 [K, N], i.e. as wide as `scale`.
+@@ -189,7 +189,8 @@ at::Tensor w4a16_gemm_rows(const at::Tensor &x, const at::Tensor &packed, const
+   // Long-K narrow-N layers (down_proj, o_proj), 1..256 rows: K split over blocks that add their partial results atomically to a zeroed f32 buffer
+   // (atomic_plan.py decides per shape and row count; not hot = keep the plain kernel), then one kernel converts to f16 (+ bias). No weight copy.
+   if (post && bits == 4 && group_size > 0 && M <= kAtomicMaxRows && !cpp_no_atomic()) {
+-    Kernel ka = lookup(M, K, N, group_size, x.device().index(), "atomic", true, 4);
++    // ".zp8": the kernel with the zero point 8 built in (the caller says every zero point of this weight is 8); same arguments
++    Kernel ka = lookup(M, K, N, group_size, x.device().index(), zp8 ? "atomic.zp8" : "atomic", true, 4);
+     if (ka.hot && ka.fn) {
+       at::Tensor act = (ka.Mp == M) ? x2 : padded_activations(x2, ka.Mp);
+       at::Tensor acc = at::zeros({std::max<int64_t>(ka.Mp, 16), N}, x.options().dtype(at::kFloat));   // 16 rows for the decode tile, else the bucket
+@@ -208,7 +209,8 @@ at::Tensor w4a16_gemm_rows(const at::Tensor &x, const at::Tensor &packed, const
+   // INT4, group-wise, no activation: the kernel with the f16-store epilogue writes the f16 result (+ bias) itself, one kernel, no f32 buffer.
+   // `lookup` returns hot = false when that kernel cannot be built for the shape (then the f32 path below runs).
+   if (post && bits == 4 && group_size > 0 && !cpp_no_f16store()) {
+-    Kernel k16 = lookup(M, K, N, group_size, x.device().index(), bias.has_value() ? "f16sb" : "f16s", true, 4);
++    const std::string f16 = std::string(bias.has_value() ? "f16sb" : "f16s") + (zp8 ? ".zp8" : "");
++    Kernel k16 = lookup(M, K, N, group_size, x.device().index(), f16, true, 4);
+     at::Tensor bh;
+     if (bias.has_value())
+       bh = (bias->scalar_type() == at::kHalf ? *bias : bias->to(at::kHalf)).contiguous();
+@@ -256,14 +258,18 @@ at::Tensor w4a16_gemm_rows(const at::Tensor &x, const at::Tensor &packed, const
+ // chunks of kMaxRows rows written straight into the f16 result, so the temporary stays bounded.
+ constexpr int64_t kMaxRows = 2048;
+ 
++// `zp8_mark`: a non-empty tensor says that every zero point of this weight is 8 (symmetric INT4); None or an empty one says nothing. Only its size is
++// read, at run time (like the fold factor of `w4a16_gemm_kfold`): a graph that was compiled once stays correct for any weight. `zero` is still the
++// real zero-point tensor: every path without a ".zp8" kernel reads it.
+ at::Tensor w4a16_gemm(const at::Tensor &x, const at::Tensor &packed, const at::Tensor &scale,
+                       const at::Tensor &zero, int64_t group_size, const c10::optional<at::Tensor> &bias,
+-                      std::string activation) {
++                      std::string activation, const c10::optional<at::Tensor> &zp8_mark) {
++  const bool zp8 = zp8_mark.has_value() && zp8_mark->numel() > 0;
+   TORCH_CHECK(x.dim() >= 1 && x.size(-1) > 0, "bad shapes");
+   const int64_t K = x.size(-1);
+   const int64_t M = x.numel() / K;
+   if (M <= kMaxRows)
+-    return w4a16_gemm_rows(x, packed, scale, zero, group_size, bias, activation);
++    return w4a16_gemm_rows(x, packed, scale, zero, group_size, bias, activation, zp8);
+   const int64_t N = group_size > 0 ? scale.size(1) : packed.size(1) * 2;
+   const int64_t cols = activation == "swiglu" ? N / 2 : N;
+   at::Tensor x2 = x.reshape({M, K});
+@@ -271,7 +277,7 @@ at::Tensor w4a16_gemm(const at::Tensor &x, const at::Tensor &packed, const at::T
+   for (int64_t r = 0; r < M; r += kMaxRows) {
+     const int64_t n = std::min<int64_t>(kMaxRows, M - r);
+     at::Tensor dst = out.narrow(0, r, n);
+-    at::Tensor res = w4a16_gemm_rows(x2.narrow(0, r, n), packed, scale, zero, group_size, bias, activation, dst);
++    at::Tensor res = w4a16_gemm_rows(x2.narrow(0, r, n), packed, scale, zero, group_size, bias, activation, zp8, dst);
+     if (res.data_ptr() != dst.data_ptr())    // not written in place (a padded or non-f16-store chunk): copy it
+       dst.copy_(res);
+   }
+@@ -285,13 +291,14 @@ at::Tensor w4a16_gemm(const at::Tensor &x, const at::Tensor &packed, const at::T
+ // rows, or without the folded weights, it is the plain op.
+ at::Tensor w4a16_gemm_kfold(const at::Tensor &x, const at::Tensor &packed, const at::Tensor &scale,
+                             const at::Tensor &zero, const at::Tensor &packed_f, const at::Tensor &scale_f,
+-                            const at::Tensor &zero_f, int64_t group_size, const c10::optional<at::Tensor> &bias) {
++                            const at::Tensor &zero_f, int64_t group_size, const c10::optional<at::Tensor> &bias,
++                            const c10::optional<at::Tensor> &zp8_mark) {
+   TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() >= 1, "x must be a float16 CUDA tensor");
+   const int64_t K = x.size(-1);
+   const int64_t M = x.numel() / K;
+   const int64_t S = scale_f.numel() ? scale_f.size(1) / scale.size(1) : 1;
+   if (S <= 1 || M * S > 16)
+-    return w4a16_gemm(x, packed, scale, zero, group_size, bias, "none");
++    return w4a16_gemm(x, packed, scale, zero, group_size, bias, "none", zp8_mark);
+   const int64_t N = scale.size(1), Nf = S * N, Kf = K / S;
+   const int bits = (packed_f.size(1) == Nf) ? 8 : 4;
+   c10::cuda::CUDAGuard guard(x.device());
+@@ -303,7 +310,7 @@ at::Tensor w4a16_gemm_kfold(const at::Tensor &x, const at::Tensor &packed, const
+   if (!k.hot || !aligned16(x2) || !aligned16(packed_f) || !aligned16(scale_f) || !aligned16(zero_f) ||
+       !packed_f.is_contiguous() || !scale_f.is_contiguous() || !zero_f.is_contiguous()) {
+     // not on the hot path: the plain ops (same result, a few more kernels)
+-    at::Tensor yf = w4a16_gemm(x2, packed_f, scale_f, zero_f, group_size, c10::nullopt, "none");
++    at::Tensor yf = w4a16_gemm(x2, packed_f, scale_f, zero_f, group_size, c10::nullopt, "none", c10::nullopt);
+     at::Tensor y = yf.view({M, S, S, N}).diagonal(0, 1, 2).sum(at::IntArrayRef({-1}), false, at::kFloat).to(at::kHalf);
+     if (bias.has_value())
+       y = y + *bias;
+@@ -335,12 +342,12 @@ void clear_kernels() {
+ 
+ TORCH_LIBRARY(quantforge, m) {
+   m.def("w4a16_gemm(Tensor x, Tensor packed, Tensor scale, Tensor zero_point, int group_size, "
+-        "Tensor? bias=None, str activation=\"none\") -> Tensor");
++        "Tensor? bias=None, str activation=\"none\", Tensor? zp8=None) -> Tensor");
+ }
+ 
+ TORCH_LIBRARY_FRAGMENT(quantforge, m) {
+   m.def("w4a16_gemm_kfold(Tensor x, Tensor packed, Tensor scale, Tensor zero_point, Tensor packed_f, Tensor scale_f, "
+-        "Tensor zero_f, int group_size, Tensor? bias=None) -> Tensor");
++        "Tensor zero_f, int group_size, Tensor? bias=None, Tensor? zp8=None) -> Tensor");
+ }
+ 
+ TORCH_LIBRARY_IMPL(quantforge, CUDA, m) {
+diff --git a/python/quantforge/torch_ops.py b/python/quantforge/torch_ops.py
+index d6c8549..fb559f0 100644
+--- a/python/quantforge/torch_ops.py
++++ b/python/quantforge/torch_ops.py
+@@ -34,7 +34,7 @@ import torch
+ from .e2e import KernelUnavailable, W4A16Gemm
+ from .quant import unpack_int4
+ 
+-__all__ = ["w4a16_linear", "set_autotune", "clear_cache", "bucket_rows", "CPP_RUNTIME"]
++__all__ = ["w4a16_linear", "zero_point_mark", "set_autotune", "clear_cache", "bucket_rows", "CPP_RUNTIME"]
+ 
+ def _decode_opts(N: int) -> str:
+     """Default schedule of an M <= 16 call. The K tile is the knob that matters across LLM layer shapes: 128 wins for
+@@ -254,7 +254,18 @@ def _kernel_fold(R: int, K: int, N: int, group_size: int, kind: int):
+ _kernels_atomic: dict = {}
+ 
+ 
+-def _kernel_atomic(M: int, K: int, N: int, group_size: int):
++def _build_zp8(zp8: bool, build):
++    """``build(zp8)``; without a toolchain, where a kernel pack holds only the general kernel, that one: the same arguments and the same result,
++    it only reads the zero points that the ``.zp8`` kernel has built in."""
++    if zp8:
++        try:
++            return build(True)
++        except KernelUnavailable:
++            pass
++    return build(False)
++
++
++def _kernel_atomic(M: int, K: int, N: int, group_size: int, zp8: bool = False):
+     """The split-K kernel with in-kernel atomic reduction (see `atomic_plan`), or a `_NoKernel` (not hot: the C++ op takes the plain path).
+     M <= 16: M in {1, 2, 4, 8} exactly M rows (`valid-rows`) when the tile allows cp.async, otherwise a 16-row kernel on a padded copy.
+     17 <= M <= 256: the kernel of the row bucket (32 .. 256) on a padded copy."""
+@@ -269,13 +280,14 @@ def _kernel_atomic(M: int, K: int, N: int, group_size: int):
+         return _NoKernel(16, -1, -1)
+     S, opts = plan
+     R = rows if rows > 16 else (M if M in (1, 2, 4, 8) and atomic_plan.cp_async_ok(opts) and not os.environ.get("QUANTFORGE_NO_VALID_ROWS") else 16)
+-    key = (R, K, N, group_size)
++    key = (R, K, N, group_size, zp8)
+     k = _kernels_atomic.get(key)
+     if k is None:
+         with _lock:
+             k = _kernels_atomic.get(key)
+             if k is None:
+-                k = W4A16GemmAtomic.build(rows, K, N, group_size, S, pipeline_opts=opts, valid_rows=R if R < rows else 0)
++                k = _build_zp8(zp8, lambda z: W4A16GemmAtomic.build(rows, K, N, group_size, S, pipeline_opts=opts,
++                                                                    valid_rows=R if R < rows else 0, zp8=z))
+                 k.Mp, k.Kp, k.Np = R, K, N
+                 _kernels_atomic[key] = k
+     return k
+@@ -293,7 +305,7 @@ class _NoKernel:
+ _kernels_f16: dict = {}
+ 
+ 
+-def _kernel_f16(M: int, K: int, N: int, group_size: int, has_bias: bool):
++def _kernel_f16(M: int, K: int, N: int, group_size: int, has_bias: bool, zp8: bool = False):
+     """The W4A16 kernel with the f16-store epilogue for M rows (decode / skinny / prefill buckets), INT4 group-wise weights."""
+     from .e2e import W4A16GemmF16, padded_shape
+ 
+@@ -301,7 +313,7 @@ def _kernel_f16(M: int, K: int, N: int, group_size: int, has_bias: bool):
+     # M and its stores skipped, so the caller passes x itself, no padded copy. Other M use the bucket's kernel on a padded copy.
+     exact = M in (1, 2, 4, 8) and not os.environ.get("QUANTFORGE_NO_VALID_ROWS")
+     Mb = M if exact else bucket_rows(M)
+-    key = (Mb, K, N, group_size, has_bias, exact)
++    key = (Mb, K, N, group_size, has_bias, exact, zp8)
+     k = _kernels_f16.get(key)
+     if k is not None:
+         return k
+@@ -314,13 +326,14 @@ def _kernel_f16(M: int, K: int, N: int, group_size: int, has_bias: bool):
+                 k = _NoKernel(Mp, Kp, Np)
+             else:
+                 try:
+-                    k = W4A16GemmF16.build(Mp, K, N, group_size, bias=has_bias, pipeline_opts=opts, valid_rows=Mb if exact and Mb < Mp else 0)
++                    k = _build_zp8(zp8, lambda z: W4A16GemmF16.build(Mp, K, N, group_size, bias=has_bias, pipeline_opts=opts,
++                                                                     valid_rows=Mb if exact and Mb < Mp else 0, zp8=z))
+                     k.Mp, k.Kp, k.Np = (Mb if exact and Mb < Mp else Mp), K, N
+                 except RuntimeError:
+                     if not (exact and Mb < Mp):
+                         raise
+                     # the schedule cannot zero-fill the activation tile with cp.async: the bucket's kernel on a padded copy
+-                    k = W4A16GemmF16.build(Mp, K, N, group_size, bias=has_bias, pipeline_opts=opts)
++                    k = _build_zp8(zp8, lambda z: W4A16GemmF16.build(Mp, K, N, group_size, bias=has_bias, pipeline_opts=opts, zp8=z))
+                     k.Mp, k.Kp, k.Np = Mp, K, N
+             _kernels_f16[key] = k
+     return k
+@@ -370,6 +383,7 @@ def _python_impl(
+     group_size: int,
+     bias: Optional[torch.Tensor] = None,
+     activation: str = "none",
++    zp8: Optional[torch.Tensor] = None,       # ignored: these kernels read the zero points
+ ) -> torch.Tensor:
+     """Reference / fallback implementation (also the hot path when the C++ runtime is unavailable)."""
+     K = x.shape[-1]
+@@ -409,7 +423,7 @@ def _python_impl(
+     return out.to(x.dtype).reshape(*x.shape[:-1], cols)
+ 
+ 
+-def _fake(x, packed, scale, zero_point, group_size, bias=None, activation="none"):
++def _fake(x, packed, scale, zero_point, group_size, bias=None, activation="none", zp8=None):
+     n = _out_cols(packed, scale, group_size)
+     cols = n // 2 if activation == "swiglu" else n
+     return x.new_empty(*x.shape[:-1], cols)
+@@ -458,12 +472,14 @@ def _load_cpp_runtime():
+                 return 0, 0, 16, -1, -1
+ 
+         def builder_(M, K, N, group_size, device_index, activation, overwrite, kind):
++            zp8 = activation.endswith(".zp8")               # only the f16-store and split-K kernels have such a variant
++            activation = activation.removesuffix(".zp8")
+             addr = lambda f: (ctypes.cast(f, ctypes.c_void_p).value or 0) if f is not None else 0  # noqa: E731
+             if activation in ("f16s", "f16sb"):               # the f16-store kernel (W4A16GemmF16)
+-                k = _kernel_f16(M, K, N, group_size, activation == "f16sb")
++                k = _kernel_f16(M, K, N, group_size, activation == "f16sb", zp8)
+                 return addr(k._fn), addr(k._set_stream), k.Mp, k.Kp, k.Np
+             if activation == "atomic":                        # split-K with atomic reduction for long-K narrow layers (see atomic_plan)
+-                k = _kernel_atomic(M, K, N, group_size)
++                k = _kernel_atomic(M, K, N, group_size, zp8)
+                 return addr(k._fn), addr(k._set_stream), k.Mp, k.Kp, k.Np
+             if activation == "foldvr":                        # K-folded GEMM: exact rows, no padded copy (see _kernel_fold)
+                 k = _kernel_fold(M, K, N, group_size, kind)
+@@ -494,6 +510,14 @@ else:
+ CPP_RUNTIME = _cpp is not None
+ 
+ 
++def zero_point_mark(zero_point: torch.Tensor) -> torch.Tensor:
++    """The ``zp8`` argument of the ops for these zero points: one element if every one is 8 (symmetric INT4, as GPTQ ``sym`` checkpoints are),
++    else empty. Reads the whole tensor (a device sync): call it once, when the weights are loaded, not per forward pass.
++    ``QUANTFORGE_NO_ZP8=1``: always empty."""
++    symmetric = not os.environ.get("QUANTFORGE_NO_ZP8") and zero_point.numel() > 0 and bool((zero_point == 8).all())
++    return torch.empty(1 if symmetric else 0, dtype=torch.int8, device=zero_point.device)
++
++
+ def w4a16_linear(
+     x: torch.Tensor,
+     packed: torch.Tensor,
+@@ -503,6 +527,7 @@ def w4a16_linear(
+     bias: Optional[torch.Tensor] = None,
+     activation: str = "none",
+     perm: Optional[torch.Tensor] = None,
++    zp8: Optional[torch.Tensor] = None,
+ ) -> torch.Tensor:
+     """``act(x @ dequant(W) + bias)`` for an f16 ``x`` of shape ``[..., K]`` (see the module
+     docstring); ``activation``: none | relu | silu | gelu (tanh form) | swiglu, fused into the kernel.
+@@ -510,9 +535,11 @@ def w4a16_linear(
+     by column (``quantforge.quant.interleave_gate_up``); the result is ``silu(x @ Wg) * (x @ Wu)``,
+     half as wide as the GEMM.
+     ``perm``: row permutation of an act-order GPTQ weight (``quant.from_gptq_act_order``); the
+-    activations are gathered with it first (one extra small kernel)."""
++    activations are gathered with it first (one extra small kernel).
++    ``zp8``: a non-empty tensor (`zero_point_mark(zero_point)` makes it) says that every zero point is 8, and the faster kernels that have
++    that built in are used where they exist. It must be true: nothing checks it on a call."""
+     if x.dtype != torch.float16:
+         raise TypeError(f"x must be float16, got {x.dtype}")
+     if perm is not None:  # GPTQ act-order: the weight rows were permuted offline
+         x = x.index_select(-1, perm.to(x.device))
+-    return torch.ops.quantforge.w4a16_gemm(x, packed, scale, zero_point, group_size, bias, activation)
++    return torch.ops.quantforge.w4a16_gemm(x, packed, scale, zero_point, group_size, bias, activation, zp8)
+diff --git a/python/quantforge/vllm_plugin.py b/python/quantforge/vllm_plugin.py
+index 895c9ce..28ce430 100644
+--- a/python/quantforge/vllm_plugin.py
++++ b/python/quantforge/vllm_plugin.py
+@@ -87,6 +87,10 @@ if HAVE_VLLM:
+         layer.qf_packed, layer.qf_scale, layer.qf_zero = param(packed), param(scale.half()), param(zero)
+         layer.qf_perm = param(perm) if perm is not None else None
+         layer.qf_group = group
++        # symmetric weights (every zero point 8) take kernels that have it built in. A tensor whose size says so, not a constant: see `kfold._factor`
++        from . import torch_ops
++
++        layer.qf_zp8 = param(torch_ops.zero_point_mark(zero))
+         # narrow-N decode layers get a second, folded copy of the weights (kfold.py); the others a placeholder, so that
+         # every layer calls the same op and the graph vLLM compiles (and caches) does not depend on this choice
+         S = 1
+@@ -111,7 +115,7 @@ if HAVE_VLLM:
+         xh = x if x.dtype == torch.float16 else x.half()
+         y = kfold.linear(xh, layer.qf_packed, layer.qf_scale, layer.qf_zero,
+                          (layer.qf_packed_f, layer.qf_scale_f, layer.qf_zero_f), layer.qf_group,
+-                         None if bias is None else bias.half(), layer.qf_perm)
++                         None if bias is None else bias.half(), layer.qf_perm, layer.qf_zp8)
+         return y if x.dtype == torch.float16 else y.to(x.dtype)
+ 
+     class QuantForgeAWQLinearMethod(BaseAWQLinearMethod):

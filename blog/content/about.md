@@ -7,7 +7,7 @@ This blog documents **QuantForge**, an open-source MLIR-based kernel compiler fo
 
 * A `qf` MLIR dialect (`qf.unpack`, `qf.dequant`) and about twenty passes that lower a quantised matmul to PTX: tiling, shared-memory promotion with `cp.async` pipelines, fusion of the dequantisation into the weight loads, vectorised loads, packed `f16x2` dequantisation, register-resident accumulators, `mma.sync` Tensor Core lowering, weight prefetch, fused epilogues.
 * A PyTorch custom op (`quantforge::w4a16_gemm`) with a C++ dispatcher hot path, works under `torch.compile` and CUDA graphs.
-* `quantforge.nn` / `quantforge.gptq`: quantise any Hugging Face causal LM (RTN or GPTQ) or load real AWQ / GPTQ checkpoints.
+* `quantforge.integrations.nn` / `quantforge.quantize.gptq`: quantise any Hugging Face causal LM (RTN or GPTQ) or load real AWQ / GPTQ checkpoints.
 * 37 FileCheck tests, about 70 GPU end-to-end tests, and a `compute-sanitizer` (memcheck + racecheck) script that runs 54 pipeline variants.
 
 ## How to read the numbers

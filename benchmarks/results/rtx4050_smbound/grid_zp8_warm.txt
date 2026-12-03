@@ -1,0 +1,19 @@
+rows= 16   3584x 3584 split=1 bn=128 bk=128 blocks=  28 ( 1.4/SM)   6.4MB  general    44.0 ( 146 GB/s)  zp8    45.1  speedup 0.977x slower
+rows= 16   3584x 3584 split=1 bn= 64 bk=128 blocks=  56 ( 2.8/SM)   6.4MB  general    35.7 ( 180 GB/s)  zp8    36.4  speedup 0.983x overlap
+rows= 16   3584x 3584 split=1 bn= 32 bk=128 blocks= 112 ( 5.6/SM)   6.4MB  general    48.1 ( 133 GB/s)  zp8    47.1  speedup 1.022x faster
+rows= 16   3584x 3584 split=2 bn=128 bk=128 blocks=  56 ( 2.8/SM)   6.4MB  general    52.2 ( 123 GB/s)  zp8    45.1  speedup 1.159x faster
+rows= 16   3584x 3584 split=2 bn= 64 bk=128 blocks= 112 ( 5.6/SM)   6.4MB  general    48.1 ( 133 GB/s)  zp8    42.0  speedup 1.146x faster
+rows= 16   3584x 3584 split=4 bn= 64 bk=128 blocks= 224 (11.2/SM)   6.4MB  general    48.1 ( 133 GB/s)  zp8    43.3  speedup 1.112x faster
+rows= 16   3584x 3584 split=7 bn= 64 bk=128 blocks= 392 (19.6/SM)   6.4MB  general    51.2 ( 125 GB/s)  zp8    46.1  speedup 1.111x faster
+rows= 16  18944x  896 split=1 bn= 64 bk=128 blocks=  14 ( 0.7/SM)   8.5MB  general    81.4 ( 104 GB/s)  zp8    81.0  speedup 1.004x overlap
+rows= 16  18944x  896 split=2 bn= 64 bk=128 blocks=  28 ( 1.4/SM)   8.5MB  general    85.0 ( 100 GB/s)  zp8    69.6  speedup 1.221x faster
+rows= 16  18944x  896 split=4 bn= 64 bk=128 blocks=  56 ( 2.8/SM)   8.5MB  general    66.6 ( 128 GB/s)  zp8    55.3  speedup 1.204x faster
+rows= 16  18944x  896 split=4 bn= 32 bk=128 blocks= 112 ( 5.6/SM)   8.5MB  general    68.6 ( 124 GB/s)  zp8    64.5  speedup 1.063x faster
+rows= 16  18944x  896 split=4 bn=128 bk=128 blocks=  28 ( 1.4/SM)   8.5MB  general    81.9 ( 104 GB/s)  zp8    71.7  speedup 1.143x faster
+rows= 16  18944x  896 split=4 bn= 64 bk= 64 blocks=  56 ( 2.8/SM)   8.5MB  general    72.8 ( 117 GB/s)  zp8    57.3  speedup 1.270x faster
+rows= 16   1792x 8192 split=1 bn=128 bk=128 blocks=  64 ( 3.2/SM)   7.3MB  general    44.0 ( 167 GB/s)  zp8    45.1  speedup 0.976x slower
+rows= 16   1792x 8192 split=1 bn= 64 bk=128 blocks= 128 ( 6.4/SM)   7.3MB  general    39.9 ( 184 GB/s)  zp8    41.0  speedup 0.975x slower
+rows= 32   8960x 1536 split=1 bn= 64 bk=128 blocks=  24 ( 1.2/SM)   6.9MB  general    76.7 (  90 GB/s)  zp8    78.4  speedup 0.978x slower
+rows= 32   8960x 1536 split=2 bn= 64 bk=128 blocks=  48 ( 2.4/SM)   6.9MB  general    73.7 (  93 GB/s)  zp8    66.4  speedup 1.111x faster
+32,8960,1536,4,64,128 not built: ValueError W4A16GemmAtomic: M <= 256, split_k >= 2 and K a multiple of split_k * group_size
+DONE grid_zp8

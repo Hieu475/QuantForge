@@ -52,7 +52,7 @@ for c in "${CASES[@]}"; do
     echo "=== $tool  opts='$opts' shape='$shape'"
     # shellcheck disable=SC2086
     if ! "$SAN" --tool "$tool" --error-exitcode 1 \
-         python3 python/quantforge/smoke.py "$opts" $shape; then
+         python3 python/quantforge/tools/smoke.py "$opts" $shape; then
       echo "FAILED: $tool opts='$opts' shape='$shape'"; fail=1
     fi
   done

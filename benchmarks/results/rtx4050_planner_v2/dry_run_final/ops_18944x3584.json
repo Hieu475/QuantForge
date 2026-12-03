@@ -1,0 +1,34 @@
+[
+ {
+  "K": 18944,
+  "N": 3584,
+  "rows": 32,
+  "M": 32,
+  "us": {
+   "old": 251.90401077270508,
+   "median": 250.88000297546387,
+   "pipe": 242.68800020217896,
+   "Marlin": 196.60800695419312
+  },
+  "launched": {
+   "old": [
+    [
+     0,
+     "block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 block-tile-k=128 smem-stages=1 prefetch-distance=1"
+    ]
+   ],
+   "median": [
+    [
+     0,
+     "block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 block-tile-k=128 smem-stages=1 prefetch-distance=1"
+    ]
+   ],
+   "pipe": [
+    [
+     0,
+     "block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=2 prefetch-distance=1"
+    ]
+   ]
+  }
+ }
+]

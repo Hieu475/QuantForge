@@ -34,8 +34,8 @@ def test_gptq_is_not_worse_than_rtn_on_the_windows_where_it_once_broke():
     pd = pytest.importorskip("pandas")
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    import quantforge.gptq as qg
-    import quantforge.nn as qnn
+    import quantforge.quantize.gptq as qg
+    import quantforge.integrations.nn as qnn
 
     try:
         tok = AutoTokenizer.from_pretrained(MODEL, local_files_only=True)

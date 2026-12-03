@@ -20,8 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import torch  # noqa: E402
 
 from test_w4a16_e2e import _require_gpu  # noqa: E402
-from quantforge import quant  # noqa: E402
-from quantforge.e2e import W4A16Gemm  # noqa: E402
+from quantforge.quantize import quant  # noqa: E402
+from quantforge.compiler.e2e import W4A16Gemm  # noqa: E402
 
 AWQ = "Qwen/Qwen2.5-0.5B-Instruct-AWQ"
 GPTQ = "Qwen/Qwen2.5-0.5B-Instruct-GPTQ-Int4"
@@ -105,7 +105,7 @@ def test_real_awq_checkpoint():
 
 def _gptq_reference_weights(qw, qz, sc, K, N):
     """f32 weights straight from the GPTQ file format (own unpacking, independent of
-    quantforge.quant): qweight packs 8 consecutive K rows per int32, qzeros 8 columns per int32
+    quantforge.quantize.quant): qweight packs 8 consecutive K rows per int32, qzeros 8 columns per int32
     holding zero - 1."""
     shifts = torch.arange(0, 32, 4, device=qw.device, dtype=torch.int32)
     q = ((qw.unsqueeze(1) >> shifts.view(1, 8, 1)) & 0xF).reshape(K, N).float()

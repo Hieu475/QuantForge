@@ -1,4 +1,4 @@
-"""`quantforge.gptq_checkpoint`: the tensors written for a quantised layer read back, through the GPTQ reader of the vLLM plugin, as the same weights."""
+"""`quantforge.quantize.gptq_checkpoint`: the tensors written for a quantised layer read back, through the GPTQ reader of the vLLM plugin, as the same weights."""
 import sys
 from pathlib import Path
 
@@ -8,9 +8,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pytest  # noqa: E402
 import torch  # noqa: E402
 
-from quantforge import quant  # noqa: E402
-from quantforge.gptq_checkpoint import gptq_tensors, save_gptq  # noqa: E402
-from quantforge.nn import QuantLinear  # noqa: E402
+from quantforge.quantize import quant  # noqa: E402
+from quantforge.quantize.gptq_checkpoint import gptq_tensors, save_gptq  # noqa: E402
+from quantforge.integrations.nn import QuantLinear  # noqa: E402
 
 
 def _layer(K=256, N=192, G=64, bias=True, seed=0):

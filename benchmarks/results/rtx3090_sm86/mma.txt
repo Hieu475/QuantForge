@@ -1,0 +1,5 @@
+NVIDIA GeForce RTX 3090, 82 SMs, sm_86
+fp16 in, fp32 accumulate      74.8 T(FL)OPS
+fp16 in, fp16 accumulate     149.5 T(FL)OPS
+int8 in, int32 accumulate    299.1 T(FL)OPS
+ratios vs fp16/fp32acc: fp16acc 2.00x  int8 4.00x

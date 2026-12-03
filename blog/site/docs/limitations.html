@@ -26,10 +26,10 @@
   above was measured at the start of the work; the tile planners, 32-row buckets and split-K added later raised the end-to-end ratios, see "Headline results" and the CHANGELOG): there the GEMM is
   compute bound and the compiler's mma loop reaches ~29 of the 44 TFLOP/s the hardware peaks at (Marlin ~37). The gap is not DRAM, tile choice or dequantisation
   arithmetic (ablated); a hand-written CUDA prototype that keeps B in registers like Marlin reaches 33-36 TFLOP/s when balanced (<code>PIPELINE.md</code>), closing it needs
-  that layout (a change of the weight format), which is not done. The W4A8 path (INT8 tensor cores, measured schedules) is what beats Marlin from ~64 rows of GEMM and from 128 concurrent requests end to end (1.04 / 1.13 / 1.18x at 128 / 192 / 256), at W4A8 quality; at 1-32 rows of one GEMM it is 0.8-1.0x of Marlin (the INT8 kernel itself is on par; the activation quantisation and, at 1-16 rows, the decode kernel cost the rest).</li>
+  that layout (a change of the weight format), which is not done. The W4A8 path (INT8 tensor cores, measured schedules) is what beats Marlin as a rule from ~128 rows of GEMM and from 128 concurrent requests end to end (1.04 / 1.13 / 1.18x at 128 / 192 / 256), at W4A8 quality; at 1-96 rows of one GEMM it is mostly 0.8-1.0x of Marlin (the INT8 kernel itself is on par; the activation quantisation and, at 1-16 rows, the decode kernel cost the rest).</li>
 <li>W4A8 rotation: measured on Qwen2.5 (0.5B, 1.5B), OLMo-2 1B, Phi-3.5-mini and Llama-3.2 (1B, 3B) only; it is not a free win (rotated everywhere, Llama-3.2-3B gets 1.1 perplexity worse because of one massive-activation layer) and the online method relies on a rule (the <code>down_proj</code> of the first four layers stays unrotated) that seven models support, not prove. Use <code>quantforge_w4a8_plain</code> as the reference when trying a new family; the GPTQ path decides per layer from calibration data.</li>
 <li>MoE: 4-bit silu-gated experts only, one model run end to end (see "Mixture-of-experts models"), 0.93-0.96 of Marlin MoE at 1-32 concurrent requests, 0.88 in prefill. Not supported: expert parallelism, AMD / Apple GPUs, GPUs older than sm_80, tensor-parallel
-  runs were not tested on more than one GPU, act-order layers cannot be written by <code>save_gptq</code>. Only one GPU model was measured; the planners measure per GPU, a pack built on
+  runs were not tested on more than one GPU, act-order layers cannot be written by <code>save_gptq</code>. Two GPU models were measured (an RTX 4050 laptop GPU and, for the two Qwen2.5 sizes above, an RTX 3090); the planners measure per GPU, a pack built on
   one GPU carries its decisions (other GPU models fall back to the rule-based schedules without a compiler).</li>
 <li>Schedules by rows: M ≤ 16 one 16-row decode tile, ≤ 32 / ≤ 64 skinny 32 / 64-row tiles, larger M 64 / 128-row
   tiles (the torch op buckets M and picks them; <code>autotune</code> searches them).</li>
@@ -40,7 +40,7 @@
   works through <code>quant.from_gptq_act_order</code> (rows permuted offline, <code>perm=</code> in <code>w4a16_linear</code>
   gathers the activations: one extra small kernel per call).
   Zero points are stored unpacked (<code>int8 [K/G, N]</code>); AWQ / GPTQ checkpoints are repacked
-  offline in Python (<code>quantforge.quant</code>). Besides round-trip tests against independent packers,
+  offline in Python (<code>quantforge.quantize.quant</code>). Besides round-trip tests against independent packers,
   real 4-bit checkpoints (Qwen2.5-0.5B-Instruct AWQ and GPTQ-Int4, group size 128, layers of
   shape 896 → 4864, 4864 → 896, 896 → 128, 896 → 896) are run through the kernels and compared
   with vLLM's AWQ dequantisation and an f32 reference built from the GPTQ file format
@@ -88,8 +88,32 @@
 <td><code>mlir-opt</code>-style driver (all upstream passes + QuantForge's)</td>
 </tr>
 <tr>
-<td><code>python/quantforge</code></td>
-<td><code>e2e.py</code> (compile + run harness), <code>quant.py</code> (group-wise quantization, AWQ/GPTQ repack), <code>autotune.py</code>, <code>benchmark.py</code>, <code>smoke.py</code>, CUDA runtime shim</td>
+<td><code>python/quantforge/compiler</code></td>
+<td><code>e2e.py</code>: compile + run harness (drives <code>quantforge-opt</code>, <code>mlir-translate</code>, <code>ptxas</code>; loads and launches the kernels)</td>
+</tr>
+<tr>
+<td><code>python/quantforge/planners</code></td>
+<td><code>autotune.py</code> (tune cache, timing), <code>tile_plan.py</code>, <code>atomic_plan.py</code>, <code>int8_plan.py</code>: per-shape kernel choices</td>
+</tr>
+<tr>
+<td><code>python/quantforge/ops</code></td>
+<td><code>torch_ops.py</code> (<code>torch.ops.quantforge.*</code>), <code>kfold.py</code>, <code>bir.py</code>, <code>w4a8_op.py</code>, <code>moe.py</code></td>
+</tr>
+<tr>
+<td><code>python/quantforge/quantize</code></td>
+<td><code>quant.py</code> (group-wise quantization, AWQ/GPTQ repack), <code>gptq.py</code>, checkpoint writers</td>
+</tr>
+<tr>
+<td><code>python/quantforge/integrations</code></td>
+<td><code>nn.py</code> (Hugging Face modules, <code>quantize_model</code>), <code>vllm_plugin.py</code></td>
+</tr>
+<tr>
+<td><code>python/quantforge/tools</code></td>
+<td><code>pack.py</code> (kernel packs), <code>doctor.py</code>, <code>benchmark.py</code>, <code>baseline.py</code>, <code>smoke.py</code></td>
+</tr>
+<tr>
+<td><code>python/quantforge/runtime</code></td>
+<td>C / C++ / CUDA: the CUDA driver shim of the harness and the C++ torch runtime</td>
 </tr>
 <tr>
 <td><code>test/Transforms</code>, <code>test/Dialect</code></td>
@@ -101,14 +125,15 @@
 </tr>
 <tr>
 <td><code>benchmarks/</code></td>
-<td>recorded baselines (JSON, with environment) and <code>compare_marlin.py</code></td>
+<td><code>ops/</code>, <code>hf/</code>, <code>vllm/</code>, <code>checkpoints/</code>, <code>baselines/</code> (recorded JSON), <code>proto/</code>, <code>results/</code> (raw runs); see <code>benchmarks/README.md</code></td>
 </tr>
 <tr>
 <td><code>scripts/</code></td>
-<td><code>check.sh</code>, <code>sanitize.sh</code></td>
+<td><code>check.sh</code>, <code>sanitize.sh</code>, CI helpers</td>
 </tr>
 </tbody>
 </table>
+<p>The old flat module names (<code>import quantforge.nn</code>, <code>python -m quantforge.pack</code>) still resolve to these modules.</p>
 <h2 id="contributing">Contributing<a class="headerlink" href="#contributing" title="Permanent link">#</a></h2>
 <p>See <a href="https://github.com/Hieu475/QuantForge/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a>.</p><div class="pager"><a href="results.html">&larr; Results</a><a href="changelog.html">Changelog &rarr;</a></div></article></div>
 </main>

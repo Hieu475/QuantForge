@@ -17,7 +17,7 @@ Các cạm bẫy này áp dụng cho mọi công việc kernel trên GPU laptop,
 2. **L2 còn ấm làm kernel trông nhanh hơn thực tế.** RTX 4050 có 24 MB L2, nên weight INT4 8 MB nằm lại trong cache giữa các vòng benchmark và benchmark đo chính cache. Trước mỗi lần gọi tôi flush L2.
 3. **Cách flush cũng quan trọng.** Ghi vào buffer 256 MB để lại các dòng dirty trong L2, việc write-back làm kernel *kế tiếp* chậm 20 đến 50 phần trăm; đọc buffer thì loại cache sạch. Sau đó phải chạm lại activation, nếu không một harness tình cờ copy chúng (để pad) sẽ đưa cho kernel một A còn nóng.
 4. **Xung nhịp trôi.** GPU dùng chung với desktop và xung nhịp dao động tới 30 phần trăm giữa các phiên. So các kernel *xen kẽ trong cùng một lần chạy*, không bao giờ so với con số của hôm qua. (Lời đính chính là một ví dụ.)
-5. **Kiểm tra rằng các byte đến từ DRAM.** `ncu --cache-control all --metrics dram__bytes_read.sum` trên kernel decode báo **9.2 MB** đọc từ DRAM cho 8.65 MB weight và scale; ở 50 micro giây đó là khoảng **184 GB/s**, về cơ bản là giới hạn DRAM của card. Thay flush 256 MB bằng flush 1 GB không làm đổi thời gian của kernel nào (50.3 micro giây cho cả hai). Script là `benchmarks/l2_residency_check.py`.
+5. **Kiểm tra rằng các byte đến từ DRAM.** `ncu --cache-control all --metrics dram__bytes_read.sum` trên kernel decode báo **9.2 MB** đọc từ DRAM cho 8.65 MB weight và scale; ở 50 micro giây đó là khoảng **184 GB/s**, về cơ bản là giới hạn DRAM của card. Thay flush 256 MB bằng flush 1 GB không làm đổi thời gian của kernel nào (50.3 micro giây cho cả hai). Script là `benchmarks/ops/l2_residency_check.py`.
 
 Vậy ở 4096 x 4096 kernel sinh ra và Marlin **cùng ở giới hạn DRAM**, và hòa chính là kết quả mong đợi.
 

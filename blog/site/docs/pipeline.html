@@ -25,7 +25,7 @@
 </details><pre><code>quantforge-opt in.mlir --quantforge-gpu-pipeline='chip=sm_80' -o lowered.mlir
 </code></pre>
 <p>Input: tensor-level IR with <code>qf.unpack</code> / <code>qf.dequant</code> / <code>linalg.matmul</code>
-(see <code>python/quantforge/e2e.py::w4a16_gemm_ir</code>). <code>qf.dequant</code> takes per-tensor
+(see <code>python/quantforge/compiler/e2e.py::w4a16_gemm_ir</code>). <code>qf.dequant</code> takes per-tensor
 (rank-0) <strong>or group-wise</strong> scale / zero point (<code>tensor&lt;K/G x N&gt;</code> against a
 <code>tensor&lt;K x N&gt;</code> weight; the group extent must divide K). <code>qf.unpack</code> may be
 omitted: <code>qf.dequant</code> of an <code>i8</code> <code>[K, N]</code> tensor is the W8A16 kernel. Output: LLVM-dialect module with
@@ -137,7 +137,7 @@ the kernel(s) embedded as <code>gpu.binary</code> (PTX) and a host function +
 <tr>
 <td><code>accumulate</code></td>
 <td>true</td>
-<td><code>true</code>: <code>C += A @ W</code> (accumulators start from C: bias / residual by initialisation). <code>false</code>: <code>C = A @ W</code>: <code>quantforge-overwrite-output</code> zeroes the initial accumulator loads (only loads that feed <code>vector.insert</code> chains, never the loop-carried look-ahead registers), so the caller need not zero the output and no read of C happens. Tensor Core + <code>hoist-acc</code> path only</td>
+<td><code>true</code>: <code>C += A @ W</code> (accumulators start from C: bias / residual by initialisation). <code>false</code>: <code>C = A @ W</code>: <code>quantforge-overwrite-output</code> zeroes the initial accumulator loads (only loads that feed <code>vector.insert</code> chains, never the loop-carried look-ahead registers), so the caller need not zero the output and no read of C happens. Tensor Core path with <code>hoist-acc</code> and <code>register-tile</code> only (rejected otherwise, see below the table)</td>
 </tr>
 <tr>
 <td><code>epilogue</code></td>
@@ -157,7 +157,7 @@ the kernel(s) embedded as <code>gpu.binary</code> (PTX) and a host function +
 <tr>
 <td><code>register-tile</code></td>
 <td>true</td>
-<td>Tensor Core only: unroll the warp's m16×n8 loops and keep its whole 64×64 accumulator in registers across the K loop</td>
+<td>Tensor Core only: unroll the warp's m16×n8 loops and keep its whole 64×64 accumulator in registers across the K loop. Required by <code>accumulate=false</code> and by every <code>epilogue</code> but <code>atomic-add</code></td>
 </tr>
 <tr>
 <td><code>hoist-acc</code></td>
@@ -186,6 +186,10 @@ the kernel(s) embedded as <code>gpu.binary</code> (PTX) and a host function +
 </tr>
 </tbody>
 </table>
+<p><strong>Outputs that are final only after the K loop.</strong> Every activation (<code>epilogue</code>), the converting stores (<code>int8-dequant</code>, <code>f16-store</code>) and <code>accumulate=false</code> are right only when the
+accumulator stays in registers across the whole K loop: <code>tensor-core</code>, <code>threads</code>, <code>smem</code>, <code>hoist-acc</code> and <code>register-tile</code> all on. Without that the kernel reads and writes C in every
+K iteration, so an activation would be applied each time and an overwritten C would keep the last K tile only. The pipeline rejects those combinations. (<code>atomic-add</code> adds the part of
+each iteration and is exact without <code>register-tile</code>; a plain <code>C += A @ W</code> is exact with any of these options.)</p>
 <h2 id="constraints">Constraints<a class="headerlink" href="#constraints" title="Permanent link">#</a></h2>
 <ul>
 <li>M, N multiples of the block tile (128, or 16 / 64 with <code>decode=true</code>) and K a
@@ -209,12 +213,12 @@ uses parameter <code>[k / G, n]</code>. The fused kernel recomputes the dequanti
 staging the B tile, so the scale / zero point of a thread's 8 columns are one
 16-byte + one 8-byte load per work item (<code>vectorize-loads</code>). Cost relative to
 per-tensor parameters at 4096³: ~12 % (2048³: ~10 %), decode ~15–20 %.
-Checkpoints in AWQ / GPTQ layout are repacked by <code>quantforge.quant.from_awq</code> /
+Checkpoints in AWQ / GPTQ layout are repacked by <code>quantforge.quantize.quant.from_awq</code> /
 <code>from_gptq</code>; act-order (<code>desc_act</code>) GPTQ goes through <code>quant.from_gptq_act_order</code>, which permutes the rows offline and returns the activation permutation (<code>perm=</code> in the torch op).</p>
 <h2 id="testing">Testing<a class="headerlink" href="#testing" title="Permanent link">#</a></h2>
 <pre><code>lit test/Transforms                       # QUANTFORGE_BUILD_DIR=&lt;build&gt;, FILECHECK=FileCheck-18
 python test/E2E/test_w4a16_e2e.py         # runs on the GPU, compares with PyTorch
-python python/quantforge/benchmark.py 2048
+python python/quantforge/tools/benchmark.py 2048
 </code></pre><aside class="related"><h2>Related posts</h2><ul><li><a href="../posts/01-overview.html">QuantForge: generating INT4 / INT8 / FP8 GEMM kernels with MLIR</a></li></ul></aside><div class="pager"><a href="quantisation.html">&larr; Quantisation formats</a><a href="kernels.html">Kernels and measurements &rarr;</a></div></article></div>
 </main>
 <footer><div class="wrap">QuantForge is open source under the Apache License 2.0 with LLVM Exceptions. Measurements: one RTX 4050 Laptop GPU (sm_89, 6 GB).</div></footer>

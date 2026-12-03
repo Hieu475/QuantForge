@@ -1,0 +1,27 @@
+NVIDIA GeForce RTX 4050 Laptop GPU, 20 SMs; us per call through the op, cold weights; sides: old median pipe
+
+== K=3584 N=37888   planning took old 22 s, median 19 s, pipe 33 s
+   rows  16 M=  1:  old   426.0  median   428.0  pipe   403.5   median/old 0.995x pipe/old 1.056x   Marlin   379.0 (old 0.89, median 0.89, pipe 0.94)
+           old: plain    bn=128 wn=16 bk=128
+        median: plain    bn=128 wn=16 bk=128
+          pipe: plain    bn=128 wn=16 bk=32
+   rows  16 M= 16:  old   435.2  median   436.2  pipe   399.4   median/old 0.998x pipe/old 1.090x   Marlin   387.1 (old 0.89, median 0.89, pipe 0.97)
+           old: plain    bn=128 wn=16 bk=128
+        median: plain    bn=128 wn=16 bk=128
+          pipe: plain    bn=128 wn=16 bk=32
+   rows  32 M= 32:  old   481.3  median   432.1  pipe   431.1   median/old 1.114x pipe/old 1.116x   Marlin   395.3 (old 0.82, median 0.91, pipe 0.92)
+           old: plain    bm=32 wm=16 wn=32 bn=128 bk=128
+        median: plain    bm=32 wm=16 wn=32 bn=128 bk=32
+          pipe: plain    bm=32 wm=16 wn=32 bn=128 bk=32
+   rows  64 M= 64:  same kernels on all sides
+   rows  96 M= 96:  same kernels on all sides
+   rows 128 M=128:  same kernels on all sides
+   rows 160 M=160:  same kernels on all sides
+   rows 192 M=192:  same kernels on all sides
+   rows 256 M=256:  same kernels on all sides
+
+3 cells measured, 6 with the same kernels on all sides
+median against old   : geomean speed 1.034x over 3 measured cells; 1 with other kernels: median 1.114x, worst 1.114x, best 1.114x, 1 faster and 0 slower by more than 2 %
+  pipe against old   : geomean speed 1.087x over 3 measured cells; 3 with other kernels: median 1.090x, worst 1.056x, best 1.116x, 3 faster and 0 slower by more than 2 %
+  pipe against median: geomean speed 1.051x over 3 measured cells; 2 with other kernels: median 1.092x, worst 1.061x, best 1.092x, 2 faster and 0 slower by more than 2 %
+DONE results/planner_v2/ops_3584x37888.json

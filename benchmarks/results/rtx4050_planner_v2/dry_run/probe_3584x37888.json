@@ -1,0 +1,1559 @@
+[
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": null,
+  "us": {
+   "1": 405.5039882659912,
+   "16": 402.43199467658997
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   0,
+   "decode=true block-tile-n=32 warp-tile-n=8 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 1202.1759748458862,
+   "16": 1238.0160093307495
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   0,
+   "decode=true block-tile-n=32 warp-tile-n=8 block-tile-k=128 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 1219.5839881896973,
+   "16": 1251.3279914855957
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   0,
+   "decode=true block-tile-n=32 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 1205.2479982376099,
+   "16": 1229.8239469528198
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   0,
+   "decode=true block-tile-n=32 warp-tile-n=16 block-tile-k=128 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 1199.1039514541626,
+   "16": 1226.7520427703857
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   0,
+   "decode=true block-tile-n=64 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 1173.5039949417114,
+   "16": 1203.1999826431274
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   2,
+   "decode=true block-tile-n=64 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 1069.0560340881348,
+   "16": 1139.7119760513306
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   0,
+   "decode=true block-tile-n=64 warp-tile-n=16 block-tile-k=128 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 1165.3120517730713,
+   "16": 1167.3920154571533
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   2,
+   "decode=true block-tile-n=64 warp-tile-n=16 block-tile-k=128 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 1089.5359516143799,
+   "16": 1124.351978302002
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   0,
+   "decode=true block-tile-n=64 warp-tile-n=8 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 757.7599883079529,
+   "16": 759.8080039024353
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   2,
+   "decode=true block-tile-n=64 warp-tile-n=8 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 724.9919772148132,
+   "16": 742.3999905586243
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 560.1279735565186,
+   "16": 560.1279735565186
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   2,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 522.2399830818176,
+   "16": 525.3120064735413
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 461.8239998817444,
+   "16": 468.9919948577881
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 430.07999658584595,
+   "16": 442.59199500083923
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   2,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 507.9039931297302,
+   "16": 550.9120225906372
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "screen",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 490.4960095882416,
+   "16": 518.1440114974976
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=2 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 599.0399718284607,
+   "16": 585.7279896736145
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 461.8239998817444,
+   "16": 465.92000126838684
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=3 prefetch-distance=2"
+  ],
+  "us": {
+   "1": 507.9039931297302,
+   "16": 517.1200037002563
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 477.183997631073,
+   "16": 483.3280146121979
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=2 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 548.8640069961548,
+   "16": 553.9839863777161
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=2 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 488.44799399375916,
+   "16": 519.1680192947388
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 490.4960095882416,
+   "16": 515.0719881057739
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=3 prefetch-distance=2"
+  ],
+  "us": {
+   "1": 730.1120162010193,
+   "16": 746.4960217475891
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 487.42398619651794,
+   "16": 513.0239725112915
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=2 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 489.47200179100037,
+   "16": 510.97601652145386
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   2,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=2 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 576.5119791030884,
+   "16": 580.6080102920532
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   2,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 509.95200872421265,
+   "16": 520.19202709198
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   2,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=3 prefetch-distance=2"
+  ],
+  "us": {
+   "1": 529.4079780578613,
+   "16": 526.3360142707825
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   2,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 536.575973033905,
+   "16": 544.7679758071899
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   2,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=2 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 563.1999969482422,
+   "16": 569.3439841270447
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=2 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 432.12801218032837,
+   "16": 443.58399510383606
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 441.3760006427765,
+   "16": 442.3680007457733
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=3 prefetch-distance=2"
+  ],
+  "us": {
+   "1": 439.29600715637207,
+   "16": 454.0160000324249
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 440.3199851512909,
+   "16": 435.2000057697296
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=2 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 438.27199935913086,
+   "16": 433.0559968948364
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=2 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 472.06398844718933,
+   "16": 467.9679870605469
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 560.1279735565186,
+   "16": 562.175989151001
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=3 prefetch-distance=2"
+  ],
+  "us": {
+   "1": 402.43199467658997,
+   "16": 405.5039882659912
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 482.30400681495667,
+   "16": 479.2320132255554
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=2 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 499.58398938179016,
+   "16": 488.44799399375916
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=64 warp-tile-n=8 block-tile-k=64 smem-stages=2 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 949.2480158805847,
+   "16": 963.5840058326721
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=64 warp-tile-n=8 block-tile-k=64 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 774.1439938545227,
+   "16": 772.0959782600403
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=64 warp-tile-n=8 block-tile-k=64 smem-stages=3 prefetch-distance=2"
+  ],
+  "us": {
+   "1": 715.7760262489319,
+   "16": 734.2079877853394
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=64 warp-tile-n=8 block-tile-k=64 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 1158.1439971923828,
+   "16": 1145.8560228347778
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "decode=true block-tile-n=64 warp-tile-n=8 block-tile-k=64 smem-stages=2 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 995.3280091285706,
+   "16": 1011.7119550704956
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "final",
+  "cand": null,
+  "us": {
+   "1": 404.4800102710724,
+   "16": 401.40798687934875
+  },
+  "kernel_us": {
+   "1": 402.43199467658997,
+   "16": 401.40798687934875
+  },
+  "marlin_us": {
+   "1": 379.90400195121765,
+   "16": 388.35200667381287
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "final",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=3 prefetch-distance=2"
+  ],
+  "us": {
+   "1": 404.4800102710724,
+   "16": 402.43199467658997
+  },
+  "kernel_us": {
+   "1": 412.6720130443573,
+   "16": 402.43199467658997
+  },
+  "marlin_us": {
+   "1": 379.90400195121765,
+   "16": 388.35200667381287
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "final",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=2 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 439.29600715637207,
+   "16": 427.0080029964447
+  },
+  "kernel_us": {
+   "1": 438.27199935913086,
+   "16": 432.12801218032837
+  },
+  "marlin_us": {
+   "1": 379.90400195121765,
+   "16": 388.35200667381287
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "final",
+  "cand": [
+   0,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=128 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 432.2560131549835,
+   "16": 442.3680007457733
+  },
+  "kernel_us": {
+   "1": 434.1759979724884,
+   "16": 443.3920085430145
+  },
+  "marlin_us": {
+   "1": 379.90400195121765,
+   "16": 388.35200667381287
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "final",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 460.7999920845032,
+   "16": 466.94400906562805
+  },
+  "kernel_us": {
+   "1": 460.7999920845032,
+   "16": 461.8239998817444
+  },
+  "marlin_us": {
+   "1": 379.90400195121765,
+   "16": 388.35200667381287
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "final",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "1": 460.7999920845032,
+   "16": 466.94400906562805
+  },
+  "kernel_us": {
+   "1": 461.8239998817444,
+   "16": 459.03998613357544
+  },
+  "marlin_us": {
+   "1": 379.90400195121765,
+   "16": 388.35200667381287
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 16,
+  "stage": "final",
+  "cand": [
+   4,
+   "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "1": 476.1599898338318,
+   "16": 482.30400681495667
+  },
+  "kernel_us": {
+   "1": 479.2320132255554,
+   "16": 476.1599898338318
+  },
+  "marlin_us": {
+   "1": 379.90400195121765,
+   "16": 388.35200667381287
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": null,
+  "us": {
+   "32": 479.2320132255554
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=16 warp-tile-n=16 block-tile-n=32 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 1260.543942451477
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=16 warp-tile-n=16 block-tile-n=32 block-tile-k=128 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 1247.2319602966309
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=32 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 1281.0239791870117
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=64 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 1196.0320472717285
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   2,
+   "block-tile-m=32 warp-tile-m=16 warp-tile-n=32 block-tile-n=64 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 1183.743953704834
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 1199.2319822311401
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   2,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 1185.7919692993164
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 block-tile-k=128 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 1141.759991645813
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   2,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 block-tile-k=128 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 1105.9199571609497
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=64 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 1173.5680103302002
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   2,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=64 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 1224.7040271759033
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 544.7679758071899
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   2,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 721.9200134277344
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 686.0799789428711
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 476.1599898338318
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   2,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 628.7360191345215
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "screen",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 600.0639796257019
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=2 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 741.375982761383
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 604.1600108146667
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=3 prefetch-distance=2"
+  ],
+  "us": {
+   "32": 1003.5200119018555
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 649.2159962654114
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=2 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 655.3599834442139
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   2,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=2 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 706.5600156784058
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   2,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 632.8319907188416
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   2,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=3 prefetch-distance=2"
+  ],
+  "us": {
+   "32": 983.0399751663208
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   2,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 681.984007358551
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   2,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=2 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 652.288019657135
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=2 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 649.2159962654114
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 688.1279945373535
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=3 prefetch-distance=2"
+  ],
+  "us": {
+   "32": 860.1599931716919
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 586.7519974708557
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=2 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 779.263973236084
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=2 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 454.6560049057007
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 473.08799624443054
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=3 prefetch-distance=2"
+  ],
+  "us": {
+   "32": 501.0560154914856
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 486.4000082015991
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=2 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 537.5999808311462
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=2 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 489.79198932647705
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 539.6479964256287
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=3 prefetch-distance=2"
+  ],
+  "us": {
+   "32": 480.25599122047424
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 467.9679870605469
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=2 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 564.2240047454834
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 block-tile-k=128 smem-stages=2 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 1129.472017288208
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 block-tile-k=128 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 1150.3360271453857
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 block-tile-k=128 smem-stages=3 prefetch-distance=2"
+  ],
+  "us": {
+   "32": 1117.184042930603
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 block-tile-k=128 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 1136.9279623031616
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "pipeline",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=64 block-tile-k=128 smem-stages=2 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 1139.9680376052856
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "final",
+  "cand": null,
+  "us": {
+   "32": 432.12801218032837
+  },
+  "kernel_us": {
+   "32": 425.9839951992035
+  },
+  "marlin_us": {
+   "32": 398.3359932899475
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "final",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=2 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 451.58401131629944
+  },
+  "kernel_us": {
+   "32": 452.60798931121826
+  },
+  "marlin_us": {
+   "32": 398.3359932899475
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "final",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 459.77601408958435
+  },
+  "kernel_us": {
+   "32": 459.77601408958435
+  },
+  "marlin_us": {
+   "32": 398.3359932899475
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "final",
+  "cand": [
+   0,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 474.11200404167175
+  },
+  "kernel_us": {
+   "32": 470.0160026550293
+  },
+  "marlin_us": {
+   "32": 398.3359932899475
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "final",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=0"
+  ],
+  "us": {
+   "32": 585.7279896736145
+  },
+  "kernel_us": {
+   "32": 576.5119791030884
+  },
+  "marlin_us": {
+   "32": 398.3359932899475
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "final",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=1 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 599.0399718284607
+  },
+  "kernel_us": {
+   "32": 586.8480205535889
+  },
+  "marlin_us": {
+   "32": 398.3359932899475
+  }
+ },
+ {
+  "K": 3584,
+  "N": 37888,
+  "rows": 32,
+  "stage": "final",
+  "cand": [
+   4,
+   "block-tile-m=32 warp-tile-m=32 warp-tile-n=16 block-tile-n=128 block-tile-k=64 smem-stages=3 prefetch-distance=1"
+  ],
+  "us": {
+   "32": 602.1119952201843
+  },
+  "kernel_us": {
+   "32": 587.7760052680969
+  },
+  "marlin_us": {
+   "32": 398.3359932899475
+  }
+ }
+]
