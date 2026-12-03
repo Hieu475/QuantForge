@@ -64,6 +64,7 @@ def register() -> None:
 
 
 _FOLD_BYTES = [0]            # bytes of folded weight copies made so far in this process (see QUANTFORGE_KFOLD_BUDGET_MB)
+_BIR_BYTES = [0]             # bytes of register-B weight copies made so far in this process (see QUANTFORGE_BIR_BUDGET_MB)
 
 if HAVE_VLLM:
 
@@ -101,10 +102,17 @@ if HAVE_VLLM:
         from . import bir
 
         rb = bir.none(packed.device)
-        if bir.applicable(packed.shape[0], scale.shape[1], group) and packed.shape[1] * 2 == scale.shape[1]:
-            # EXPERIMENTAL (QUANTFORGE_BIR=1): calls of up to 16 rows run the register-B kernel on a second, repacked copy of the weights (the folded
-            # copy is not needed); the op w4a16_gemm_dec picks the kernel from the row count of each call
+        bir_bytes = packed.numel() + scale.numel() * 3                      # INT4 weights + f16 scale + int8 zero of every group
+        bir_budget = float(os.environ.get("QUANTFORGE_BIR_BUDGET_MB", "inf")) * 2 ** 20
+        if (bir.applicable(packed.shape[0], scale.shape[1], group) and packed.shape[1] * 2 == scale.shape[1]
+                and _BIR_BYTES[0] + bir_bytes <= bir_budget):
+            # EXPERIMENTAL (QUANTFORGE_BIR=1): calls of up to QUANTFORGE_BIR_MAX_ROWS rows run the register-B kernel on a second, repacked copy of
+            # the weights (the folded copy is not needed; QUANTFORGE_BIR_BUDGET_MB caps the copies, the layers past it keep the other kernels);
+            # the op w4a16_gemm_dec picks the kernel from the row count of each call
             rb = bir.for_op(packed, scale, zero, bir.splits(packed.shape[0], scale.shape[1], packed.device))
+            _BIR_BYTES[0] += bir_bytes
+            if S > 1:                                                         # no folded copy after all
+                _FOLD_BYTES[0] -= extra
             S = 1
         layer.qf_bir = param(rb)
         folded = kfold.fold_k(packed, scale.half(), zero, S) if S > 1 else kfold.no_fold(packed.device)
