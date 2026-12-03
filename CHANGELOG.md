@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+* **Register-B decode (`QUANTFORGE_BIR=1`, still off by default): the vLLM hook now runs, and a new kernel variant puts QuantForge level with Marlin at 1-8 concurrent requests on the RTX 4050.** vLLM 0.25, Qwen2.5-1.5B-Instruct-GPTQ-Int4, tokens/s, 2 rounds each (`benchmarks/vllm_batch_sweep.py`):
+
+  | requests | BIR=0 | BIR=1 | Marlin |
+  |---|---|---|---|
+  | 1 | 127 / 128 | 138 / 138 | 137 / 138 |
+  | 4 | 498 / 499 | 531 / 532 | 537 / 538 |
+  | 8 | 979 / 979 | 1031 / 1030 | 1052 / 1059 |
+  | 16 | 1901 / 1903 | 1905 / 1908 (compiled kernel) | 2028 / 2063 |
+
+  - The earlier hook never ran: vLLM traces `_apply` once for every batch size and drops the guards, so the Python test on the row count was fixed to the branch taken at trace time (nsys: no `bir_gemm` in the profile, the BIR=1 numbers of the previous entry were BIR=0). The plugin now calls one op, `quantforge::w4a16_gemm_dec`, which picks the kernel in C++ from the real row count: the register-B kernel up to `QUANTFORGE_BIR_MAX_ROWS` rows (default 8; its 9-16-row path loses 6 % at 16 requests), else `w4a16_gemm_kfold`. The K split is carried by the shape of the repacked weights (`bir.for_op`, uint8 [S, L]), so a cached compiled graph stays right.
+  - Kernel variant 2 (`bir_gemm_sw`): the K order inside every 64-wide block is permuted the same way in the repacked weights and in the reading of the activations, so each thread reads 32 contiguous bytes of its activation row per 64 K straight into registers (no shared memory, no barrier, no ldmatrix); and the mma computes y^T = W^T x^T, the dequantised weights being the A operand and up to 8 activation rows the n = 8 B operand: half the mma of variant 0, and no register moves (variant 1, the same without the swap, spent 295 of its 1001 instructions per 128 K in `IMAD.MOV`; variant 2: 768). RTX 4050, 1 row, weights in L2 (us): 1536x17920 23.3 (Marlin 28.4, variant 0 34.8), 8960x1536 13.3 (15.2), 1536x1536 6.1 (7.1); weights from DRAM: equal to Marlin (both at 93-95 % of DRAM bandwidth in ncu).
+  - The split-K sum is fused into the kernel (the last block of a column strip, counted by an atomic counter that it resets, adds the S partials in slice order: deterministic, one launch). Inlined, this tail changed the schedule of the main loop (1536x17920 warm 27.4 us instead of 23.5); it is `__noinline__`.
+  - K split rule (`bir.splits`): the divisor of K / 128 whose grid is nearest to 2 blocks per SM. With weights from DRAM at 8 rows fewer slices win (8960x1536: S = 5 44.0 us, S = 10 46.1, Marlin 43.0); with weights in L2 more (5-7 blocks per SM). In vLLM at 8 requests the old target (4 blocks / SM) left `down_proj` at 49.1 us per call against Marlin's 41.6.
+  - Cost: a second copy of the INT4 weights (4.5 bits per weight) while it is on; no memory cap yet. RTX 3090: not measured yet (`benchmarks/results/rtx3090_bir/run_bir.sh`).
+
 * **RTX 3090: the B-in-registers prototype (`benchmarks/proto/bir_warm.cu`) reaches Marlin at 16 rows, the compiled kernel does not** (RTX 3090, cold weights, best split-K of the prototype, µs per call; the prototype adds f32 atomics and no f16 conversion, ~1.5 us more; `benchmarks/results/rtx3090_sm86/proto3090/`, Marlin and W4A16 from `loadfix/marlin_ops.txt`, same cold method):
 
   | rows | shape (K x N) | prototype | Marlin | compiled W4A16 |

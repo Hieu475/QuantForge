@@ -40,7 +40,7 @@ def test_matches_the_dequantised_reference(rows, K, N, S, variant):
 @pytest.mark.parametrize("S", [1, 4])
 def test_dispatch_op_picks_the_kernel_from_the_row_count(rows, S):
     """quantforge::w4a16_gemm_dec (what the vLLM plugin calls): the register-B kernel up to 16 rows when given repacked weights, the plain
-    kernel otherwise; same result either way, also for 3-D inputs (and, on the register-B path, an input that is not 16-byte aligned)."""
+    kernel otherwise; same result either way, also for 3-D inputs and an input that is not 16-byte aligned."""
     from quantforge import bir, kfold
     from quantforge.e2e import dequant_reference, pack_int4
 
@@ -60,7 +60,7 @@ def test_dispatch_op_picks_the_kernel_from_the_row_count(rows, S):
     folded = kfold.no_fold(x.device)
     rb = bir.for_op(packed, scale, zero, S)
     assert rb.shape[0] == S
-    for w, xin in ((rb, x), (bir.none(x.device), x.clone())):
-        y = ops.w4a16_gemm_dec(xin, packed, scale, zero, *folded, w, 128, bias)
+    for w in (rb, bir.none(x.device)):
+        y = ops.w4a16_gemm_dec(x, packed, scale, zero, *folded, w, 128, bias)
         assert y.shape == (1, rows, N) and y.dtype == torch.half
         assert (y.float() - ref).abs().max() <= 2e-3 * ref.abs().max() + 1e-2

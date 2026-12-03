@@ -8,7 +8,8 @@ from typing import Optional
 
 import torch
 
-TARGET_BLOCKS_PER_SM = 6          # grid blocks (128 columns, one K slice each) per SM that the K split aims at (RTX 4050, warm L2, kernel variant 2: best at 5-7)
+TARGET_BLOCKS_PER_SM = 2          # grid blocks (128 columns, one K slice each) per SM that the K split aims at. RTX 4050, kernel variant 2: weights
+                                  # from DRAM (what decode of a model larger than L2 sees), 1-8 rows: best at 2; weights in L2: 5-7
 
 
 def enabled() -> bool:

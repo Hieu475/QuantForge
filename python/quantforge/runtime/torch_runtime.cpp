@@ -322,7 +322,18 @@ at::Tensor w4a16_gemm_kfold(const at::Tensor &x, const at::Tensor &packed, const
   return kfold_reduce_cuda(acc, M, S, N, bias).reshape(shape);
 }
 
-// The decode op of the vLLM plugin: up to 16 rows run the register-B kernel (bir_decode.cu) when `bir` holds the repacked weights, K split in
+// Most rows the register-B kernel takes in w4a16_gemm_dec: QUANTFORGE_BIR_MAX_ROWS (1..16), default 8. vLLM, Qwen2.5-1.5B on the RTX 4050:
+// 1 / 4 / 8 / 16 requests +8 / +5 / +1 / -6 % against the compiled kernel (the 9..16-row path of the kernel is slower).
+int64_t bir_max_rows() {
+  static const int64_t v = [] {
+    const char *e = std::getenv("QUANTFORGE_BIR_MAX_ROWS");
+    const int64_t n = e ? std::atoll(e) : 8;
+    return std::min<int64_t>(16, std::max<int64_t>(0, n));
+  }();
+  return v;
+}
+
+// The decode op of the vLLM plugin: up to bir_max_rows() rows run the register-B kernel (bir_decode.cu) when `bir` holds the repacked weights, K split in
 // bir.size(0) slices (bir.py: `for_op`); otherwise it is w4a16_gemm_kfold. The choice is made here, on the real row count: a graph compiled
 // once for every batch size (vLLM) cannot branch on it in Python. An empty `bir` means "not repacked".
 at::Tensor w4a16_gemm_dec(const at::Tensor &x, const at::Tensor &packed, const at::Tensor &scale, const at::Tensor &zero,
@@ -331,7 +342,7 @@ at::Tensor w4a16_gemm_dec(const at::Tensor &x, const at::Tensor &packed, const a
   TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() >= 1, "x must be a float16 CUDA tensor");
   const int64_t K = x.size(-1);
   const int64_t M = K ? x.numel() / K : 0;
-  if (bir.numel() && bir.dim() == 2 && M >= 1 && M <= 16) {
+  if (bir.numel() && bir.dim() == 2 && M >= 1 && M <= bir_max_rows()) {
     const int64_t N = scale.size(1);
     at::Tensor x2 = x.reshape({M, K}).contiguous();
     if (!aligned16(x2))
@@ -341,6 +352,8 @@ at::Tensor w4a16_gemm_dec(const at::Tensor &x, const at::Tensor &packed, const a
     const c10::optional<at::Tensor> b = bias.has_value() ? c10::optional<at::Tensor>(bias->to(at::kHalf)) : c10::nullopt;
     return bir_decode_cuda(x2, bir, K, N, bir.size(0), b, 2).reshape(shape);   // variant 2 (weights of bir_repack variant 1)
   }
+  if (x.numel() && !aligned16(x))                       // the compiled kernels read 16 bytes at a time
+    return w4a16_gemm_kfold(x.clone(), packed, scale, zero, packed_f, scale_f, zero_f, group_size, bias);
   return w4a16_gemm_kfold(x, packed, scale, zero, packed_f, scale_f, zero_f, group_size, bias);
 }
 

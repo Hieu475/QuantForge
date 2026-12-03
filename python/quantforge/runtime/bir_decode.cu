@@ -53,8 +53,9 @@ __device__ __forceinline__ uint32_t dq(uint32_t w, int sh, uint32_t zt, uint32_t
   return hmul2u(hsub2u(v, zt), s2);
 }
 
-// S > 1, after this block stored its partials: the last block of the column strip adds the S partials (+ bias) and writes y as f16.
-__device__ __forceinline__ void split_reduce(const float *__restrict__ part, unsigned *__restrict__ cnt, const __half *__restrict__ bias,
+// S > 1, after this block stored its partials: the last block of the column strip adds the S partials (+ bias) and writes y as f16. Not
+// inlined: inlined, it changes how the compiler schedules the main loop of the kernels (bir_gemm_sw, 1536x17920 warm: 27.4 us instead of 23.5).
+__device__ __noinline__ void split_reduce(const float *__restrict__ part, unsigned *__restrict__ cnt, const __half *__restrict__ bias,
                                              __half *__restrict__ y, int rows, int N) {
   __shared__ unsigned last;
   __threadfence();
@@ -68,15 +69,30 @@ __device__ __forceinline__ void split_reduce(const float *__restrict__ part, uns
   if (!last) return;
   __threadfence();
   const int S = gridDim.y, c0 = blockIdx.x * 64 * WARPS;
-  for (int i = threadIdx.x; i < rows * (64 * WARPS / 2); i += WARPS * 32) {
-    const int m = i / (64 * WARPS / 2), col = c0 + (i % (64 * WARPS / 2)) * 2;
-    float2 v = make_float2(0.f, 0.f);
-    for (int sl = 0; sl < S; ++sl) {
-      float2 p = __ldcg(reinterpret_cast<const float2 *>(part + (static_cast<size_t>(sl) * ROWS + m) * N + col));
-      v.x += p.x; v.y += p.y;
+  // four columns per thread (float4), the S loads of a group of four slices issued together: the latency of this tail is on the critical path
+  for (int i = threadIdx.x; i < rows * (64 * WARPS / 4); i += WARPS * 32) {
+    const int m = i / (64 * WARPS / 4), col = c0 + (i % (64 * WARPS / 4)) * 4;
+    const float *src = part + static_cast<size_t>(m) * N + col;
+    const size_t sstride = static_cast<size_t>(ROWS) * N;
+    float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
+    int sl = 0;
+    for (; sl + 4 <= S; sl += 4) {
+      float4 p[4];
+#pragma unroll
+      for (int u = 0; u < 4; ++u) p[u] = __ldcg(reinterpret_cast<const float4 *>(src + (sl + u) * sstride));
+#pragma unroll
+      for (int u = 0; u < 4; ++u) { v.x += p[u].x; v.y += p[u].y; v.z += p[u].z; v.w += p[u].w; }
     }
-    if (bias != nullptr) { v.x += __half2float(bias[col]); v.y += __half2float(bias[col + 1]); }
-    *reinterpret_cast<__half2 *>(y + static_cast<size_t>(m) * N + col) = __floats2half2_rn(v.x, v.y);
+    for (; sl < S; ++sl) {
+      float4 p = __ldcg(reinterpret_cast<const float4 *>(src + sl * sstride));
+      v.x += p.x; v.y += p.y; v.z += p.z; v.w += p.w;
+    }
+    if (bias != nullptr) {
+      v.x += __half2float(bias[col]); v.y += __half2float(bias[col + 1]); v.z += __half2float(bias[col + 2]); v.w += __half2float(bias[col + 3]);
+    }
+    __half2 *dst = reinterpret_cast<__half2 *>(y + static_cast<size_t>(m) * N + col);
+    dst[0] = __floats2half2_rn(v.x, v.y);
+    dst[1] = __floats2half2_rn(v.z, v.w);
   }
 }
 
