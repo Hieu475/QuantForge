@@ -1,4 +1,4 @@
-"""quantforge.gptq: the weight-level algorithm beats round-to-nearest on the calibration distribution, and a
+"""quantforge.quantize.gptq: the weight-level algorithm beats round-to-nearest on the calibration distribution, and a
 tiny model goes through the whole sequential pipeline."""
 import copy
 import sys
@@ -25,8 +25,8 @@ def _layer_problem(seed=0, rows=256, cols=512, tokens=4096):
 @pytest.mark.parametrize("act_order", [False, True])
 def test_gptq_beats_rtn_on_the_layer_output_error(act_order):
     _require_gpu()
-    from quantforge import quant
-    import quantforge.gptq as qg
+    from quantforge.quantize import quant
+    import quantforge.quantize.gptq as qg
 
     w, x, H = _layer_problem()
     q, scale, zero, perm = qg.gptq_quantize_weight(w, H, 128, act_order=act_order)
@@ -44,8 +44,8 @@ def test_gptq_beats_rtn_on_the_layer_output_error(act_order):
 def test_gptq_on_a_tiny_llama_end_to_end():
     transformers = pytest.importorskip("transformers")
     _require_gpu()
-    import quantforge.nn as qnn
-    import quantforge.gptq as qg
+    import quantforge.integrations.nn as qnn
+    import quantforge.quantize.gptq as qg
 
     torch.manual_seed(0)
     cfg = transformers.LlamaConfig(vocab_size=512, hidden_size=256, intermediate_size=512, num_hidden_layers=2,
@@ -73,7 +73,7 @@ def test_gptq_on_a_tiny_llama_end_to_end():
 def test_token_clip_keeps_a_massive_token_from_dominating_the_hessian():
     """One token 500x the median norm: without the cap its outer product swamps H; with it, the layer is fitted to the rest."""
     _require_gpu()
-    import quantforge.gptq as qg
+    import quantforge.quantize.gptq as qg
 
     w, x, _ = _layer_problem(seed=3)
     x = x.clone()
@@ -98,7 +98,7 @@ def test_defaults_that_guard_against_the_massive_activation_failure():
     the token-norm cap is the fix and must stay on by default (see the GPTQ post of the blog)."""
     import inspect
 
-    import quantforge.gptq as qg
+    import quantforge.quantize.gptq as qg
 
     assert inspect.signature(qg.quantize_model_gptq).parameters["token_clip"].default == 10.0
 
@@ -106,7 +106,7 @@ def test_defaults_that_guard_against_the_massive_activation_failure():
 def test_outlier_ratio_is_reported_for_every_linear():
     transformers = pytest.importorskip("transformers")
     _require_gpu()
-    import quantforge.gptq as qg
+    import quantforge.quantize.gptq as qg
 
     torch.manual_seed(0)
     cfg = transformers.LlamaConfig(vocab_size=512, hidden_size=256, intermediate_size=512, num_hidden_layers=2,
@@ -118,8 +118,8 @@ def test_outlier_ratio_is_reported_for_every_linear():
 
 def test_gptq_w4a8_beats_the_w4a8_rtn_on_the_layer_output_error():
     _require_gpu()
-    from quantforge import quant
-    import quantforge.gptq as qg
+    from quantforge.quantize import quant
+    import quantforge.quantize.gptq as qg
 
     w, x, H = _layer_problem()
     packed, gs, zp, sw = qg.gptq_quantize_weight_w4a8(w, H, 128)
@@ -137,8 +137,8 @@ def test_gptq_w4a8_beats_the_w4a8_rtn_on_the_layer_output_error():
 def test_gptq_w4a8_on_a_tiny_llama_end_to_end():
     transformers = pytest.importorskip("transformers")
     _require_gpu()
-    import quantforge.nn as qnn
-    import quantforge.gptq as qg
+    import quantforge.integrations.nn as qnn
+    import quantforge.quantize.gptq as qg
 
     torch.manual_seed(0)
     cfg = transformers.LlamaConfig(vocab_size=512, hidden_size=256, intermediate_size=512, num_hidden_layers=2,

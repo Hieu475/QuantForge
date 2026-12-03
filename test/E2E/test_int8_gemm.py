@@ -14,7 +14,7 @@ from test_w4a16_e2e import _require_gpu  # noqa: E402
 @pytest.mark.parametrize("M,K,N,extra", [(256, 512, 256, ""), (512, 1024, 384, ""), (256, 512, 512, " block-swizzle=4")])
 def test_int8_gemm_is_bit_exact(M, K, N, extra):
     _require_gpu()
-    from quantforge.e2e import INT8_GEMM_OPTS, Int8Gemm
+    from quantforge.compiler.e2e import INT8_GEMM_OPTS, Int8Gemm
 
     g = torch.Generator(device="cuda").manual_seed(0)
     a = torch.randint(-127, 127, (M, K), device="cuda", dtype=torch.int8, generator=g)
@@ -33,7 +33,7 @@ def test_int8_gemm_is_exact_for_block_n_different_from_block_m(bm, bn, bk, wm, w
     """Regression: the promotion pass recognised the transposed-B tile [bn x bk] only when bn happened to equal bm / wm; otherwise it
     promoted the warp tile into a buffer shared by all warps and half of the output (or more) was wrong."""
     _require_gpu()
-    from quantforge.e2e import Int8Gemm
+    from quantforge.compiler.e2e import Int8Gemm
 
     M, K, N = 512, 512, 512
     g = torch.Generator(device="cuda").manual_seed(1)
@@ -51,7 +51,7 @@ def test_int8_gemm_is_exact_for_block_n_different_from_block_m(bm, bn, bk, wm, w
 def test_int8_gemm_with_the_dequantisation_fused_into_the_store(M, K, N, bias):
     """y[f16] = (A @ Bt^T) * sx[m] * sw[n] + bias[n] in ONE kernel: equal to the reference computed in f32 and rounded once."""
     _require_gpu()
-    from quantforge.e2e import Int8GemmDq
+    from quantforge.compiler.e2e import Int8GemmDq
 
     g = torch.Generator(device="cuda").manual_seed(3)
     a = torch.randint(-127, 127, (M, K), device="cuda", dtype=torch.int8, generator=g)

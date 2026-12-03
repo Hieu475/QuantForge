@@ -12,8 +12,8 @@ import pytest  # noqa: E402
 import torch  # noqa: E402
 
 from test_w4a16_e2e import _require_gpu  # noqa: E402
-from quantforge import e2e  # noqa: E402
-from quantforge.e2e import W4A16GemmF16, dequant_reference, pack_int4  # noqa: E402
+from quantforge.compiler import e2e  # noqa: E402
+from quantforge.compiler.e2e import W4A16GemmF16, dequant_reference, pack_int4  # noqa: E402
 
 K, N, G = 256, 256, 128
 OPTS = [f"block-tile-m=32 warp-tile-m=32 warp-tile-n=32 block-tile-n=64 block-tile-k={bk} smem-stages={s} prefetch-distance=1" for bk, s in

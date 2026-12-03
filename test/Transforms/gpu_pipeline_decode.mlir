@@ -4,7 +4,7 @@
 // Skinny-M (decode) schedule: one 16-row tile covers M = 16; the K tile is 128
 // wide, the dequantisation stays fused (ONE kernel) and the packed weights are
 // read with wide loads. Explicit options override the decode defaults.
-// (Numerics + speed: test/E2E, benchmarks/compare_marlin.py.)
+// (Numerics + speed: test/E2E, benchmarks/ops/compare_marlin.py.)
 
 // CHECK-NOT:  linalg.
 // CHECK-DAG:  gpu.binary @w4a16_gemm_kernel

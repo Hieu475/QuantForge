@@ -59,7 +59,7 @@ A real speed-up needs the activation quantisation fused into the producer of the
 
 The natural question after the FP8 result is whether the compiler, which *can* emit INT8 `mma` (LLVM 18 has the instruction; it lacks only the FP8 one), could do better. Three measurements.
 
-**1. The hardware.** A register-only microbenchmark of the `mma.sync` instructions (`benchmarks/mma_peak.cu`, 16 warps per SM, no memory traffic), RTX 4050:
+**1. The hardware.** A register-only microbenchmark of the `mma.sync` instructions (`benchmarks/ops/mma_peak.cu`, 16 warps per SM, no memory traffic), RTX 4050:
 
 | instruction | peak | vs fp16 / fp32 accumulate |
 |---|--:|--:|
@@ -86,7 +86,7 @@ The arithmetic of the previous update says the 2x is lost around the GEMM, so th
 * the overwrite pass (`accumulate=false`) only knew f32 accumulators and silently kept accumulating into C for i32; it now handles both. I found this because my own test pre-filled the output.
 * **the sweep found a real bug**: 48 of 180 block / warp / K-tile combinations gave wrong results (75, 50 or 100 percent of the output), including the ones that looked fastest at 60 TOPS. A per-fragment map of the output showed alternate n8 tiles wrong; the nvgpu IR of a good and a bad configuration was structurally identical, but in the bad one the B tile in shared memory was `memref<64x64xi8>` for a block N of 128. The shared-memory promotion pass recognises operand tiles by shape, `[M-tile x K]` for A and `[K x N-tile]` for B, and a transposed B is `[N-tile x K]`: it was found only when block N happened to equal block M or warp M, and otherwise the pass promoted the *warp* tile into a buffer shared by all warps. A one-line extension of the shape test fixes it; the same sweep now gives 174 exact and 6 clean compile errors (shared-memory budget exceeded), no wrong result, and a regression test covers the combinations that failed.
 
-Result, every output **bit-exact** against cuBLASLt (RTX 4050, GPU pre-heated, overwrite mode, `benchmarks/int8_gemm_probe.py`):
+Result, every output **bit-exact** against cuBLASLt (RTX 4050, GPU pre-heated, overwrite mode, `benchmarks/ops/int8_gemm_probe.py`):
 
 | shape (M x K x N) | compiler-generated INT8 | cuBLASLt INT8 | cuBLAS fp16 | vs fp16 | vs cuBLASLt |
 |---|--:|--:|--:|--:|--:|
@@ -159,7 +159,7 @@ Update 4 said W4A8 "needs a per-group int32 to float rescale inside the K loop, 
 
 **Quantisation, and a quality trap.** My first version used a symmetric 4-bit range per group, and the model got worse than plain INT4 by a lot (Qwen2.5-0.5B perplexity 28.9 against 22.9). I first blamed the integer group scale; choosing it per group by minimum squared error instead of rounding up moved it to 28.0 and Llama-3.2-1B not at all. The ablation that found it replaces the weights by their dequantised values and keeps the activations in fp16: symmetric INT4 with a *float* scale already gives 26.3, asymmetric gives 22.9. The library's INT4 has always used a per-group zero point; I had dropped it to save one tensor. With an integer zero point per group as well (the search keeps only (scale, zero) pairs for which `(q - z) * s` stays inside int8, because the kernel's 8-bit arithmetic wraps rather than saturates) the weights alone give 23.1 and the whole W4A8 layer 23.7 (Qwen2.5-0.5B), 22.06 (Llama-3.2-1B, against 22.28 for INT4 W4A16 with an INT8 head). So the quality is that of INT4, not better.
 
-**Speed** (kernel, interleaved rounds in one session, L2 flushed, `benchmarks/w4a8_gemm.py`):
+**Speed** (kernel, interleaved rounds in one session, L2 flushed, `benchmarks/ops/w4a8_gemm.py`):
 
 | shape (M x K x N) | cuBLAS fp16 | QF W4A16 | QF INT8 W8A8 | **QF W4A8** | W4A8 vs fp16 / W4A16 / INT8 |
 |---|--:|--:|--:|--:|--:|
@@ -171,7 +171,7 @@ Update 4 said W4A8 "needs a per-group int32 to float rescale inside the K loop, 
 
 It beats cuBLAS fp16 and the W4A16 kernel at prefill, and it is 20 to 30 percent behind the INT8 kernel: the unpacking is ALU work in the loop that stages the tile, repeated for every row block, and the generic producer is scalar code (a vectorised unpack like the one of the W4A16 path would be the next thing to try).
 
-Whole model, prefill of 2048 tokens, the head in fp16, each model's four variants in one session (`benchmarks/hf_fp8_w8a8.py`):
+Whole model, prefill of 2048 tokens, the head in fp16, each model's four variants in one session (`benchmarks/hf/hf_fp8_w8a8.py`):
 
 | model | fp16 | INT4 W4A16 (+ INT8 head) | INT8 W8A8 | **W4A8** |
 |---|--:|--:|--:|--:|
@@ -194,7 +194,7 @@ Tests: `test_w4a8_quantisation_never_overflows_int8_and_the_linear_matches_its_r
 | Llama-3.2-1B | 17.91 | 22.28 | 20.21 | 22.06 | **19.91** |
 | Qwen2.5-1.5B | 12.66 | 14.29 | 13.37 | 14.70 | **13.68** |
 
-GPTQ recovers 2.0 to 2.7 points on the small models and 1.0 on the 1.5B, and the quantisation takes 49 to 135 seconds. W4A8 with GPTQ is 0.3 to 0.6 behind INT4 GPTQ on the Qwen models and 0.3 *ahead* on Llama-3.2-1B, where the integer scale with its search happens to fit better; I would not read more into one model. (With an fp16 head INT4 W4A16 of the 1.5B measures 14.29; the earlier table's variant had an INT8 head and ran out of memory in that benchmark.) Layers whose sizes are not multiples of 128 stay dense; `act_order` and the range-shrinking option are not available for this format. Tests: `test_gptq_w4a8_beats_the_w4a8_rtn_on_the_layer_output_error` (output error below 0.8 of RTN, int8 range respected) and an end-to-end tiny-Llama run. `benchmarks/w4a8_gptq.py` reproduces the table.
+GPTQ recovers 2.0 to 2.7 points on the small models and 1.0 on the 1.5B, and the quantisation takes 49 to 135 seconds. W4A8 with GPTQ is 0.3 to 0.6 behind INT4 GPTQ on the Qwen models and 0.3 *ahead* on Llama-3.2-1B, where the integer scale with its search happens to fit better; I would not read more into one model. (With an fp16 head INT4 W4A16 of the 1.5B measures 14.29; the earlier table's variant had an INT8 head and ran out of memory in that benchmark.) Layers whose sizes are not multiples of 128 stay dense; `act_order` and the range-shrinking option are not available for this format. Tests: `test_gptq_w4a8_beats_the_w4a8_rtn_on_the_layer_output_error` (output error below 0.8 of RTN, int8 range respected) and an end-to-end tiny-Llama run. `benchmarks/hf/w4a8_gptq.py` reproduces the table.
 
 **Update 5c: the loads of the weight did not vectorise.** The PTX of the W4A8 kernel had 80 scalar `ld.global.u8` per tile where 16 `ld.global.u32` would do. The cause was the way I had written the producer: reading the packed byte through an affine map `k floordiv 2` makes MLIR expand it into a signed floor-division sequence (`cmpi slt`, `subi`, `select`, `divsi`...), and the index simplification pass that lets the load vectoriser see "consecutive bytes" only understands unsigned `divui` / `remui`. Reading with `tensor.extract` at `arith.divui %k, 2` fixed it, without touching the compiler: **the kernel is 7 percent faster**. Kernel, same method as the table above: 2048 x 4096 x 4096 1189 us (58 TOPS), 4096 x 11008 3484 us, 11008 x 4096 3539 us, 896 x 4864 355 us, 2048 x 8192 1187 us, that is 1.19 to 1.40x cuBLAS fp16, 1.33 to 2.02x the W4A16 kernel and 0.74 to 0.86x the INT8 kernel. Whole-model prefill (2048 tokens, one process per variant): Qwen2.5-0.5B 86.4 ms fp16, 76.5 INT8 (1.13x), **83.6 W4A8 (1.03x)**; Llama-3.2-1B 176.5, 149.8 (1.18x), **164.8 (1.07x)**; Qwen2.5-1.5B 231.8, 193.0 (1.20x), **210.9 (1.10x)**; perplexity unchanged. `ncu` says the kernel is now issue-bound with 3.7 times the instructions of the INT8 kernel: the 8-bit arithmetic is still done in 16-bit registers and re-packed with `bfi`. Doing it on the loaded 32-bit word (the nibble product `q * scale` is at most 240, so four bytes never carry into each other, and a SWAR subtract handles the zero point) would cut it about fourfold, but it is a C++ pattern for one kernel and worth roughly 3 percent of a whole-model prefill, so I stopped here.
 

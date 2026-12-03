@@ -9,9 +9,9 @@ import pytest  # noqa: E402
 import torch  # noqa: E402
 
 from test_w4a16_e2e import _require_gpu  # noqa: E402
-from quantforge import quant  # noqa: E402
-from quantforge.e2e import dequant_reference, pack_int4  # noqa: E402
-from quantforge.moe import GroupedGemm  # noqa: E402
+from quantforge.quantize import quant  # noqa: E402
+from quantforge.compiler.e2e import dequant_reference, pack_int4  # noqa: E402
+from quantforge.ops.moe import GroupedGemm  # noqa: E402
 
 OPTS = {16: "block-tile-m=16 block-tile-n=64 warp-tile-m=16 warp-tile-n=16 block-tile-k=64",
         64: "block-tile-m=64 block-tile-n=128 warp-tile-m=32 warp-tile-n=64 block-tile-k=64"}
@@ -96,7 +96,7 @@ def _moe_weights(E, H, I, G, seed):
 @pytest.mark.parametrize("T,top_k", [(1, 2), (3, 2), (17, 2), (100, 3), (300, 2)])
 def test_moe_ffn_matches_dense_reference(T, top_k):
     _require_gpu()
-    from quantforge import moe
+    from quantforge.ops import moe
 
     E, H, I, G = 8, 256, 256, 64
     w = _moe_weights(E, H, I, G, 7)
@@ -115,7 +115,7 @@ def test_moe_ffn_matches_dense_reference(T, top_k):
 def test_from_wna16_builds_the_grouped_layout(sym):
     """vLLM's MoE WNA16 tensors (N-major, low nibble = even k, qzeros packed along N) convert to our K-major gate/up-interleaved layout."""
     _require_gpu()
-    from quantforge import moe
+    from quantforge.ops import moe
 
     E, H, I, G = 3, 256, 128, 64
     g = torch.Generator(device="cuda").manual_seed(1)
@@ -146,7 +146,7 @@ def test_from_wna16_builds_the_grouped_layout(sym):
 def test_moe_ffn_ignores_invalid_expert_ids():
     """vLLM fills dummy / dropped routing entries with -1: they must contribute nothing (and not index out of bounds)."""
     _require_gpu()
-    from quantforge import moe
+    from quantforge.ops import moe
 
     E, H, I, G, T, k = 8, 256, 256, 64, 12, 3
     w = _moe_weights(E, H, I, G, 9)

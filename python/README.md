@@ -6,8 +6,8 @@ INT4 / INT8 / FP8 GEMM kernels for LLM inference on NVIDIA GPUs (sm_80 and newer
 
 * **vLLM plugin** (`quantization="quantforge"`): loads 4-bit GPTQ and AWQ checkpoints (tensor parallelism, fused q/k/v and gate/up, `desc_act`, asymmetric zero points) and runs
   every linear layer on the generated kernels, also under `torch.compile` and CUDA graphs. `quantization="quantforge_w4a8"` runs INT4 weights with INT8 activations on the INT8 tensor cores.
-* **PyTorch**: `quantforge.nn.quantize_model` (round-to-nearest), `quantforge.gptq.quantize_model_gptq` (GPTQ), `torch.ops.quantforge.w4a16_gemm`,
-  `quantforge.gptq_checkpoint.save_gptq` (write a quantised model as an ordinary GPTQ checkpoint).
+* **PyTorch**: `quantforge.integrations.nn.quantize_model` (round-to-nearest), `quantforge.quantize.gptq.quantize_model_gptq` (GPTQ), `torch.ops.quantforge.w4a16_gemm`,
+  `quantforge.quantize.gptq_checkpoint.save_gptq` (write a quantised model as an ordinary GPTQ checkpoint).
 * **Kernel packs**: the compiler (LLVM / MLIR 18) is only needed to *make* kernels. `quantforge-pack` builds, ships and installs ready-made kernels for the layer shapes of a model,
   so a serving machine needs neither LLVM nor `nvcc`.
 
@@ -20,7 +20,7 @@ python -c "from vllm import LLM; LLM('Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4', qua
 
 Without a pack the kernels are compiled on first use, which needs the `quantforge-opt` tool, built with CMake against LLVM / MLIR 18 (see the repository), and the CUDA toolkit:
 `export QUANTFORGE_BUILD_DIR=/path/to/build`. To make a pack on such a machine:
-`python -m quantforge.pack build --out ./pack --model <Hugging Face id> [--w4a8]`, then `... pack ext --out ./pack`, `... pack check ./pack --model <id>`, `... pack archive ./pack pack.tar.gz`.
+`python -m quantforge.tools.pack build --out ./pack --model <Hugging Face id> [--w4a8]`, then `... pack ext --out ./pack`, `... pack check ./pack --model <id>`, `... pack archive ./pack pack.tar.gz`.
 A layer shape that is in no pack and cannot be compiled still works: the op falls back to a dense torch path (slow, with a warning).
 
 ## What to expect

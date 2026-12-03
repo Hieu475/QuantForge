@@ -69,7 +69,7 @@ jobs:
           python -m venv /tmp/wheelenv
           /tmp/wheelenv/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu
           /tmp/wheelenv/bin/pip install dist/*.whl
-          cd /tmp && /tmp/wheelenv/bin/python -c "import quantforge, quantforge.pack, quantforge.tile_plan, quantforge.atomic_plan; print(quantforge.__version__)"
+          cd /tmp && /tmp/wheelenv/bin/python -c "import quantforge, quantforge.tools.pack, quantforge.planners.tile_plan, quantforge.planners.atomic_plan; print(quantforge.__version__)"
           /tmp/wheelenv/bin/quantforge-pack --help
           /tmp/wheelenv/bin/quantforge-pack install --help
 
@@ -109,19 +109,19 @@ jobs:
       - name: Performance regression check (nightly)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
-          python3 python/quantforge/benchmark.py 1024 2048 4096 "" \
+          python3 python/quantforge/tools/benchmark.py 1024 2048 4096 "" \
             --json bench-result.json \
-            --compare benchmarks/baseline_rtx4050_sm89.json --tolerance 0.15
-          python3 python/quantforge/benchmark.py --group-size 128 \
+            --compare benchmarks/baselines/baseline_rtx4050_sm89.json --tolerance 0.15
+          python3 python/quantforge/tools/benchmark.py --group-size 128 \
             --shape 1024x1024x1024 --shape 2048x2048x2048 --shape 4096x4096x4096 "" \
             --json bench-groupwise.json \
-            --compare benchmarks/baseline_groupwise_rtx4050_sm89.json --tolerance 0.15
+            --compare benchmarks/baselines/baseline_groupwise_rtx4050_sm89.json --tolerance 0.15
           # decode: --cold flushes the L2 before every call (weights read from DRAM, as in a model)
-          python3 python/quantforge/benchmark.py --cold --group-size 128 \
+          python3 python/quantforge/tools/benchmark.py --cold --group-size 128 \
             --shape 1x4096x4096 --shape 16x4096x4096 --shape 1x4096x11008 --shape 1x11008x4096 \
             "decode=true block-tile-n=128 warp-tile-n=16 block-tile-k=64 smem-stages=1 prefetch-distance=1" \
             --json bench-decode.json \
-            --compare benchmarks/baseline_decode_rtx4050_sm89.json --tolerance 0.15
+            --compare benchmarks/baselines/baseline_decode_rtx4050_sm89.json --tolerance 0.15
 
       - name: Upload benchmark result
         if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')

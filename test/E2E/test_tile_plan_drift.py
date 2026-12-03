@@ -5,8 +5,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from quantforge import autotune as at  # noqa: E402
-from quantforge import tile_plan  # noqa: E402
+from quantforge.planners import autotune as at  # noqa: E402
+from quantforge.planners import tile_plan  # noqa: E402
 
 
 def _timer(monkeypatch, readings):

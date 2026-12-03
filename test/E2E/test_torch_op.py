@@ -14,7 +14,7 @@ import pytest  # noqa: E402
 import torch  # noqa: E402
 
 from test_w4a16_e2e import _group_inputs, _require_gpu  # noqa: E402
-from quantforge.e2e import dequant_reference, pack_int4  # noqa: E402
+from quantforge.compiler.e2e import dequant_reference, pack_int4  # noqa: E402
 
 
 def _case(M, K, N, G, seed=0):
@@ -29,7 +29,7 @@ def _close(out, ref):
 
 def test_eager_2d_3d_and_bias():
     _require_gpu()
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     for (M, K, N, G) in [(1, 512, 256, 128), (16, 256, 128, 64), (40, 256, 192, 64)]:
         act, packed, scale, zp, ref = _case(M, K, N, G)
@@ -47,7 +47,7 @@ def test_eager_2d_3d_and_bias():
 
 def test_per_tensor_parameters():
     _require_gpu()
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     g = torch.Generator(device="cuda").manual_seed(1)
     act = (torch.rand(4, 256, device="cuda", generator=g) * 2 - 1).half()
@@ -60,7 +60,7 @@ def test_per_tensor_parameters():
 
 def test_opcheck_schema_and_fake():
     _require_gpu()
-    import quantforge.torch_ops as qt  # noqa: F401
+    import quantforge.ops.torch_ops as qt  # noqa: F401
 
     act, packed, scale, zp, _ = _case(8, 256, 128, 64)
     torch.library.opcheck(torch.ops.quantforge.w4a16_gemm, (act, packed, scale, zp, 64),
@@ -69,7 +69,7 @@ def test_opcheck_schema_and_fake():
 
 def test_torch_compile_fullgraph():
     _require_gpu()
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     act, packed, scale, zp, ref = _case(4, 512, 256, 128)
 
@@ -84,7 +84,7 @@ def test_torch_compile_fullgraph():
 def test_cuda_graph_capture_and_replay():
     """Warm up (compile + JIT load), capture one call, then replay with new inputs."""
     _require_gpu()
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     M, K, N, G = 1, 512, 256, 128
     act, packed, scale, zp, ref = _case(M, K, N, G)
@@ -106,7 +106,7 @@ def test_cuda_graph_capture_and_replay():
 def test_activation_epilogue_in_op():
     _require_gpu()
     import torch.nn.functional as F
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     act, packed, scale, zp, ref = _case(2, 256, 128, 64)
     bias = torch.randn(128, device="cuda", dtype=torch.float16)
@@ -124,7 +124,7 @@ def test_cpp_runtime_is_used_and_matches_python_op():
     gives exactly the result of the Python implementation, for padded M, bias and 3-D input."""
     _require_gpu()
     import os
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     if os.environ.get("QUANTFORGE_NO_CPP"):
         assert not qt.CPP_RUNTIME
@@ -158,7 +158,7 @@ def test_cpp_runtime_is_used_and_matches_python_op():
 def _gate_up(M, K, N, G):
     """x, interleaved (packed, scale, zp) and the f32 reference silu(x @ Wg) * (x @ Wu)."""
     import torch.nn.functional as F
-    from quantforge import quant
+    from quantforge.quantize import quant
 
     act, qg, sg, zg = _group_inputs(M, K, N, G, seed=1)
     _, qu, su, zu = _group_inputs(M, K, N, G, seed=2)
@@ -170,7 +170,7 @@ def _gate_up(M, K, N, G):
 
 def test_swiglu_op_eager_compile_graph():
     _require_gpu()
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     for (M, K, N, G) in [(1, 512, 256, 128), (9, 256, 128, 64), (64, 256, 192, 64)]:
         act, packed, scale, zero, ref = _gate_up(M, K, N, G)
@@ -209,7 +209,7 @@ def test_no_bias_uses_overwrite_kernel_and_matches_bias_path():
     """Without a bias the op runs the overwrite kernel (no zero-init launch); with a zero bias it
     runs the accumulating one: both must agree exactly."""
     _require_gpu()
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     act, packed, scale, zp, ref = _case(3, 256, 128, 64)
     a = qt.w4a16_linear(act, packed, scale, zp, 64)
@@ -222,7 +222,7 @@ def test_row_buckets_share_kernels_and_stay_correct():
     length, results unchanged by the zero padding."""
     _require_gpu()
     import time
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     assert [qt.bucket_rows(m) for m in (1, 16, 17, 32, 33, 64, 65, 96, 97, 128, 129, 192, 193, 256, 257, 300, 4096, 4097, 5000)] == \
         [16, 16, 32, 32, 64, 64, 96, 96, 128, 128, 160, 192, 224, 256, 384, 384, 4096, 5120, 5120]
@@ -260,14 +260,14 @@ def test_stale_padding_rows_do_not_leak_into_results():
     there (here NaN / inf). A GEMM row depends only on its own activation row, so every result
     must still be exact, whatever the call order."""
     _require_gpu()
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     K, N, G = 256, 128, 64
     _, packed, scale, zp, _ = _case(1, K, N, G)
     poison = torch.full((16, K), float("nan"), device="cuda", dtype=torch.float16)
     poison[::2] = float("inf")
     qt.w4a16_linear(poison, packed, scale, zp, G)            # fills the whole 16-row buffer
-    from quantforge import quant
+    from quantforge.quantize import quant
     W = dequant_reference(quant.unpack_int4(packed), scale, zp).float()     # the weights under test
     for M in (1, 5, 16, 2, 9, 1):                            # descending / mixed order
         act = _case(M, K, N, G, seed=M)[0]
@@ -281,7 +281,7 @@ def test_default_decode_schedule_depends_on_width_and_is_correct():
     """The default M <= 16 schedule: 128-wide K tile for wide outputs (N >= 8192), 64 for the middle, 32 / 64 column blocks
     for narrow outputs (N <= 2048); and the 17..64-row schedules depend on the shape. All must be right on a real call."""
     _require_gpu()
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     assert "block-tile-k=128" in qt._decode_opts(28672) and "block-tile-k=128" in qt._decode_opts(8192)
     assert "block-tile-k=64" in qt._decode_opts(6144) and "block-tile-n=32" in qt._decode_opts(896)
@@ -309,8 +309,8 @@ if __name__ == "__main__":
 def test_gptq_act_order_end_to_end():
     """desc_act=True: scattered g_idx -> row permutation offline, activation gather in the op."""
     _require_gpu()
-    import quantforge.torch_ops as qt
-    from quantforge import quant
+    import quantforge.ops.torch_ops as qt
+    from quantforge.quantize import quant
 
     M, K, N, G = 5, 512, 256, 128
     g = torch.Generator().manual_seed(3)
@@ -329,7 +329,7 @@ def test_gptq_act_order_end_to_end():
 
 def test_bad_option_combination_raises_instead_of_aborting():
     import pytest
-    from quantforge.e2e import W4A16Gemm
+    from quantforge.compiler.e2e import W4A16Gemm
 
     with pytest.raises(ValueError, match="Tensor Core"):
         W4A16Gemm.build(16, 256, 128, group_size=64, accumulate=False, pipeline_opts="hoist-acc=false")
@@ -338,8 +338,8 @@ def test_bad_option_combination_raises_instead_of_aborting():
 def test_int8_weights_through_the_op_eager_compile_graph():
     """W8A16: a plain int8 [K, N] weight selects the 8-bit kernel (C++ runtime and Python fallback)."""
     _require_gpu()
-    import quantforge.torch_ops as qt
-    from quantforge import quant
+    import quantforge.ops.torch_ops as qt
+    from quantforge.quantize import quant
 
     K, N, G = 512, 384, 128
     g = torch.Generator().manual_seed(5)
@@ -377,7 +377,7 @@ def test_int8_weights_through_the_op_eager_compile_graph():
 
 def test_prefill_default_schedule_for_large_weights_is_correct():
     _require_gpu()
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     assert qt._prefill_opts(512, 4096, 11008) == "block-tile-k=32 smem-stages=3"
     assert qt._prefill_opts(512, 4096, 4096) == "" and qt._prefill_opts(256, 4096, 11008) == ""
@@ -390,8 +390,8 @@ def test_fp8_weights_through_the_op_eager_compile_graph():
     """FP8 E4M3 weights (torch.float8_e4m3fn [K, N]) select the FP8 kernel."""
     _require_gpu()
     import pytest
-    import quantforge.torch_ops as qt
-    from quantforge import quant
+    import quantforge.ops.torch_ops as qt
+    from quantforge.quantize import quant
 
     K, N, G = 512, 384, 128
     g = torch.Generator().manual_seed(7)
@@ -431,8 +431,8 @@ def test_fp8_weights_through_the_op_eager_compile_graph():
 def test_gptq_8bit_conversion_matches_the_dense_reference_including_act_order():
     """8-bit GPTQ words -> int8 kernel layout (weights and zero points shifted by 128); the op equals x @ dequant(W)."""
     _require_gpu()
-    import quantforge.torch_ops as qt
-    from quantforge import quant
+    import quantforge.ops.torch_ops as qt
+    from quantforge.quantize import quant
 
     torch.manual_seed(0)
     K, N, G = 512, 384, 128
@@ -465,7 +465,7 @@ def test_gptq_8bit_conversion_matches_the_dense_reference_including_act_order():
 def test_long_inputs_are_processed_in_chunks_with_a_bounded_temporary():
     """More than 2048 rows: the op works in chunks of 2048 rows (same result; the f32 accumulator is not M x N x 4 bytes)."""
     _require_gpu()
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     M, K, N, G = 6000, 256, 4096, 128
     act, packed, scale, zp, ref = _case(M, K, N, G)
@@ -488,7 +488,7 @@ def test_decode_call_reads_only_its_own_rows_and_is_one_kernel(rows, bias):
     """M in {1, 2, 4, 8}: the f16-store kernel for exactly that many rows of a 16-row tile (cp.async zero-fills the rest, the stores are skipped): the
     activations may sit in a buffer whose neighbouring rows are NaN, and the call is a single kernel (no padded copy, no conversion)."""
     _require_gpu()
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
     from torch.profiler import ProfilerActivity, profile
 
     if qt._cpp is None:
@@ -496,7 +496,7 @@ def test_decode_call_reads_only_its_own_rows_and_is_one_kernel(rows, bias):
     g = torch.Generator(device="cuda").manual_seed(rows)
     K, N = 512, 256
     w = torch.randn(K, N, device="cuda", generator=g) * 0.05
-    from quantforge import quant
+    from quantforge.quantize import quant
     q, s, z = quant.quantize_groupwise(w, 128)
     packed = quant.pack_int4(q)
     x = torch.randn(rows, K, device="cuda", dtype=torch.float16, generator=g)
@@ -521,8 +521,9 @@ def test_kfold_call_reads_only_its_own_rows_and_is_two_kernels(rows):
     """K-folded GEMM (1536 x 1536 folded 3 ways, M * 3 rows of a 16-row tile): cp.async zero-fills the rest of the activation tile, so the
     activations may sit in a buffer whose neighbouring rows are NaN, and the call is the GEMM plus the reduce kernel (no padded copy)."""
     _require_gpu()
-    import quantforge.torch_ops as qt
-    from quantforge import kfold, quant
+    import quantforge.ops.torch_ops as qt
+    from quantforge.ops import kfold
+    from quantforge.quantize import quant
     from torch.profiler import ProfilerActivity, profile
 
     if qt._cpp is None or not getattr(qt._cpp, "HAS_KFOLD", False):
@@ -556,8 +557,8 @@ def test_atomic_split_k_kernel(rows):
     """`W4A16GemmAtomic`: the K reduction is split over blocks that add their partial results with red.global.add.f32 (one kernel, no partial
     buffer). The result is added onto whatever `out` held; rows past `valid_rows` are never touched."""
     _require_gpu()
-    from quantforge import quant
-    from quantforge.e2e import W4A16GemmAtomic
+    from quantforge.quantize import quant
+    from quantforge.compiler.e2e import W4A16GemmAtomic
 
     K, N, G, S = 2048, 128, 128, 4
     g = torch.Generator(device="cuda").manual_seed(rows)
@@ -583,8 +584,9 @@ def test_atomic_op_matches_the_plain_path(rows):
     """The op takes the atomic split-K path for a long-K narrow layer (here 8960 x 1536, where it measures faster on the RTX 4050) at any 1..16
     rows, also when the activation rows sit in a buffer whose neighbours are NaN; the result matches the dequantised reference."""
     _require_gpu()
-    import quantforge.torch_ops as qt
-    from quantforge import atomic_plan, quant
+    import quantforge.ops.torch_ops as qt
+    from quantforge.planners import atomic_plan
+    from quantforge.quantize import quant
 
     if qt._cpp is None:
         pytest.skip("needs the C++ runtime")
@@ -610,8 +612,9 @@ def test_atomic_op_matches_the_plain_path(rows):
 def test_atomic_split_k_kernel_skinny_tiles(rows):
     """`W4A16GemmAtomic` with the 32- / 64-row skinny schedules: same contract as for 16 rows (added onto `out`)."""
     _require_gpu()
-    from quantforge import atomic_plan, quant
-    from quantforge.e2e import W4A16GemmAtomic
+    from quantforge.planners import atomic_plan
+    from quantforge.quantize import quant
+    from quantforge.compiler.e2e import W4A16GemmAtomic
 
     K, N, G, S = 2048, 128, 128, 4
     g = torch.Generator(device="cuda").manual_seed(rows)
@@ -633,8 +636,9 @@ def test_atomic_op_serves_17_to_64_rows(rows):
     """17..64 rows take the 32- / 64-row atomic split-K kernel of the bucket when the planner measures it faster (8960 x 1536 on the RTX 4050);
     bias and the rows past the bucket's padding behave as for the plain kernel."""
     _require_gpu()
-    import quantforge.torch_ops as qt
-    from quantforge import atomic_plan, quant
+    import quantforge.ops.torch_ops as qt
+    from quantforge.planners import atomic_plan
+    from quantforge.quantize import quant
 
     if qt._cpp is None:
         pytest.skip("needs the C++ runtime")
@@ -660,8 +664,9 @@ def test_planned_tile_schedule_is_used_and_correct(rows):
     """`tile_plan.plan_tile` stores a per-shape schedule that `default_opts` returns; the op built with it matches the reference
     (1536 x 17920 at 64 rows: a 64 x 32 warp tile with a 32-deep K tile beats the default on the RTX 4050; elsewhere the default stays)."""
     _require_gpu()
-    import quantforge.torch_ops as qt
-    from quantforge import quant, tile_plan
+    import quantforge.ops.torch_ops as qt
+    from quantforge.quantize import quant
+    from quantforge.planners import tile_plan
 
     K, N, G = 1536, 17920, 128
     bucket = qt.bucket_rows(rows)
@@ -684,8 +689,9 @@ def test_planned_decode_tile_is_used_and_correct(rows):
     """16 rows: `tile_plan.plan_tile(16, K, N)` decides the schedule (valid-rows capable tile where the rule's cannot be); results match the reference
     for the exact-row sizes and for the ones that go through a padded copy."""
     _require_gpu()
-    import quantforge.torch_ops as qt
-    from quantforge import quant, tile_plan
+    import quantforge.ops.torch_ops as qt
+    from quantforge.quantize import quant
+    from quantforge.planners import tile_plan
 
     K, N, G = 3584, 3584, 128
     planned = tile_plan.plan_tile(16, K, N)
@@ -708,8 +714,8 @@ def test_planned_decode_tile_is_used_and_correct(rows):
 def test_mid_row_buckets_match_the_reference(rows):
     """65..256 rows run in 32-row-aligned buckets (not padded to 128 / 256) with 32- or 64-row blocks; results, with a bias, match the reference."""
     _require_gpu()
-    import quantforge.torch_ops as qt
-    from quantforge import quant
+    import quantforge.ops.torch_ops as qt
+    from quantforge.quantize import quant
 
     K, N, G = 1536, 2048, 128
     g = torch.Generator(device="cuda").manual_seed(rows)

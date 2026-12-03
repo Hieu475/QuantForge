@@ -71,3 +71,9 @@ __pycache__/
 python/build/
 dist/
 *.whl
+
+# benchmarks/results: raw measurements are committed as text; binaries and bulky dumps that can be made again are not
+benchmarks/results/**/*.so
+benchmarks/results/**/ir/
+benchmarks/results/**/*_source*.csv
+benchmarks/results/rtx3090_sm86/proto3090/bir[12]

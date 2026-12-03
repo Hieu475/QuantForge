@@ -1,4 +1,4 @@
-"""quantforge.nn: quantise the Linear layers of a (tiny, random) Hugging Face Llama / Qwen2 model."""
+"""quantforge.integrations.nn: quantise the Linear layers of a (tiny, random) Hugging Face Llama / Qwen2 model."""
 import copy
 import sys
 from pathlib import Path
@@ -39,7 +39,7 @@ def _dense_reference(dense, quantised):
 @pytest.mark.parametrize("fmt", ["int4", "int8", "fp8"])
 def test_quantize_model_matches_dequantised_reference(kind, fmt):
     _require_gpu()
-    import quantforge.nn as qnn
+    import quantforge.integrations.nn as qnn
 
     model = _tiny(kind)
     ids = torch.randint(0, 512, (2, 24), device="cuda")
@@ -67,7 +67,7 @@ def test_quantize_model_matches_dequantised_reference(kind, fmt):
 
 def test_quantize_head_only_and_group_fallback_and_generate():
     _require_gpu()
-    import quantforge.nn as qnn
+    import quantforge.integrations.nn as qnn
 
     model = _tiny("llama")
     ids = torch.randint(0, 512, (1, 16), device="cuda")
@@ -91,7 +91,7 @@ def test_quantize_head_only_and_group_fallback_and_generate():
 
 def test_quantized_model_under_torch_compile_and_chunked_quantisation():
     _require_gpu()
-    import quantforge.nn as qnn
+    import quantforge.integrations.nn as qnn
 
     model = _tiny("llama")
     qnn.quantize_model(model, "int4", 64)
@@ -103,7 +103,7 @@ def test_quantized_model_under_torch_compile_and_chunked_quantisation():
     # a layer with many rows is quantised in chunks: identical to the one-shot quantisation
     lin = nn.Linear(2048, 4096, bias=False).half()
     a = qnn.QuantLinear.from_linear(lin, "int4", 128)
-    from quantforge import quant
+    from quantforge.quantize import quant
     q, s, z = quant.quantize_groupwise(lin.weight.data.t().float().cuda().contiguous(), 128)
     assert torch.equal(a.packed, quant.pack_int4(q)) and torch.equal(a.scale, s) and torch.equal(a.zero, z)
 
@@ -111,7 +111,7 @@ def test_quantized_model_under_torch_compile_and_chunked_quantisation():
 def _fake_checkpoint(model, method, act_order, G=64, seed=1):
     """Quantise every decoder Linear with RTN, write the result in GPTQ / AWQ checkpoint layout (with a
     scattered g_idx for the layers selected by act_order) and return (tensors, dense reference model)."""
-    from quantforge import quant
+    from quantforge.quantize import quant
 
     g = torch.Generator().manual_seed(seed)
     tensors, ref = {}, copy.deepcopy(model)
@@ -146,7 +146,7 @@ def _fake_checkpoint(model, method, act_order, G=64, seed=1):
 @pytest.mark.parametrize("method,act_order", [("gptq", False), ("gptq", True), ("awq", False)])
 def test_load_gptq_awq_checkpoint(method, act_order):
     _require_gpu()
-    import quantforge.nn as qnn
+    import quantforge.integrations.nn as qnn
 
     model = _tiny("qwen2")                                           # with q / k / v biases
     tensors, ref = _fake_checkpoint(model, method, lambda n: act_order and "down_proj" in n or
@@ -171,7 +171,7 @@ def test_load_gptq_awq_checkpoint(method, act_order):
 def test_phi3_style_stacked_gate_up_is_fused(fmt):
     transformers = pytest.importorskip("transformers")
     _require_gpu()
-    import quantforge.nn as qnn
+    import quantforge.integrations.nn as qnn
 
     torch.manual_seed(0)
     cfg = transformers.Phi3Config(vocab_size=512, hidden_size=256, intermediate_size=512, num_hidden_layers=2,
@@ -192,7 +192,7 @@ def test_phi3_style_stacked_gate_up_is_fused(fmt):
 def test_load_fp8_per_channel_checkpoint():
     """compressed-tensors style FP8 file: `<layer>.weight` float8_e4m3fn [out, in] + `<layer>.weight_scale` [out, 1]."""
     _require_gpu()
-    import quantforge.nn as qnn
+    import quantforge.integrations.nn as qnn
 
     model = _tiny("qwen2")
     tensors, ref = {}, copy.deepcopy(model)
@@ -218,7 +218,7 @@ def test_fp8_w8a8_linear_matches_the_quantised_reference_and_a_tiny_model_runs()
     _require_gpu()
     if torch.cuda.get_device_capability(0) < (8, 9):
         pytest.skip("FP8 tensor cores need sm_89+")
-    import quantforge.nn as qnn
+    import quantforge.integrations.nn as qnn
 
     torch.manual_seed(0)
     lin = nn.Linear(512, 384).half().cuda()
@@ -241,8 +241,8 @@ def test_kfold_matches_the_plain_layer_for_every_row_count_and_under_torch_compi
     """Folding K (kfold.py) is a pure re-layout: same result as the plain kernel for 1 row (folded), more rows than
     16 // S (plain fallback) and inside torch.compile."""
     _require_gpu()
-    import quantforge.kfold as kf
-    import quantforge.nn as qnn
+    import quantforge.ops.kfold as kf
+    import quantforge.integrations.nn as qnn
 
     g = torch.Generator(device="cuda").manual_seed(3)
     lin = torch.nn.Linear(1536, 896).half().cuda()                          # narrow N, K a multiple of 3 groups
@@ -266,9 +266,9 @@ def test_kfold_matches_the_plain_layer_for_every_row_count_and_under_torch_compi
 def test_kfold_op_with_bias_matches_the_plain_op_and_uses_the_fused_epilogue():
     """quantforge::w4a16_gemm_kfold = plain op for every row count, with and without a bias (C++ runtime: one epilogue kernel)."""
     _require_gpu()
-    import quantforge.kfold as kf
-    import quantforge.nn as qnn
-    import quantforge.torch_ops as ops
+    import quantforge.ops.kfold as kf
+    import quantforge.integrations.nn as qnn
+    import quantforge.ops.torch_ops as ops
 
     g = torch.Generator(device="cuda").manual_seed(5)
     lin = torch.nn.Linear(1536, 1152, bias=True).half().cuda()
@@ -290,7 +290,7 @@ def test_kfold_op_with_bias_matches_the_plain_op_and_uses_the_fused_epilogue():
 def test_int8_w8a8_linear_matches_the_quantised_reference_and_handles_few_rows():
     """INT8 weights + per-token INT8 activations through torch._int_mm (column-major B); fewer than 17 rows use the dequantised path."""
     _require_gpu()
-    import quantforge.nn as qnn
+    import quantforge.integrations.nn as qnn
 
     g = torch.Generator(device="cuda").manual_seed(7)
     lin = torch.nn.Linear(512, 384, bias=True).half().cuda()
@@ -313,7 +313,7 @@ def test_int8_w8a8_shared_input_fusion_gives_the_same_model_output():
     """q/k/v and gate/up of a block share one activation quantisation and one GEMM: the output equals the unfused model's."""
     _require_gpu()
     transformers = pytest.importorskip("transformers")
-    import quantforge.nn as qnn
+    import quantforge.integrations.nn as qnn
 
     cfg = transformers.LlamaConfig(hidden_size=256, intermediate_size=512, num_hidden_layers=2, num_attention_heads=4,
                                    num_key_value_heads=2, vocab_size=512, max_position_embeddings=64)
@@ -342,8 +342,8 @@ def test_w4a8_quantisation_never_overflows_int8_and_the_linear_matches_its_refer
     """Progressive INT4 quantisation: the int8 weight the tensor cores see stays within int8 for any weight (so the in-kernel
     (nibble - 8) * group_scale cannot wrap), and the compiled W4A8 layer equals the float reference of the SAME quantised weight."""
     _require_gpu()
-    import quantforge.nn as qnn
-    from quantforge.quant import w4a8_dequantize, w4a8_quantize
+    import quantforge.integrations.nn as qnn
+    from quantforge.quantize.quant import w4a8_dequantize, w4a8_quantize
 
     g = torch.Generator(device="cuda").manual_seed(3)
     w = torch.randn(256, 512, device="cuda", generator=g) * torch.rand(256, 1, device="cuda", generator=g) * 3
@@ -379,7 +379,7 @@ def test_w4a8_quantisation_never_overflows_int8_and_the_linear_matches_its_refer
 def test_w4a8_shared_input_fusion_gives_the_same_model_output():
     _require_gpu()
     transformers = pytest.importorskip("transformers")
-    import quantforge.nn as qnn
+    import quantforge.integrations.nn as qnn
 
     cfg = transformers.LlamaConfig(hidden_size=256, intermediate_size=512, num_hidden_layers=2, num_attention_heads=4,
                                    num_key_value_heads=2, vocab_size=512, max_position_embeddings=64)
@@ -403,7 +403,7 @@ def test_silu_up_quantisation_fusion_gives_the_same_model_output(fmt):
     output stays that of the generic path (activation + quantisation as separate ops), also for 16 rows or fewer."""
     _require_gpu()
     transformers = pytest.importorskip("transformers")
-    import quantforge.nn as qnn
+    import quantforge.integrations.nn as qnn
 
     cfg = transformers.LlamaConfig(hidden_size=256, intermediate_size=512, num_hidden_layers=2, num_attention_heads=4,
                                    num_key_value_heads=2, vocab_size=512, max_position_embeddings=64)
@@ -432,7 +432,7 @@ def test_norm_quantisation_fusion_gives_the_same_model_output(fmt):
     layers quantising it themselves, at 64 and at 8 rows (where the layers use the generic path)."""
     _require_gpu()
     transformers = pytest.importorskip("transformers")
-    import quantforge.nn as qnn
+    import quantforge.integrations.nn as qnn
 
     cfg = transformers.LlamaConfig(hidden_size=256, intermediate_size=512, num_hidden_layers=2, num_attention_heads=4,
                                    num_key_value_heads=2, vocab_size=512, max_position_embeddings=64)

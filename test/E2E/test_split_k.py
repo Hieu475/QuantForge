@@ -16,7 +16,7 @@ DECODE = "decode=true block-tile-n=64 warp-tile-n=16 block-tile-k=128 smem-stage
 @pytest.mark.parametrize("M,K,N,S", [(16, 1024, 256, 4), (16, 1536, 384, 3), (32, 1024, 256, 2)])
 def test_split_k_matches_the_unsplit_kernel_and_the_reference(M, K, N, S):
     _require_gpu()
-    from quantforge.e2e import W4A16Gemm, pack_int4
+    from quantforge.compiler.e2e import W4A16Gemm, pack_int4
 
     G = 128
     g = torch.Generator(device="cuda").manual_seed(0)

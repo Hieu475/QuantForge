@@ -27,7 +27,7 @@
 //      The vector load ASSUMES the memref's base address is aligned to
 //      W * sizeof(elem) bytes (<= 16): allocations from cudaMalloc / PyTorch
 //      always are; callers passing interior views must check
-//      (python/quantforge/e2e.py does).
+//      (python/quantforge/compiler/e2e.py does).
 //===----------------------------------------------------------------------===//
 
 #define DEBUG_TYPE "quantforge-vectorize-global-loads"

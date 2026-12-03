@@ -6,7 +6,7 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a C
 
 
 def _ops():
-    from quantforge import torch_ops
+    from quantforge.ops import torch_ops
 
     if torch_ops._load_cpp_runtime() is None or not hasattr(torch.ops.quantforge, "bir_decode"):
         pytest.skip("the C++ runtime with bir_decode is not available (a prebuilt pack without it?)")
@@ -17,7 +17,7 @@ def _ops():
 @pytest.mark.parametrize("rows", [1, 5, 8, 9, 16])
 @pytest.mark.parametrize("K,N,S", [(256, 128, 1), (1024, 256, 2), (3584, 384, 7), (512, 128, 4)])
 def test_matches_the_dequantised_reference(rows, K, N, S, variant):
-    from quantforge.e2e import dequant_reference, pack_int4
+    from quantforge.compiler.e2e import dequant_reference, pack_int4
 
     ops = _ops()
     g = torch.Generator(device="cuda").manual_seed(rows * 31 + K)
@@ -41,8 +41,8 @@ def test_matches_the_dequantised_reference(rows, K, N, S, variant):
 def test_dispatch_op_picks_the_kernel_from_the_row_count(rows, S):
     """quantforge::w4a16_gemm_dec (what the vLLM plugin calls): the register-B kernel up to 16 rows when given repacked weights, the plain
     kernel otherwise; same result either way, also for 3-D inputs and an input that is not 16-byte aligned."""
-    from quantforge import bir, kfold
-    from quantforge.e2e import dequant_reference, pack_int4
+    from quantforge.ops import bir, kfold
+    from quantforge.compiler.e2e import dequant_reference, pack_int4
 
     ops = _ops()
     if not hasattr(ops, "w4a16_gemm_dec"):

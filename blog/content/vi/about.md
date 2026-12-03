@@ -7,7 +7,7 @@ Blog này ghi lại **QuantForge**, một compiler kernel mã nguồn mở xây 
 
 * Dialect MLIR `qf` (`qf.unpack`, `qf.dequant`) và khoảng hai mươi pass đưa phép nhân ma trận lượng tử hóa xuống PTX: tiling, đưa tile vào shared memory với pipeline `cp.async`, gộp dequantisation vào lúc load weight, load vector hóa, dequantisation `f16x2` đóng gói, accumulator giữ trong register, lowering Tensor Core `mma.sync`, prefetch weight, epilogue gộp.
 * Một PyTorch custom op (`quantforge::w4a16_gemm`) với đường nóng bằng C++ dispatcher, chạy được với `torch.compile` và CUDA graph.
-* `quantforge.nn` / `quantforge.gptq`: lượng tử hóa bất kỳ causal LM nào của Hugging Face (RTN hoặc GPTQ) hoặc nạp checkpoint AWQ / GPTQ thật.
+* `quantforge.integrations.nn` / `quantforge.quantize.gptq`: lượng tử hóa bất kỳ causal LM nào của Hugging Face (RTN hoặc GPTQ) hoặc nạp checkpoint AWQ / GPTQ thật.
 * 37 test FileCheck, khoảng 70 test GPU đầu-cuối, và script `compute-sanitizer` (memcheck + racecheck) chạy 54 biến thể của pipeline.
 
 ## Cách đọc các con số

@@ -9,11 +9,11 @@ Kernel nhanh chỉ là một nửa câu chuyện lượng tử hóa: nửa kia l
 
 ## Round-to-nearest: đường cơ sở
 
-`quantforge.nn.quantize_model(model, "int4", group_size=128)` lượng tử hóa từng `nn.Linear` độc lập: mỗi nhóm 128 hàng đầu vào của một cột ánh xạ giá trị nhỏ nhất và lớn nhất của nó lên 16 mức. Mất 3 giây cho model 0.5B, không cần dữ liệu, và mất một lượng chất lượng nhìn thấy được (1 đến 4 điểm perplexity trên các model dưới đây). Head (`lm_head`) mặc định giữ ở fp16; lượng tử hóa nó sang INT8 là không mất mát (perplexity 24.08 so với 24.09 cho Qwen2.5-0.5B) và nhanh hơn 16 phần trăm, nên các số trong bài này dùng head INT8 ở mọi nơi.
+`quantforge.integrations.nn.quantize_model(model, "int4", group_size=128)` lượng tử hóa từng `nn.Linear` độc lập: mỗi nhóm 128 hàng đầu vào của một cột ánh xạ giá trị nhỏ nhất và lớn nhất của nó lên 16 mức. Mất 3 giây cho model 0.5B, không cần dữ liệu, và mất một lượng chất lượng nhìn thấy được (1 đến 4 điểm perplexity trên các model dưới đây). Head (`lm_head`) mặc định giữ ở fp16; lượng tử hóa nó sang INT8 là không mất mát (perplexity 24.08 so với 24.09 cho Qwen2.5-0.5B) và nhanh hơn 16 phần trăm, nên các số trong bài này dùng head INT8 ở mọi nơi.
 
 ## GPTQ trong thư viện
 
-`quantforge.gptq.quantize_model_gptq` cài đặt GPTQ tuần tự (Frantar và cộng sự) và cho ra đúng các layout mà kernel dùng:
+`quantforge.quantize.gptq.quantize_model_gptq` cài đặt GPTQ tuần tự (Frantar và cộng sự) và cho ra đúng các layout mà kernel dùng:
 
 1. các decoder layer chạy trên 128 cửa sổ hiệu chỉnh 512 token; hidden state đi vào layer đầu được bắt bằng một module thế chỗ ghi lại input rồi hủy lượt forward;
 2. từng layer một, một forward pre-hook trên mọi Linear tích lũy Hessian của input, `H = 2 X^T X / n`, trong khi layer xử lý activation hiệu chỉnh (với norm của mỗi token bị giới hạn ở 10 lần trung vị, xem cái bẫy bên dưới);
@@ -39,7 +39,7 @@ Hiệu chỉnh mất 49 giây cho Qwen2.5-0.5B và khoảng 150 giây cho 1.5B t
 
 Lần đo đầu của tôi chỉ dùng 8 cửa sổ test đầu tiên (4096 token), và trên đó GPTQ thắng round-to-nearest ở mọi model. Đo lại trên toàn tập test cho thấy trên **Llama-3.2-1B GPTQ tệ hơn RTN (24.08 so với 22.28)** và trên Qwen2.5-1.5B nó chỉ lấy lại 24 phần trăm mất mát. Tám cửa sổ đơn giản là quá ít cho một phương pháp mà các lỗi hiếm khi xảy ra. Cuộc điều tra, qua bốn bước:
 
-1. **Loss theo từng cửa sổ** (`benchmarks/ppl_per_window.py`): GPTQ tốt hơn RTN ở 83 phần trăm số cửa sổ (chênh lệch trung vị -0.11 nat), nhưng ở vài cửa sổ nó hỏng hoàn toàn, với loss 9 đến 10 mỗi token thay vì khoảng 3. Một nhúm cửa sổ như vậy chi phối trung bình.
+1. **Loss theo từng cửa sổ** (`benchmarks/hf/ppl_per_window.py`): GPTQ tốt hơn RTN ở 83 phần trăm số cửa sổ (chênh lệch trung vị -0.11 nat), nhưng ở vài cửa sổ nó hỏng hoàn toàn, với loss 9 đến 10 mỗi token thay vì khoảng 3. Một nhúm cửa sổ như vậy chi phối trung bình.
 2. **Theo từng layer** (hidden state so với model fp16 trên một cửa sổ tốt và một cửa sổ hỏng): sai số nhỏ cho đến layer 1 rồi bùng nổ ở *một vị trí token* (vị trí 1 trong cửa sổ hỏng) và lan từ đó sang mọi token sau.
 3. **Layer nào?** Chỉ quantize `layers.1.mlp.down_proj` bằng RTN (còn lại bằng GPTQ) đưa Llama từ 24.08 xuống 20.26. Layer đó tạo ra *massive activation* của token attention-sink: input của nó chứa một token có norm **gấp 675 lần trung vị** (790 lần ở Qwen2.5-1.5B). Trong chính layer đó sai số trung bình của GPTQ trên các token hiệu chỉnh thấp hơn RTN 2.5 đến 5 lần, đúng như thiết kế, nên kiểm tra sai số trung bình không thể thấy vấn đề.
 4. **Vì sao**: token đơn lẻ đó chi phối Hessian `H = 2 X^T X / n`, việc bù sai số được tinh chỉnh theo nó, và các token khác, cũng như các token sink ở vị trí khác, phải trả giá.
@@ -98,7 +98,7 @@ Ba kiểm tra ngoài một con số perplexity duy nhất (toàn bộ tập test
 
 ## Checkpoint AWQ và GPTQ thật
 
-Hầu hết model 4 bit trên Hub là file AWQ hoặc GPTQ. `quantforge.nn.load_quantized_checkpoint(model, "model.safetensors", method="gptq" | "awq")` chuyển các tensor đóng gói int32 sang layout của kernel (`quant.from_gptq`, `quant.from_awq`), hỗ trợ checkpoint GPTQ `desc_act` bằng cách hoán vị hàng offline (hoán vị activation được áp bằng một phép gather nhỏ lúc chạy) và quy ước zero-point `gptq_v2`.
+Hầu hết model 4 bit trên Hub là file AWQ hoặc GPTQ. `quantforge.integrations.nn.load_quantized_checkpoint(model, "model.safetensors", method="gptq" | "awq")` chuyển các tensor đóng gói int32 sang layout của kernel (`quant.from_gptq`, `quant.from_awq`), hỗ trợ checkpoint GPTQ `desc_act` bằng cách hoán vị hàng offline (hoán vị activation được áp bằng một phép gather nhỏ lúc chạy) và quy ước zero-point `gptq_v2`.
 
 Kiểm chứng với bản sinh đôi dense (cùng weight đã dequantise trong các layer `nn.Linear` thường), Qwen2.5-0.5B-Instruct, 16 x 512 token test:
 
@@ -119,11 +119,11 @@ Lần chạy AWQ đầu tiên in ra perplexity **83,014** cho bản sinh đôi d
 
 ```bash
 # 4 bit có hiệu chỉnh, kèm so sánh với round-to-nearest
-python benchmarks/hf_gptq.py --model Qwen/Qwen2.5-0.5B-Instruct \
+python benchmarks/hf/hf_gptq.py --model Qwen/Qwen2.5-0.5B-Instruct \
     --train wikitext2-train.parquet --text wikitext2-test.parquet
 
 # một checkpoint thật so với bản sinh đôi dense
-python benchmarks/hf_load_checkpoint.py --base Qwen/Qwen2.5-0.5B-Instruct \
+python benchmarks/hf/hf_load_checkpoint.py --base Qwen/Qwen2.5-0.5B-Instruct \
     --ckpt Qwen2.5-0.5B-Instruct-GPTQ-Int4/model.safetensors --method gptq --text wikitext2-test.parquet
 ```
 

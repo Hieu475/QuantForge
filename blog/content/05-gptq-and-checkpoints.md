@@ -9,11 +9,11 @@ Fast kernels are only half of a quantisation story: the other half is how much q
 
 ## Round-to-nearest: the baseline
 
-`quantforge.nn.quantize_model(model, "int4", group_size=128)` quantises every `nn.Linear` independently: each group of 128 input rows of a column maps its minimum and maximum to the 16 levels. It takes 3 seconds for a 0.5B model, needs no data, and loses a visible amount of quality (1 to 4 perplexity points on the models below). The head (`lm_head`) is kept in fp16 by default; quantising it to INT8 is lossless (perplexity 24.08 against 24.09 for Qwen2.5-0.5B) and 16 percent faster, so the numbers in this post use an INT8 head everywhere.
+`quantforge.integrations.nn.quantize_model(model, "int4", group_size=128)` quantises every `nn.Linear` independently: each group of 128 input rows of a column maps its minimum and maximum to the 16 levels. It takes 3 seconds for a 0.5B model, needs no data, and loses a visible amount of quality (1 to 4 perplexity points on the models below). The head (`lm_head`) is kept in fp16 by default; quantising it to INT8 is lossless (perplexity 24.08 against 24.09 for Qwen2.5-0.5B) and 16 percent faster, so the numbers in this post use an INT8 head everywhere.
 
 ## GPTQ in the library
 
-`quantforge.gptq.quantize_model_gptq` implements sequential GPTQ (Frantar et al.) producing exactly the layouts the kernels consume:
+`quantforge.quantize.gptq.quantize_model_gptq` implements sequential GPTQ (Frantar et al.) producing exactly the layouts the kernels consume:
 
 1. the decoder layers are run on 128 calibration windows of 512 tokens; the hidden states entering the first layer are captured with a stand-in module that records its inputs and aborts the forward pass;
 2. layer by layer, a forward pre-hook on every Linear accumulates the Hessian of its input, `H = 2 X^T X / n`, while the layer processes the calibration activations (with every token's norm capped at 10 times the median, see the pitfall below);
@@ -39,7 +39,7 @@ These are perplexities on the **whole** Wikitext-2 test split (564 to 584 window
 
 My first measurement used only the first 8 test windows (4096 tokens), and on those GPTQ beat round-to-nearest on every model. Re-measuring on the whole test split showed that on **Llama-3.2-1B GPTQ was worse than RTN (24.08 against 22.28)** and on Qwen2.5-1.5B it recovered only 24 percent of the loss. Eight windows are simply too few for a method whose failures are rare. The investigation, in four steps:
 
-1. **Per-window losses** (`benchmarks/ppl_per_window.py`): GPTQ was better than RTN in 83 percent of the windows (median gap -0.11 nats), but in a few windows it was completely broken, with a loss of 9 to 10 per token instead of about 3. A handful of such windows dominates the average.
+1. **Per-window losses** (`benchmarks/hf/ppl_per_window.py`): GPTQ was better than RTN in 83 percent of the windows (median gap -0.11 nats), but in a few windows it was completely broken, with a loss of 9 to 10 per token instead of about 3. A handful of such windows dominates the average.
 2. **Layer by layer** (hidden states against the fp16 model on a good and a broken window): the error was small until layer 1 and then exploded at *one token position* (position 1 in the broken window) and spread from there to every later token.
 3. **Which layer?** Quantising only `layers.1.mlp.down_proj` with RTN (all the others with GPTQ) brought Llama from 24.08 to 20.26. That layer creates the *massive activation* of the attention-sink token: its input contains one token whose norm is **675 times the median** (790 times in Qwen2.5-1.5B). In the same layer GPTQ's mean error over the calibration tokens was 2.5 to 5 times lower than RTN's, as designed, so a check of the average error cannot see the problem.
 4. **Why**: that single token dominates the Hessian `H = 2 X^T X / n`, the error compensation is tuned to it, and the other tokens, and sink tokens in other positions, pay for it.
@@ -98,7 +98,7 @@ The surprise is **Qwen2.5-1.5B**: round-to-nearest loses 11 points on ARC-Easy (
 
 ## Real AWQ and GPTQ checkpoints
 
-Most 4-bit models on the Hub are AWQ or GPTQ files. `quantforge.nn.load_quantized_checkpoint(model, "model.safetensors", method="gptq" | "awq")` converts the int32-packed tensors into the kernel layout (`quant.from_gptq`, `quant.from_awq`), supports GPTQ `desc_act` checkpoints by permuting the rows offline (the activation permutation is applied by one small gather at run time) and the `gptq_v2` zero-point convention.
+Most 4-bit models on the Hub are AWQ or GPTQ files. `quantforge.integrations.nn.load_quantized_checkpoint(model, "model.safetensors", method="gptq" | "awq")` converts the int32-packed tensors into the kernel layout (`quant.from_gptq`, `quant.from_awq`), supports GPTQ `desc_act` checkpoints by permuting the rows offline (the activation permutation is applied by one small gather at run time) and the `gptq_v2` zero-point convention.
 
 Verification against a dense twin (the same dequantised weights in ordinary `nn.Linear` layers), Qwen2.5-0.5B-Instruct, 16 x 512 test tokens:
 
@@ -119,11 +119,11 @@ The first AWQ run printed a perplexity of **83,014** for the dense twin while th
 
 ```bash
 # calibrated 4-bit, with the comparison against round-to-nearest
-python benchmarks/hf_gptq.py --model Qwen/Qwen2.5-0.5B-Instruct \
+python benchmarks/hf/hf_gptq.py --model Qwen/Qwen2.5-0.5B-Instruct \
     --train wikitext2-train.parquet --text wikitext2-test.parquet
 
 # a real checkpoint against its dense twin
-python benchmarks/hf_load_checkpoint.py --base Qwen/Qwen2.5-0.5B-Instruct \
+python benchmarks/hf/hf_load_checkpoint.py --base Qwen/Qwen2.5-0.5B-Instruct \
     --ckpt Qwen2.5-0.5B-Instruct-GPTQ-Int4/model.safetensors --method gptq --text wikitext2-test.parquet
 ```
 

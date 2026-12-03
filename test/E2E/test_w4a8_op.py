@@ -14,7 +14,8 @@ from test_w4a16_e2e import _require_gpu  # noqa: E402
 
 
 def _layer(N=256, K=512, seed=0):
-    from quantforge import kfold, quant, w4a8_op
+    from quantforge.ops import kfold, w4a8_op
+    from quantforge.quantize import quant
 
     g = torch.Generator(device="cuda").manual_seed(seed)
     w = torch.randn(N, K, device="cuda", generator=g) * 0.05
@@ -26,7 +27,7 @@ def _layer(N=256, K=512, seed=0):
 
 def test_the_w4a16_layout_dequantises_to_the_same_weight():
     _require_gpu()
-    from quantforge import quant
+    from quantforge.quantize import quant
 
     w, (packed, gs, zp, sw), (p16, s16, z16), _, _ = _layer()
     ref = quant.w4a8_dequantize(packed, gs, zp, sw)                                   # [N, K]
@@ -51,7 +52,7 @@ def _args(compact):
 @pytest.mark.parametrize("bias", [False, True])
 def test_hybrid_op_matches_the_dequantised_reference_on_both_paths(rows, bias, compact):
     _require_gpu()
-    from quantforge import quant
+    from quantforge.quantize import quant
 
     (packed, gs, zp, sw), dec, snk, g = _args(compact)
     b = torch.randn(256, device="cuda", dtype=torch.float16, generator=g) if bias else None
@@ -84,7 +85,7 @@ def test_hybrid_op_traces_under_torch_compile(compact):
 
 def test_vllm_w4a8_method_is_registered():
     pytest.importorskip("vllm")
-    import quantforge.vllm_plugin as vp
+    import quantforge.integrations.vllm_plugin as vp
     from vllm.model_executor.layers.quantization import get_quantization_config
 
     vp.register()
@@ -114,7 +115,7 @@ def test_vllm_generates_sensible_text_with_online_w4a8(mode):
 def test_compact_decode_reads_only_its_own_rows(rows):
     """The one-copy decode kernel for exactly 1 / 2 / 4 / 8 rows takes the activations as they are: NaN in the neighbouring rows must not reach the output."""
     _require_gpu()
-    from quantforge import quant
+    from quantforge.quantize import quant
 
     (packed, gs, zp, sw), dec, snk, g = _args(True)
     x = torch.randn(rows, 512, device="cuda", dtype=torch.float16, generator=g)
@@ -130,7 +131,8 @@ def test_k_major_scales_match_the_n_major_kernels_decode_and_int8():
     """The compact layer keeps the integer scales / zero points as [K/128, N] too for the INT8 kernel (> 16 rows); the decode kernel (<= 16 rows) keeps reading the
     [N, K/128] ones (a K-major variant of it measured no faster): same results either way."""
     _require_gpu()
-    from quantforge import quant, w4a8_op
+    from quantforge.quantize import quant
+    from quantforge.ops import w4a8_op
 
     K, N = 512, 256
     g = torch.Generator(device="cuda").manual_seed(11)
@@ -151,7 +153,8 @@ def test_k_major_scales_match_the_n_major_kernels_decode_and_int8():
 def test_int8_plan_candidates_are_valid_and_plans_are_looked_up(tmp_path, monkeypatch):
     """The INT8 planner times schedules that divide the shape, keeps the winner in the autotune cache and `_int8_opts` then returns it (K-major layer only)."""
     _require_gpu()
-    from quantforge import autotune, int8_plan, w4a8_op
+    from quantforge.planners import autotune, int8_plan
+    from quantforge.ops import w4a8_op
 
     monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
     autotune._CACHE = None if hasattr(autotune, "_CACHE") else None
@@ -171,7 +174,7 @@ def test_native_activation_quantisation_is_bit_identical_to_the_eager_torch_expr
     """`quantize_rows` (runtime/act_quant.cu) replaces `nn._int8_quantize_tokens` + the two padding copies: the int8 values and scales of the *eager* torch expression
     (IEEE division, round half to even), zero rows past M. (The torch.compile'd version multiplies by a reciprocal: it differs by one step on exact .5 ties and in the last bit of a scale.)"""
     _require_gpu()
-    from quantforge import w4a8_op
+    from quantforge.ops import w4a8_op
     if not w4a8_op._native_quant():
         pytest.skip("the C++ runtime has no quantize_rows op")
     g = torch.Generator(device="cuda").manual_seed(M * 7 + K)
@@ -190,7 +193,7 @@ def test_native_activation_quantisation_is_bit_identical_to_the_eager_torch_expr
 def test_hadamard_rotation_kernel_matches_the_matrix_product_and_is_orthonormal():
     """`quantforge.hadamard128` (one warp per 128-block) == x @ H per block in f32 (rounded to f16); applying it twice gives x back."""
     _require_gpu()
-    from quantforge import torch_ops, w4a8_op  # noqa: F401
+    from quantforge.ops import torch_ops, w4a8_op  # noqa: F401
 
     if not hasattr(torch.ops.quantforge, "hadamard128"):
         pytest.skip("the C++ runtime is not built")
@@ -208,7 +211,7 @@ def test_hadamard_rotation_kernel_matches_the_matrix_product_and_is_orthonormal(
 def test_fused_rotation_quantisation_is_bit_identical_to_rotate_then_quantize():
     """`quantize_rows_rot` (rotation + per-token INT8 in one kernel) == `quantize_rows(hadamard128(x))`: same int8 values, same scales."""
     _require_gpu()
-    from quantforge import torch_ops, w4a8_op  # noqa: F401
+    from quantforge.ops import torch_ops, w4a8_op  # noqa: F401
 
     if not hasattr(torch.ops.quantforge, "quantize_rows_rot"):
         pytest.skip("the C++ runtime is not built")
@@ -224,7 +227,8 @@ def test_fused_rotation_quantisation_is_bit_identical_to_rotate_then_quantize():
 def test_hybrid_with_rotation_matches_rotating_outside_the_op():
     """`w4a8_hybrid(..., rotate=True)` on the weights rotated by `rotate_weight` == the op on `rotate(x)` with rotate=False, at decode, small-batch and INT8 row counts."""
     _require_gpu()
-    from quantforge import kfold, quant, torch_ops, w4a8_op  # noqa: F401
+    from quantforge.ops import kfold, torch_ops, w4a8_op  # noqa: F401
+    from quantforge.quantize import quant  # noqa: F401
 
     K, N = 1536, 1024
     g = torch.Generator(device="cuda").manual_seed(2)
@@ -242,7 +246,8 @@ def test_hybrid_with_rotation_matches_rotating_outside_the_op():
 def test_rotated_hessian_and_weight_keep_the_layer_output():
     """B^T H B with B the block-Hadamard matrix (dense reference), and (x B)(W B)^T == x W^T: the rotation changes the basis, not the layer."""
     _require_gpu()
-    from quantforge import gptq, w4a8_op
+    from quantforge.quantize import gptq
+    from quantforge.ops import w4a8_op
 
     K = 384
     g = torch.Generator(device="cuda").manual_seed(3)
@@ -258,7 +263,8 @@ def test_rotated_hessian_and_weight_keep_the_layer_output():
 def test_group_64_hybrid_op_matches_the_dequantised_reference_and_checkpoint_roundtrip(tmp_path):
     """A weight quantised with groups of 64 runs through the compact op (decode kernel and INT8 kernel, rotated and not) and equals the dense matmul with its dequantised weight."""
     _require_gpu()
-    from quantforge import kfold, quant, torch_ops, w4a8_op  # noqa: F401
+    from quantforge.ops import kfold, torch_ops, w4a8_op  # noqa: F401
+    from quantforge.quantize import quant  # noqa: F401
 
     K, N, G = 1536, 1024, 64
     fb = w4a8_op.FALLBACKS
@@ -285,7 +291,7 @@ def test_rotation_decision_and_layer_names():
     """`gptq._rotation_helps` rotates when a few channels are large in every token (what per-token INT8 suffers from); inputs that are shared (q/k/v, gate/up) are grouped,
     and the checkpoint names the fused vLLM layers."""
     _require_gpu()
-    from quantforge import gptq, w4a8_checkpoint
+    from quantforge.quantize import gptq, w4a8_checkpoint
 
     for seed in range(3):
         g = torch.Generator(device="cuda").manual_seed(seed)

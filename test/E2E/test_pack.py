@@ -1,5 +1,5 @@
 """
-Kernel packs (`quantforge.pack`): a machine without the toolchain runs the kernels a pack holds, and a shape the pack lacks
+Kernel packs (`quantforge.tools.pack`): a machine without the toolchain runs the kernels a pack holds, and a shape the pack lacks
 falls back to a dense torch path instead of failing.
 """
 import json
@@ -16,8 +16,8 @@ import pytest  # noqa: E402
 import torch  # noqa: E402
 
 from test_w4a16_e2e import _group_inputs, _require_gpu  # noqa: E402
-from quantforge import e2e  # noqa: E402
-from quantforge.e2e import KernelUnavailable, W4A16Gemm, dequant_reference, pack_int4  # noqa: E402
+from quantforge.compiler import e2e  # noqa: E402
+from quantforge.compiler.e2e import KernelUnavailable, W4A16Gemm, dequant_reference, pack_int4  # noqa: E402
 
 
 def test_pack_key_does_not_depend_on_the_toolchain_and_changes_with_everything_else():
@@ -56,7 +56,7 @@ def test_recorded_kernel_is_served_from_the_pack_without_the_toolchain(tmp_path,
 @pytest.mark.parametrize("activation", ["none", "relu", "silu", "gelu", "swiglu"])
 def test_dense_fallback_matches_the_kernel(activation):
     _require_gpu()
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     M, K, N, G = 5, 256, 128, 64
     act, q, scale, zp = _group_inputs(M, K, N, G, 1)
@@ -71,7 +71,9 @@ def test_dense_fallback_matches_the_kernel(activation):
 def test_pack_exports_every_decision(tmp_path, monkeypatch):
     """Every kind of decision a planner caches for a shape goes into the pack. One that is left out breaks the pack: its kernels are recorded as decided,
     and without the plan the op asks for others (the pipeline-depth stage did exactly that when it was added)."""
-    from quantforge import atomic_plan, int8_plan, kfold, pack, tile_plan
+    from quantforge.planners import atomic_plan, int8_plan, tile_plan
+    from quantforge.ops import kfold
+    from quantforge.tools import pack
 
     gpu, K, N = "Some_GPU", 512, 1024
     keys = [tile_plan._key(rows, K, N, gpu, narrow) for rows in (16, 32, 160) for narrow in (False, True)]
@@ -83,7 +85,7 @@ def test_pack_exports_every_decision(tmp_path, monkeypatch):
     cache = tmp_path / "tune.json"
     cache.write_text(json.dumps({k: f"decision of {k}" for k in keys + [other_shape]}))
     monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(cache))
-    monkeypatch.setattr("quantforge.autotune._pack_plans", dict)
+    monkeypatch.setattr("quantforge.planners.autotune._pack_plans", dict)
     monkeypatch.setattr(tile_plan, "padded_rule", lambda *a: False)
     assert pack._pack_plans_from_cache(tmp_path, [("layer", K, N, False)], 128) == len(set(keys))
     exported = json.loads((tmp_path / "plans.json").read_text())
@@ -92,7 +94,7 @@ def test_pack_exports_every_decision(tmp_path, monkeypatch):
 
 def test_op_serves_a_shape_that_is_not_in_any_pack_with_the_dense_fallback(tmp_path, monkeypatch):
     _require_gpu()
-    import quantforge.torch_ops as qt
+    import quantforge.ops.torch_ops as qt
 
     monkeypatch.setenv("QUANTFORGE_NO_JIT", "1")
     monkeypatch.setenv("QUANTFORGE_PACK", str(tmp_path))
@@ -118,7 +120,7 @@ def test_build_ext_and_check_roundtrip_on_a_tiny_model(tmp_path):
     cfg.write_text(json.dumps({"model_type": "llama", "hidden_size": 512, "num_attention_heads": 8, "num_key_value_heads": 4,
                                "intermediate_size": 1536, "head_dim": 64}))
     env = dict(os.environ, QUANTFORGE_TUNE_CACHE=str(tmp_path / "tune.json"), QUANTFORGE_KERNEL_CACHE=str(tmp_path / "kcache"))
-    run = lambda *a: subprocess.run([sys.executable, "-m", "quantforge.pack", *a], env=env, capture_output=True, text=True)  # noqa: E731
+    run = lambda *a: subprocess.run([sys.executable, "-m", "quantforge.tools.pack", *a], env=env, capture_output=True, text=True)  # noqa: E731
     out = tmp_path / "pack"
     r = run("build", "--out", str(out), "--model", str(cfg), "--w4a8")
     assert r.returncode == 0, r.stdout + r.stderr
@@ -132,7 +134,8 @@ def test_build_ext_and_check_roundtrip_on_a_tiny_model(tmp_path):
 def test_w4a8_op_falls_back_when_its_kernel_is_unavailable(tmp_path, monkeypatch):
     """No W4A8 kernel in any pack and no toolchain: the hybrid op answers through the W4A16 layout (dual) or a dense torch matmul (compact), correctly."""
     _require_gpu()
-    from quantforge import quant, w4a8_op
+    from quantforge.quantize import quant
+    from quantforge.ops import w4a8_op
 
     monkeypatch.setenv("QUANTFORGE_NO_JIT", "1")
     monkeypatch.setenv("QUANTFORGE_PACK", str(tmp_path))
@@ -160,7 +163,7 @@ def test_w4a8_op_falls_back_when_its_kernel_is_unavailable(tmp_path, monkeypatch
 def test_moe_grouped_kernels_are_served_from_a_pack_without_the_toolchain(tmp_path, monkeypatch):
     """`moe.prepare` records the grouped kernels of a mixture-of-experts layer; with the JIT off the same op runs from the pack."""
     _require_gpu()
-    from quantforge import moe
+    from quantforge.ops import moe
     from test_moe_grouped import _moe_weights
 
     E, H, I, k, G = 4, 256, 256, 2, 64
@@ -192,7 +195,7 @@ def test_extension_tags_use_major_minor_and_keep_the_exact_version_name():
 
 
 def test_cuda_home_for_prefers_the_toolkit_that_matches_the_torch(tmp_path, monkeypatch):
-    from quantforge import pack
+    from quantforge.tools import pack
 
     monkeypatch.delenv("CUDA_HOME", raising=False)
     assert pack._cuda_home_for("12.8", "/opt/cuda") == "/opt/cuda"

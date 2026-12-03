@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
 
 import torch  # noqa: E402
 
-from quantforge.e2e import (  # noqa: E402
+from quantforge.compiler.e2e import (  # noqa: E402
     W4A16GemmF16,
     W4A16Gemm,
     compile_ir,
@@ -33,7 +33,7 @@ def _require_tools():
     """Skip (pytest + the script runner understand unittest.SkipTest) when the
     compiler tool-chain is not available."""
     try:
-        from quantforge.e2e import _find_llvm_tool, _find_quantforge_opt
+        from quantforge.compiler.e2e import _find_llvm_tool, _find_quantforge_opt
 
         _find_quantforge_opt()
         _find_llvm_tool("mlir-translate")
@@ -205,7 +205,7 @@ def test_groupwise_padding():
 def test_w8a16():
     """INT8 weights (no unpack): per-tensor and group-wise, plain and decode schedule."""
     _require_gpu()
-    from quantforge.quant import quantize_groupwise_int8
+    from quantforge.quantize.quant import quantize_groupwise_int8
 
     g = torch.Generator(device="cuda").manual_seed(5)
     for (M, K, N, G, kw) in [(128, 256, 128, None, {}), (128, 256, 256, 64, {}),
@@ -340,7 +340,7 @@ def test_swiglu_epilogue_matches_torch():
     """epilogue=swiglu on interleaved gate/up weights: silu(x @ Wg) * (x @ Wu), [M, N]."""
     _require_gpu()
     import torch.nn.functional as F
-    from quantforge import quant
+    from quantforge.quantize import quant
 
     for (M, K, N, G, opts) in [(1, 256, 128, 64, "decode=true"), (5, 512, 192, 128, "decode=true"),
                                (16, 512, 256, 128, "decode=true block-tile-n=128 warp-tile-n=16 "
@@ -405,7 +405,7 @@ def test_persistent_kernel_cache(monkeypatch=None):
 def test_concat_columns_fuses_projections():
     """q / k / v style fusion: one GEMM over the column-concatenated weights == three GEMMs."""
     _require_gpu()
-    from quantforge import quant
+    from quantforge.quantize import quant
 
     M, K, G = 5, 256, 64
     widths = (192, 64, 128)
@@ -462,7 +462,7 @@ def test_autotune_caches_and_is_correct():
     _require_gpu()
     import json
 
-    from quantforge import autotune as at
+    from quantforge.planners import autotune as at
 
     with tempfile.TemporaryDirectory() as d:
         os.environ["QUANTFORGE_TUNE_CACHE"] = str(Path(d) / "tune.json")
@@ -512,7 +512,7 @@ def test_groupwise_rejects_bad_group_size():
 def test_verifier_rejects_bad_scale_layout():
     """qf.dequant verifier: group extent must divide the input extent."""
     _require_tools()
-    from quantforge.e2e import _find_quantforge_opt, _run
+    from quantforge.compiler.e2e import _find_quantforge_opt, _run
 
     bad = """func.func @f(%w: tensor<64x32xi8>, %s: tensor<5x32xf16>, %z: tensor<5x32xi8>) -> tensor<64x32xf16> {
       %r = qf.dequant %w, %s, %z : tensor<64x32xi8>, tensor<5x32xf16>, tensor<5x32xi8> -> tensor<64x32xf16>

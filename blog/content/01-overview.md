@@ -118,7 +118,7 @@ Reading it:
 
 ## Results: whole models
 
-The kernels are only useful if a real model runs correctly and faster. `quantforge.nn.quantize_model` replaces the `nn.Linear` layers of any Hugging Face causal LM, fuses the q/k/v projections into one GEMM and the gate/up projections of a SiLU-gated MLP into one GEMM with a fused `silu(gate) * up` epilogue. The table is batch-1 decode with a CUDA graph, perplexity on the whole Wikitext-2 test split (the Phi row: first 8 windows only), simple round-to-nearest INT4 (group 128) with an INT8 head.
+The kernels are only useful if a real model runs correctly and faster. `quantforge.integrations.nn.quantize_model` replaces the `nn.Linear` layers of any Hugging Face causal LM, fuses the q/k/v projections into one GEMM and the gate/up projections of a SiLU-gated MLP into one GEMM with a fused `silu(gate) * up` epilogue. The table is batch-1 decode with a CUDA graph, perplexity on the whole Wikitext-2 test split (the Phi row: first 8 windows only), simple round-to-nearest INT4 (group 128) with an INT8 head.
 
 {{chart:e2e_speed}}
 
@@ -165,7 +165,7 @@ Speed numbers are worthless if the kernel is subtly wrong, so the project leans 
 ## Using it
 
 ```python
-import torch, quantforge.nn as qnn
+import torch, quantforge.integrations.nn as qnn
 from transformers import AutoModelForCausalLM
 
 model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2.5-1.5B-Instruct", dtype=torch.float16)
