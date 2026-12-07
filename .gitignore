@@ -77,3 +77,6 @@ benchmarks/results/**/*.so
 benchmarks/results/**/ir/
 benchmarks/results/**/*_source*.csv
 benchmarks/results/rtx3090_sm86/proto3090/bir[12]
+
+# quantforge-dashboard output
+quantforge-dashboard.html

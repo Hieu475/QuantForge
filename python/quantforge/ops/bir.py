@@ -58,8 +58,10 @@ def none(device) -> torch.Tensor:
 
 
 def decode(x: torch.Tensor, weights: torch.Tensor, K: int, N: int, S: int, bias: Optional[torch.Tensor] = None, variant: int = 0) -> torch.Tensor:
-    """f16 ``x`` [..., K] with at most 16 rows in all, @ the repacked weights (+ f16 bias): f16 [..., N]. ``variant``: the kernel (0: activations
-    through shared memory; 1: in registers; 2: in registers with the mma operands swapped); 1 and 2 need the weights of ``repack(..., 1)``."""
+    """f16 ``x`` [..., K] with at most 16 rows in all (64 for variants 2 and 3), @ the repacked weights (+ f16 bias): f16 [..., N]. ``variant``: the
+    kernel (0: activations through shared memory; 1: in registers; 2: in registers with the mma operands swapped, past 8 rows the medium-batch
+    kernel with its own K split; 3: the medium-batch kernel, in-block K split over 4 warps, with these S slices); 1, 2 and 3 need the weights of
+    ``repack(..., 1)``."""
     lead = x.shape[:-1]
     y = torch.ops.quantforge.bir_decode(x.reshape(-1, K).contiguous(), weights, K, N, S, bias, variant)
     return y.reshape(*lead, N)

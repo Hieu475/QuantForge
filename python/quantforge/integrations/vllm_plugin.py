@@ -111,6 +111,12 @@ if HAVE_VLLM:
             # the op w4a16_gemm_dec picks the kernel from the row count of each call
             rb = bir.for_op(packed, scale, zero, bir.splits(packed.shape[0], scale.shape[1], packed.device))
             _BIR_BYTES[0] += bir_bytes
+            try:                                                              # K split of the 9..64-row kernel: measured once per shape, cached
+                from ..planners import bir_plan
+
+                bir_plan.plan(packed.shape[0], scale.shape[1], rb)
+            except Exception:  # noqa: BLE001 - the op falls back to its rule
+                pass
             if S > 1:                                                         # no folded copy after all
                 _FOLD_BYTES[0] -= extra
             S = 1

@@ -37,6 +37,7 @@ quantforge = "quantforge.integrations.vllm_plugin:register"
 [project.scripts]
 quantforge-doctor = "quantforge.tools.doctor:main"
 quantforge-pack = "quantforge.tools.pack:main"
+quantforge-dashboard = "quantforge.tools.dashboard:main"
 
 [project.urls]
 Source = "https://github.com/Hieu475/QuantForge"

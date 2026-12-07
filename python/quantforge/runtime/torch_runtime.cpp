@@ -30,6 +30,7 @@ at::Tensor kfold_reduce_cuda(const at::Tensor &acc, int64_t M, int64_t S, int64_
 at::Tensor pad_rows_cuda(const at::Tensor &x, int64_t Mp); // act_quant.cu (one kernel: the rows, then zeros)
 
 at::Tensor bir_repack_cuda(const at::Tensor &packed, const at::Tensor &scale, const at::Tensor &zero, int64_t variant); // bir_decode.cu (experimental decode kernel)
+void bir_mk_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef splits);  // bir_decode.cu
 at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t S, const c10::optional<at::Tensor> &bias,
                            int64_t variant);
 
@@ -322,13 +323,14 @@ at::Tensor w4a16_gemm_kfold(const at::Tensor &x, const at::Tensor &packed, const
     return kfold_reduce_cuda(acc, M, S, N, bias).reshape(shape);
 }
 
-// Most rows the register-B kernel takes in w4a16_gemm_dec: QUANTFORGE_BIR_MAX_ROWS (1..16), default 8. vLLM, Qwen2.5-1.5B on the RTX 4050:
-// 1 / 4 / 8 / 16 requests +8 / +5 / +1 / -6 % against the compiled kernel (the 9..16-row path of the kernel is slower).
+// Most rows the register-B kernels take in w4a16_gemm_dec: QUANTFORGE_BIR_MAX_ROWS (0..64; past 8 rows the medium-batch kernel bir_gemm_mk, its K split
+// planned per layer shape by planners/bir_plan.py), default 64. vLLM, Qwen2.5-1.5B GPTQ on the RTX 4050, 16 / 32 / 64 requests (3 rounds): 2071 / 3563 /
+// 5120 tokens/s with 64, 1958 / 3449 / 4981 with 8; Marlin 2093 / 3670 / 5837.
 int64_t bir_max_rows() {
     static const int64_t v = [] {
         const char *e = std::getenv("QUANTFORGE_BIR_MAX_ROWS");
-        const int64_t n = e ? std::atoll(e) : 8;
-        return std::min<int64_t>(16, std::max<int64_t>(0, n));
+        const int64_t n = e ? std::atoll(e) : 64;
+        return std::min<int64_t>(64, std::max<int64_t>(0, n));
     }();
     return v;
 }
@@ -385,6 +387,7 @@ TORCH_LIBRARY_FRAGMENT(quantforge, m) {
 TORCH_LIBRARY_FRAGMENT(quantforge, m) {
     m.def("bir_repack(Tensor packed, Tensor scale, Tensor zero_point, int variant=0) -> Tensor");
     m.def("bir_decode(Tensor x, Tensor weights, int K, int N, int S, Tensor? bias=None, int variant=0) -> Tensor");
+    m.def("bir_mk_plan(int device, int K, int N, int[] splits) -> ()", &bir_mk_plan_cuda);   // no tensor argument: catch-all kernel
     m.def("w4a16_gemm_dec(Tensor x, Tensor packed, Tensor scale, Tensor zero_point, Tensor packed_f, Tensor scale_f, "
                 "Tensor zero_f, Tensor bir, int group_size, Tensor? bias=None) -> Tensor");
 }

@@ -1,0 +1,2 @@
+Marlin M=64 K=18944 N=3584: best 156.7 us, median 157.7
+Marlin M=32 K=18944 N=3584: best 84.0 us, median 85.0

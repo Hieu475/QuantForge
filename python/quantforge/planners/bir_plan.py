@@ -1,0 +1,67 @@
+"""K split of the medium-batch register-B kernel (``bir_gemm_mk``, 9..64 rows; runtime/bir_decode.cu) per layer shape and row bucket.
+
+The best split moves with the GPU more than a rule can follow: 2-3 blocks per SM on an RTX 3090 (82 SMs; 3584 x 3584 at 64 rows: 4 slices
+42.0 us, 14 slices 64.5), up to 13 on an RTX 4050 (20 SMs; 4096 x 4096 at 32 rows: 4 slices 59.4 us, 1 slice 68.6). So the split is measured
+once per (GPU, K, N) on the layer's own repacked weights, for 16, 32, 48 and 64 rows, cached in the autotune cache, and handed to the C++ op
+(``quantforge::bir_mk_plan``), which uses it for every call of that shape; a shape without a plan takes the rule of ``mk_splits``.
+``QUANTFORGE_NO_BIR_PLAN=1`` skips the planning (the rule then decides).
+"""
+from __future__ import annotations
+
+import os
+from typing import Optional
+
+import torch
+
+ROWS = (16, 32, 48, 64)       # the row buckets of the C++ op: 1..16, 17..32, 33..48, 49..64
+_KEY_VERSION = 1
+MAX_SLICES = 16
+
+
+def candidates(K: int, N: int, sms: int) -> list[int]:
+    """Slice counts worth timing: divisors of K / 128 that keep two 128-deep chunks per slice, from one block per SM to 16 per SM."""
+    chunks, strips = K // 128, N // 64
+    out = [s for s in range(1, min(MAX_SLICES, chunks // 2) + 1) if chunks % s == 0 and strips * s <= 16 * sms]
+    return out or [1]
+
+
+def _key(K: int, N: int, device: int) -> str:
+    gpu = torch.cuda.get_device_name(device).replace(" ", "_")
+    return f"birmk{_KEY_VERSION}|{gpu}|K{K}|N{N}"
+
+
+def plan(K: int, N: int, weights: torch.Tensor, measure: bool = True) -> Optional[list[int]]:
+    """The K split for 16 / 32 / 48 / 64 rows of a K x N layer whose repacked weights (``bir.for_op``, variant-1 layout) are ``weights``, and hand
+    it to the op. Cached; ``measure=False`` only looks it up. None when nothing is known (the op then uses its rule)."""
+    if os.environ.get("QUANTFORGE_NO_BIR_PLAN") or not hasattr(torch.ops.quantforge, "bir_mk_plan"):
+        return None
+    from . import autotune as at
+    from .tile_plan import _time_two_passes
+
+    device = weights.device.index if weights.device.index is not None else torch.cuda.current_device()
+    key = _key(K, N, device)
+    cache = at._load()
+    if key in cache:
+        splits = [int(v) for v in cache[key].split(",")]
+    elif not measure:
+        return None
+    else:
+        ops = torch.ops.quantforge
+        sms = torch.cuda.get_device_properties(device).multi_processor_count
+        cand = candidates(K, N, sms)
+        g = torch.Generator(device=weights.device).manual_seed(0)
+        splits, drifted = [], False
+        for rows in ROWS:
+            x = (torch.rand(rows, K, device=weights.device, generator=g) * 2 - 1).half()
+            runs = [(lambda S=S, x=x: ops.bir_decode(x, weights, K, N, S, None, 3)) for S in cand]
+            for f in runs:
+                f()                                    # first launch of each instantiation out of the timing
+            times = _time_two_passes(runs, hot=(x,))
+            drifted |= bool(getattr(times, "drifted", False))
+            best = min(range(len(cand)), key=lambda i: times[i])
+            splits.append(cand[best])
+            if os.environ.get("QUANTFORGE_PLAN_VERBOSE"):
+                print(f"bir mk plan K={K} N={N} rows={rows}: " + "  ".join(f"S{s} {t * 1e6:.1f}" for s, t in zip(cand, times)), flush=True)
+        at._remember(cache, key, ",".join(map(str, splits)), sure=not drifted)
+    torch.ops.quantforge.bir_mk_plan(device, K, N, splits)
+    return splits

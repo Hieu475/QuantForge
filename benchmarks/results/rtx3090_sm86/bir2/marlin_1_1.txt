@@ -1,0 +1,2 @@
+Marlin M=64 K=4096 N=4096: best 49.2 us, median 50.2
+Marlin M=32 K=4096 N=4096: best 27.6 us, median 28.7

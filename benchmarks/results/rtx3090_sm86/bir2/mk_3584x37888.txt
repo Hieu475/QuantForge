@@ -1,0 +1,10 @@
+  3584x37888 rows= 16: cold  marlin   95.2  w4a16  105.5  birs1  102.4  birs2  103.4  birs4  102.4  birm1  101.4  birm2  100.4  birm4  108.5  | best birm2: 0.95 of Marlin (w4a16 0.90)
+                     warm  marlin   95.2  w4a16  107.5  birs1  105.5  birs2  104.4  birs4  104.4  birm1  100.4  birm2  104.4  birm4  109.6
+  3584x37888 rows= 24: cold  marlin  138.2  w4a16  162.8  birauto  156.7  birm1  164.9  birm2  159.7  birm4  157.7  | best birauto: 0.88 of Marlin (w4a16 0.85)
+                     warm  marlin  135.2  w4a16  163.8  birauto  155.6  birm1  163.8  birm2  157.7  birm4  154.6
+  3584x37888 rows= 32: cold  marlin  138.2  w4a16  159.7  birauto  160.8  birm1  173.1  birm2  169.0  birm4  163.8  | best birauto: 0.86 of Marlin (w4a16 0.87)
+                     warm  marlin  135.2  w4a16  162.8  birauto  161.8  birm1  165.9  birm2  161.8  birm4  161.8
+  3584x37888 rows= 48: cold  marlin  195.6  w4a16  298.0  birauto  250.9  birm1  258.0  birm2  256.0  birm4  258.0  | best birauto: 0.78 of Marlin (w4a16 0.66)
+                     warm  marlin  191.5  w4a16  297.0  birauto  249.9  birm1  248.8  birm2  251.9  birm4  260.6
+  3584x37888 rows= 64: cold  marlin  259.1  w4a16  293.9  birauto  320.5  birm1  324.8  birm2  323.6  birm4  317.4  | best birm4: 0.82 of Marlin (w4a16 0.88)
+                     warm  marlin  252.9  w4a16  294.9  birauto  315.4  birm1  312.9  birm2  315.4  birm4  325.1

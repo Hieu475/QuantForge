@@ -11,7 +11,11 @@
 #include <torch/extension.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <tuple>
 #include <cstdint>
+#include <map>
 #include <mutex>
 #include <vector>
 
@@ -55,6 +59,8 @@ __device__ __forceinline__ uint32_t dq(uint32_t w, int sh, uint32_t zt, uint32_t
 
 // S > 1, after this block stored its partials: the last block of the column strip adds the S partials (+ bias) and writes y as f16. Not
 // inlined: inlined, it changes how the compiler schedules the main loop of the kernels (bir_gemm_sw, 1536x17920 warm: 27.4 us instead of 23.5).
+// COLS columns per block, PROWS rows per slice of `part`, NT threads.
+template <int COLS = 64 * WARPS, int PROWS = ROWS, int NT = WARPS * 32>
 __device__ __noinline__ void split_reduce(const float *__restrict__ part, unsigned *__restrict__ cnt, const __half *__restrict__ bias,
                                              __half *__restrict__ y, int rows, int N) {
     __shared__ unsigned last;
@@ -68,12 +74,12 @@ __device__ __noinline__ void split_reduce(const float *__restrict__ part, unsign
     __syncthreads();
     if (!last) return;
     __threadfence();
-    const int S = gridDim.y, c0 = blockIdx.x * 64 * WARPS;
+    const int S = gridDim.y, c0 = blockIdx.x * COLS;
     // four columns per thread (float4), the S loads of a group of four slices issued together: the latency of this tail is on the critical path
-    for (int i = threadIdx.x; i < rows * (64 * WARPS / 4); i += WARPS * 32) {
-        const int m = i / (64 * WARPS / 4), col = c0 + (i % (64 * WARPS / 4)) * 4;
+    for (int i = threadIdx.x; i < rows * (COLS / 4); i += NT) {
+        const int m = i / (COLS / 4), col = c0 + (i % (COLS / 4)) * 4;
         const float *src = part + static_cast<size_t>(m) * N + col;
-        const size_t sstride = static_cast<size_t>(ROWS) * N;
+        const size_t sstride = static_cast<size_t>(PROWS) * N;
         float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
         int sl = 0;
         for (; sl + 4 <= S; sl += 4) {
@@ -120,7 +126,7 @@ __device__ __forceinline__ void epilogue(float (&acc)[8][4], int nb, int lane, f
         if (row < rows) *reinterpret_cast<float2 *>(out + static_cast<size_t>(row) * N + col) = make_float2(acc[j][0], acc[j][1]);
         if (row + 8 < rows) *reinterpret_cast<float2 *>(out + static_cast<size_t>(row + 8) * N + col) = make_float2(acc[j][2], acc[j][3]);
     }
-    split_reduce(part, cnt, bias, y, rows, N);
+    split_reduce<>(part, cnt, bias, y, rows, N);
 }
 
 // grid (N / (64 * WARPS), S), block WARPS * 32. S == 1: y (+ bias) is written as f16 straight from the accumulators. S > 1: every slice writes
@@ -454,7 +460,217 @@ bir_gemm_sw(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
                 const int col = nb * 64 + 16 * t + 8 * (e / 2) + g, row = 8 * hh + 2 * tq + (e & 1);
                 if (row < rows) out[static_cast<size_t>(row) * N + col] = acc[hh][t][e];
             }
-    split_reduce(part, cnt, bias, y, rows, N);
+    split_reduce<>(part, cnt, bias, y, rows, N);
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------------------
+// Medium batches (17..64 rows; also usable from 1 row): the weights of bir_repack variant 1 (the layout the decode op keeps), one 64-column
+// strip per block and the K steps of the block split over its MK_WK warps (warp wk takes the k16 steps wk, wk + MK_WK, ... of every 128-deep
+// chunk): Marlin's in-block K split, which keeps MK_WK warps issuing on a strip where one warp per strip (bir_gemm) stalls on latency.
+// The activations of a chunk ([MT * 16 rows, 128] f16) are staged once in shared memory (cp.async, 8-byte pieces) in the K order of the
+// permuted weights: piece p (original k 4p .. 4p + 3) goes to k16 step 4 (p / 16) + p % 4, slot (p / 4) % 4, so the mma A fragment of a
+// thread is one 8-byte read per 8 rows; the 16-byte segments are XOR-swizzled by row so that the reads of a half warp hit distinct banks.
+// The MK_WK partial sums are added in shared memory at the end; K slices (gridDim.y) as in bir_gemm. Prototype: benchmarks/proto/bir_m64.cu
+// (RTX 3090, 64 x 4096 x 4096: 48.1 us against Marlin's 49.2).
+constexpr int MK_WK = 4;      // warps per block
+constexpr int MK_PF = 2;      // B prefetch distance, in this warp's k16 steps
+constexpr int MK_ROWS = 64;   // rows of a slice of the split-K partials
+
+__device__ __forceinline__ void cp_async8(void *smem, const void *gmem, bool valid) {
+    uint32_t s = static_cast<uint32_t>(__cvta_generic_to_shared(smem));
+    int size = valid ? 8 : 0;
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 8, %2;\n" ::"r"(s), "l"(gmem), "r"(size));
+}
+
+// byte offset in a staged row (256 bytes) of slot tq of k16 step ks
+__device__ __forceinline__ int mk_off(int row, int ks, int tq) { return (((2 * ks + (tq >> 1)) ^ ((row & 3) << 1)) << 4) + ((tq & 1) << 3); }
+
+template <int MT>
+__global__ void __launch_bounds__(MK_WK * 32)
+bir_gemm_mk(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const uint4 *__restrict__ Sp, const uint2 *__restrict__ Zp,
+            float *__restrict__ part, unsigned *__restrict__ cnt, const __half *__restrict__ bias, __half *__restrict__ y, int rows, int K,
+            int N, int klen) {
+    extern __shared__ __align__(16) uint8_t smem[];
+    constexpr int M = MT * 16, NT = MK_WK * 32, SPW = 8 / MK_WK, STAGE_BYTES = M * G * 2;
+    static_assert(8 % MK_WK == 0 && SPW % MK_PF == 0, "MK_WK must divide 8 and MK_PF the steps of a warp per chunk");
+    const int wk = threadIdx.x / 32, lane = threadIdx.x % 32;
+    const int nblocks64 = N / 64, nb = blockIdx.x;
+    const int k_begin = blockIdx.y * klen, nchunks = klen / G;
+
+    float acc[MT][8][4];
+#pragma unroll
+    for (int i = 0; i < MT; ++i)
+#pragma unroll
+        for (int j = 0; j < 8; ++j)
+#pragma unroll
+            for (int e = 0; e < 4; ++e) acc[i][j][e] = 0.f;
+
+    // 32 pieces of 8 bytes per row and 128 threads: thread (wk, lane) copies piece `lane` of rows wk, wk + 4, ...; its offset in a staged
+    // row is the same for all of them (row & 3 == wk), so the copy loop is one address step per row
+    static_assert(NT == 4 * (G / 4), "one piece per thread and row group of 4");
+    const int st_off = mk_off(wk, 4 * (lane / 16) + lane % 4, (lane / 4) % 4);
+    const __half *st_src = A + k_begin + 4 * lane + static_cast<size_t>(wk) * K;
+    auto stage_A = [&](int chunk, int buf) {
+        uint8_t *dst = smem + buf * STAGE_BYTES + wk * (G * 2) + st_off;
+        const __half *src = st_src + chunk * G;
+#pragma unroll
+        for (int r = 0; r < M / 4; ++r) {
+            const bool ok = wk + 4 * r < rows;
+            cp_async8(dst + r * 4 * (G * 2), ok ? src + static_cast<size_t>(4 * r) * K : A, ok);
+        }
+    };
+#pragma unroll
+    for (int st = 0; st < STAGES - 1; ++st) {
+        if (st < nchunks) stage_A(st, st);
+        cp_commit();
+    }
+
+    const int nsteps = nchunks * SPW;                              // this warp's steps: chunk c, j = 0 .. SPW - 1 -> k16 step 8 c + j MK_WK + wk
+    const size_t bstride = static_cast<size_t>(nblocks64) * 32;
+    const uint4 *bptr = Bp + (static_cast<size_t>(k_begin / 16) + wk) * bstride + static_cast<size_t>(nb) * 32 + lane;
+    auto baddr = [&](int t) { return bptr + static_cast<size_t>((t / SPW) * 8 + (t % SPW) * MK_WK) * bstride; };
+    uint4 bring[MK_PF];
+#pragma unroll
+    for (int p = 0; p < MK_PF; ++p) bring[p] = (p < nsteps) ? __ldg(baddr(p)) : make_uint4(0, 0, 0, 0);
+
+    const size_t sidx = static_cast<size_t>(k_begin / G) * nblocks64 * 8 + static_cast<size_t>(nb) * 8 + lane / 4;
+    uint4 sc_next = __ldg(Sp + sidx);
+    uint2 zr_next = __ldg(Zp + sidx);
+    const int g = lane / 4, tq = lane % 4;
+
+    for (int c = 0; c < nchunks; ++c) {
+        cp_wait<STAGES - 2>();
+        __syncthreads();
+        {
+            const int nxt = c + STAGES - 1;
+            if (nxt < nchunks) stage_A(nxt, nxt % STAGES);
+            cp_commit();
+        }
+        uint32_t s2[8], zt[8];
+        {
+            const uint32_t sw[4] = {sc_next.x, sc_next.y, sc_next.z, sc_next.w};
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                const uint32_t half_bits = (sw[j / 2] >> ((j & 1) * 16)) & 0xFFFFu;
+                s2[j] = half_bits | (half_bits << 16);
+            }
+            const uint32_t zw[2] = {zr_next.x, zr_next.y};
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                const uint32_t h = 0x6400u | ((zw[j / 4] >> ((j % 4) * 8)) & 0xFFu);
+                zt[j] = h | (h << 16);
+            }
+        }
+        if (c + 1 < nchunks) {
+            sc_next = __ldg(Sp + sidx + static_cast<size_t>(c + 1) * nblocks64 * 8);
+            zr_next = __ldg(Zp + sidx + static_cast<size_t>(c + 1) * nblocks64 * 8);
+        }
+        const uint8_t *abuf = smem + (c % STAGES) * STAGE_BYTES;
+#pragma unroll
+        for (int j = 0; j < SPW; ++j) {
+            const int t = c * SPW + j, ks = j * MK_WK + wk;
+            const uint4 b = bring[j % MK_PF];
+            if (t + MK_PF < nsteps) bring[j % MK_PF] = __ldg(baddr(t + MK_PF));
+            const uint32_t w[4] = {b.x, b.y, b.z, b.w};
+            uint32_t bf[8][2];
+#pragma unroll
+            for (int q = 0; q < 4; ++q) {
+                bf[2 * q][0] = dq(w[q], 0, zt[2 * q], s2[2 * q]);
+                bf[2 * q][1] = dq(w[q], 4, zt[2 * q], s2[2 * q]);
+                bf[2 * q + 1][0] = dq(w[q], 8, zt[2 * q + 1], s2[2 * q + 1]);
+                bf[2 * q + 1][1] = dq(w[q], 12, zt[2 * q + 1], s2[2 * q + 1]);
+            }
+            const int off = mk_off(g, ks, tq);                     // rows g + 16 mt and g + 8 + 16 mt have the same row & 3
+#pragma unroll
+            for (int mt = 0; mt < MT; ++mt) {
+                const uint2 lo = *reinterpret_cast<const uint2 *>(abuf + (mt * 16 + g) * (G * 2) + off);
+                const uint2 hi = *reinterpret_cast<const uint2 *>(abuf + (mt * 16 + g + 8) * (G * 2) + off);
+                const uint32_t a[4] = {lo.x, hi.x, lo.y, hi.y};
+#pragma unroll
+                for (int jj = 0; jj < 8; ++jj) mma16816(acc[mt][jj], a, bf[jj][0], bf[jj][1]);
+            }
+        }
+    }
+    cp_wait<0>();
+    __syncthreads();
+
+    // the MK_WK partial sums of a 16-row tile are added in shared memory, then warp 0 writes y (one slice) or its partials (S slices)
+    float *red = reinterpret_cast<float *>(smem);                  // [MK_WK - 1][32 values][32 lanes]
+    float *out = gridDim.y == 1 ? nullptr : part + static_cast<size_t>(blockIdx.y) * MK_ROWS * N;
+#pragma unroll
+    for (int mt = 0; mt < MT; ++mt) {
+        if (wk > 0) {
+            float *dst = red + static_cast<size_t>(wk - 1) * 32 * 32 + lane;
+#pragma unroll
+            for (int jj = 0; jj < 8; ++jj)
+#pragma unroll
+                for (int e = 0; e < 4; ++e) dst[(jj * 4 + e) * 32] = acc[mt][jj][e];
+        }
+        __syncthreads();
+        if (wk == 0) {
+#pragma unroll
+            for (int r = 0; r < MK_WK - 1; ++r) {
+                const float *src = red + static_cast<size_t>(r) * 32 * 32 + lane;
+#pragma unroll
+                for (int jj = 0; jj < 8; ++jj)
+#pragma unroll
+                    for (int e = 0; e < 4; ++e) acc[mt][jj][e] += src[(jj * 4 + e) * 32];
+            }
+            const int row = mt * 16 + g;
+#pragma unroll
+            for (int jj = 0; jj < 8; ++jj) {
+                const int col = nb * 64 + jj * 8 + tq * 2;
+                if (out == nullptr) {
+                    float b0 = 0.f, b1 = 0.f;
+                    if (bias != nullptr) { b0 = __half2float(bias[col]); b1 = __half2float(bias[col + 1]); }
+                    if (row < rows)
+                        *reinterpret_cast<__half2 *>(y + static_cast<size_t>(row) * N + col) = __floats2half2_rn(acc[mt][jj][0] + b0, acc[mt][jj][1] + b1);
+                    if (row + 8 < rows)
+                        *reinterpret_cast<__half2 *>(y + static_cast<size_t>(row + 8) * N + col) = __floats2half2_rn(acc[mt][jj][2] + b0, acc[mt][jj][3] + b1);
+                } else {
+                    if (row < rows) *reinterpret_cast<float2 *>(out + static_cast<size_t>(row) * N + col) = make_float2(acc[mt][jj][0], acc[mt][jj][1]);
+                    if (row + 8 < rows) *reinterpret_cast<float2 *>(out + static_cast<size_t>(row + 8) * N + col) = make_float2(acc[mt][jj][2], acc[mt][jj][3]);
+                }
+            }
+        }
+        __syncthreads();
+    }
+    if (out != nullptr) split_reduce<64, MK_ROWS, MK_WK * 32>(part, cnt, bias, y, rows, N);
+}
+
+// K slices of bir_gemm_mk. Measured per layer shape and row bucket (16 / 32 / 48 / 64) by planners/bir_plan.py, which hands the answer over
+// with `bir_mk_plan`; without a plan, the slice count whose grid is nearest, in ratio, to MK_TARGET blocks per SM. The best measured split is
+// 2-3 blocks per SM on the RTX 3090 (82 SMs; 3584 x 3584 at 64 rows: S = 4 42.0 us, S = 14 64.5) but up to 13 on the RTX 4050 (4096 x 4096:
+// S = 4 59.4 us at 32 rows, S = 1 68.6), hence the planner.
+constexpr double MK_TARGET = 3.0;
+int64_t mk_splits(int64_t K, int64_t N, int sms) {
+    const int64_t chunks = K / G, strips = N / 64;
+    const double want = MK_TARGET * sms;
+    int64_t best = 1;
+    double best_d = 1e30;
+    for (int64_t s = 1; s <= chunks; ++s) {
+        if (chunks % s || chunks / s < 2) continue;
+        const double blocks = static_cast<double>(strips * s), d = std::max(blocks / want, want / blocks);
+        if (d < best_d) { best = s; best_d = d; }
+    }
+    return best;
+}
+
+std::mutex mk_mu;
+std::map<std::tuple<int, int64_t, int64_t>, std::array<int64_t, 4>> mk_plans;    // (device, K, N) -> S of 16 / 32 / 48 / 64 rows, 0: none
+
+int64_t mk_choose(int device, int64_t K, int64_t N, int64_t M) {
+    {
+        std::lock_guard<std::mutex> lock(mk_mu);
+        auto it = mk_plans.find({device, K, N});
+        if (it != mk_plans.end()) {
+            const int64_t s = it->second[std::min<int64_t>(3, (M - 1) / 16)];
+            if (s > 0 && (K / G) % s == 0) return s;
+        }
+    }
+    int sms = 0;
+    C10_CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+    return mk_splits(K, N, sms);
 }
 
 // repack: one thread per (k16 row, 64-column strip, lane) of B, and per (group, strip, lane / 4) of scales and zeros
@@ -500,19 +716,49 @@ __global__ void bir_repack(const uint8_t *__restrict__ packed, const __half *__r
     }
 }
 
-// Arrival counters of the split-K epilogue, one per column strip, per device: zero when allocated and put back to zero by every call. One
-// buffer per device is enough because the calls that use it are ordered on one stream (two streams running decode GEMMs at the same
-// time would need one each).
-unsigned *counters(int device, int64_t n) {
-    static std::mutex mu;
-    static std::vector<at::Tensor> bufs;
-    std::lock_guard<std::mutex> lock(mu);
-    if (static_cast<int>(bufs.size()) <= device) bufs.resize(device + 1);
-    at::Tensor &t = bufs[device];
-    // fixed size, never reallocated (a CUDA graph keeps the address it captured): 65536 strips of 128 columns
-    TORCH_CHECK(n <= 65536, "bir_decode: N too large for the split-K counters");
-    if (!t.defined())
-        t = at::zeros({65536}, at::TensorOptions().device(at::kCUDA, device).dtype(at::kInt));
+// Arrival counters of the split-K epilogue, one per column strip: zero when allocated and put back to zero by every call. A call and the
+// next one reuse the buffer only if they cannot overlap, so there is one buffer per (device, stream): calls on one stream run in order,
+// calls on two streams may run at the same time. The buffer is fixed in size and never freed or moved, so a CUDA graph can keep the
+// address it captured (a graph replayed on another stream still uses the buffer of the capture stream; replaying it while eager calls run
+// on that stream is not supported).
+// A stream first seen while it is being captured must not allocate here: the buffer would come from the graph's memory pool and its zeroing
+// would only be recorded in that graph, so the other graphs of the pool (vLLM captures one per batch size) would replay with whatever the
+// pool block held before (wrong outputs in vLLM whenever some layer had S > 1). Such a stream takes one of the SPARE buffers that
+// `reserve_counters` (called when weights are repacked, outside any capture) allocated and zeroed beforehand.
+constexpr int64_t COUNTERS = 65536, SPARE = 4;
+std::mutex counters_mu;
+std::map<std::pair<int, cudaStream_t>, at::Tensor> counter_bufs;
+std::map<int, std::vector<at::Tensor>> counter_spares;
+
+void reserve_counters(int device) {
+    cudaStreamCaptureStatus st = cudaStreamCaptureStatusNone;
+    C10_CUDA_CHECK(cudaStreamIsCapturing(at::cuda::getCurrentCUDAStream(device).stream(), &st));
+    if (st != cudaStreamCaptureStatusNone) return;
+    std::lock_guard<std::mutex> lock(counters_mu);
+    auto &v = counter_spares[device];
+    if (static_cast<int64_t>(v.size()) >= SPARE) return;
+    while (static_cast<int64_t>(v.size()) < SPARE)
+        v.push_back(at::zeros({COUNTERS}, at::TensorOptions().device(at::kCUDA, device).dtype(at::kInt)));
+    at::cuda::getCurrentCUDAStream(device).synchronize();        // zero before any other stream (or a graph) uses them
+}
+
+unsigned *counters(int device, cudaStream_t stream, int64_t n) {
+    TORCH_CHECK(n <= COUNTERS, "bir_decode: N too large for the split-K counters");
+    cudaStreamCaptureStatus st = cudaStreamCaptureStatusNone;
+    C10_CUDA_CHECK(cudaStreamIsCapturing(stream, &st));
+    std::lock_guard<std::mutex> lock(counters_mu);
+    at::Tensor &t = counter_bufs[{device, stream}];
+    if (!t.defined()) {
+        if (st != cudaStreamCaptureStatusNone) {
+            auto &v = counter_spares[device];
+            TORCH_CHECK(!v.empty(), "bir_decode: split-K counters for a new stream needed during CUDA graph capture and none reserved; "
+                        "run one call on this stream before capturing (or repack weights first)");
+            t = v.back();
+            v.pop_back();
+        } else {
+            t = at::zeros({COUNTERS}, at::TensorOptions().device(at::kCUDA, device).dtype(at::kInt));
+        }
+    }
     return reinterpret_cast<unsigned *>(t.data_ptr<int>());
 }
 
@@ -527,6 +773,7 @@ at::Tensor bir_repack_cuda(const at::Tensor &packed, const at::Tensor &scale, co
     TORCH_CHECK(scale.scalar_type() == at::kHalf && scale.is_contiguous() && scale.size(0) == K / G && scale.size(1) == N, "bir_repack: scale must be f16 [K/128, N]");
     TORCH_CHECK(zero.scalar_type() == at::kChar && zero.is_contiguous() && zero.sizes() == scale.sizes(), "bir_repack: zero must be int8 [K/128, N]");
     c10::cuda::CUDAGuard guard(packed.device());
+    reserve_counters(packed.device().index());
     const int64_t nb64 = N / 64, nB = (K / 16) * nb64 * 32, nS = (K / G) * nb64 * 8;
     at::Tensor out = at::empty({nB * 16 + nS * 16 + nS * 8}, packed.options().dtype(at::kByte));
     uint8_t *base = out.data_ptr<uint8_t>();
@@ -543,8 +790,12 @@ at::Tensor bir_repack_cuda(const at::Tensor &packed, const at::Tensor &scale, co
 // x [M <= 16, K] f16 @ the repacked weights of `bir_repack_cuda` (any shape, may be padded at the end), K split in S slices (K / 128 % S == 0): f16 [M, N], + bias [N] f16 when given.
 at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t S, const c10::optional<at::Tensor> &bias,
                            int64_t variant) {
-    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.is_contiguous() && x.dim() == 2 && x.size(1) == K && x.size(0) >= 1 && x.size(0) <= ROWS,
-                "bir_decode: x must be a contiguous f16 [1..16, K] CUDA tensor");
+    // variant 3: bir_gemm_mk with these S slices; variant 2 with more than 8 rows: bir_gemm_mk with its own split (mk_splits). RTX 4050, 16 rows,
+    // 4 layer shapes: bir_gemm_mk 0.98-1.04x Marlin, bir_gemm_sw<true> (the 9..16-row path before) 0.96-1.02x; in vLLM the latter lost 6 % at 16 requests
+    const bool mk = variant == 3 || (variant == 2 && x.dim() == 2 && x.size(0) > 8);
+    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.is_contiguous() && x.dim() == 2 && x.size(1) == K && x.size(0) >= 1 &&
+                x.size(0) <= (mk ? MK_ROWS : ROWS), "bir_decode: x must be a contiguous f16 [1..16, K] CUDA tensor (variants 2, 3: [1..64, K])");
+    if (mk && variant == 2) S = mk_choose(x.device().index(), K, N, x.size(0));
     TORCH_CHECK(K % G == 0 && N % (64 * WARPS) == 0 && S >= 1 && (K / G) % S == 0, "bir_decode: bad K / N / S");
     const int64_t nb64 = N / 64, nB = (K / 16) * nb64 * 32, nS = (K / G) * nb64 * 8;
     TORCH_CHECK(weights.is_cuda() && weights.is_contiguous() && weights.numel() >= nB * 16 + nS * 24, "bir_decode: weights are not those of bir_repack for this K, N");
@@ -554,8 +805,8 @@ at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64
     c10::cuda::CUDAGuard guard(x.device());
     const int64_t M = x.size(0);
     at::Tensor y = at::empty({M, N}, x.options());
-    at::Tensor part = S > 1 ? at::empty({S, ROWS, N}, x.options().dtype(at::kFloat)) : at::Tensor();
-    unsigned *cnt = S > 1 ? counters(x.device().index(), N / (64 * WARPS)) : nullptr;
+    at::Tensor part = S > 1 ? at::empty({S, mk ? MK_ROWS : ROWS, N}, x.options().dtype(at::kFloat)) : at::Tensor();
+    unsigned *cnt = S > 1 ? counters(x.device().index(), at::cuda::getCurrentCUDAStream().stream(), N / 64) : nullptr;
     const uint8_t *base = reinterpret_cast<const uint8_t *>(weights.data_ptr());
     const size_t smem = static_cast<size_t>(STAGES) * ROWS * G * 2;
     const dim3 grid(static_cast<unsigned>(N / (64 * WARPS)), static_cast<unsigned>(S));
@@ -567,7 +818,24 @@ at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64
     const __half *bb = bias.has_value() ? reinterpret_cast<const __half *>(b.data_ptr<at::Half>()) : nullptr;
     __half *yy = reinterpret_cast<__half *>(y.data_ptr<at::Half>());
     const int m = static_cast<int>(M), k = static_cast<int>(K), n = static_cast<int>(N), kl = static_cast<int>(K / S);
-    if (variant == 0)
+    if (mk) {
+        const dim3 g2(static_cast<unsigned>(N / 64), static_cast<unsigned>(S));
+        const int mt = (m + 15) / 16;
+        const size_t sm = static_cast<size_t>(STAGES) * mt * 16 * G * 2;   // >= the (MK_WK - 1) * 4 KiB of the final reduction
+        if (mt == 1) bir_gemm_mk<1><<<g2, MK_WK * 32, sm, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
+        else if (mt == 2) bir_gemm_mk<2><<<g2, MK_WK * 32, sm, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
+        else if (mt == 3) bir_gemm_mk<3><<<g2, MK_WK * 32, sm, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
+        else {
+            // 48 KiB of activations plus the static shared memory of split_reduce: past the default limit, once per device
+            static std::atomic<bool> raised[64];
+            const int dev = x.device().index();
+            if (dev >= 64 || !raised[dev].load()) {
+                C10_CUDA_CHECK(cudaFuncSetAttribute(bir_gemm_mk<4>, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(sm)));
+                if (dev < 64) raised[dev].store(true);
+            }
+            bir_gemm_mk<4><<<g2, MK_WK * 32, sm, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
+        }
+    } else if (variant == 0)
         bir_gemm<<<grid, WARPS * 32, smem, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
     else if (variant == 2 && M <= 8)
         bir_gemm_sw<false><<<grid, WARPS * 32, 0, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
@@ -579,4 +847,11 @@ at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64
         bir_gemm_ar<true><<<grid, WARPS * 32, 0, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return y;
+}
+
+// The K split of bir_gemm_mk for a layer shape on a device, per row bucket (1..16, 17..32, 33..48, 49..64 rows; 0 = no plan): planners/bir_plan.py.
+void bir_mk_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef splits) {
+    TORCH_CHECK(splits.size() == 4, "bir_mk_plan: 4 splits (16 / 32 / 48 / 64 rows)");
+    std::lock_guard<std::mutex> lock(mk_mu);
+    mk_plans[{static_cast<int>(device), K, N}] = {splits[0], splits[1], splits[2], splits[3]};
 }

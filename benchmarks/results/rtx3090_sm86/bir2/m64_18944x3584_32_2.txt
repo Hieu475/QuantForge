@@ -1,0 +1,23 @@
+NVIDIA GeForce RTX 3090, 82 SMs
+M=32 K=18944 N=3584 group 128
+  WN=4 WK=1 stages=3 PF=4 KS=1:   439.3 us    9.9 TFLOP/s
+  WN=4 WK=1 stages=3 PF=4 KS=2:   223.2 us   19.5 TFLOP/s
+  WN=4 WK=1 stages=3 PF=4 KS=4:   117.8 us   36.9 TFLOP/s
+  WN=2 WK=2 stages=3 PF=4 KS=1:   247.8 us   17.5 TFLOP/s
+  WN=2 WK=2 stages=3 PF=4 KS=2:   128.0 us   33.9 TFLOP/s
+  WN=2 WK=2 stages=3 PF=4 KS=4:   111.6 us   38.9 TFLOP/s
+  WN=4 WK=2 stages=3 PF=4 KS=1:   440.3 us    9.9 TFLOP/s
+  WN=4 WK=2 stages=3 PF=4 KS=2:   224.3 us   19.4 TFLOP/s
+  WN=4 WK=2 stages=3 PF=4 KS=4:   117.8 us   36.9 TFLOP/s
+  WN=1 WK=2 stages=3 PF=4 KS=1:   258.0 us   16.8 TFLOP/s
+  WN=1 WK=2 stages=3 PF=4 KS=2:   133.1 us   32.6 TFLOP/s
+  WN=1 WK=2 stages=3 PF=4 KS=4:   115.7 us   37.6 TFLOP/s
+  WN=2 WK=4 stages=3 PF=2 KS=1:   245.8 us   17.7 TFLOP/s
+  WN=2 WK=4 stages=3 PF=2 KS=2:   128.0 us   33.9 TFLOP/s
+  WN=2 WK=4 stages=3 PF=2 KS=4:   131.1 us   33.2 TFLOP/s
+  WN=1 WK=4 stages=3 PF=2 KS=1:   136.2 us   31.9 TFLOP/s
+  WN=1 WK=4 stages=3 PF=2 KS=2:   117.8 us   36.9 TFLOP/s
+  WN=1 WK=4 stages=3 PF=2 KS=4:    85.0 us   51.1 TFLOP/s
+  WN=1 WK=8 stages=3 PF=1 KS=1:   148.5 us   29.3 TFLOP/s
+  WN=1 WK=8 stages=3 PF=1 KS=2:   150.5 us   28.9 TFLOP/s
+  WN=1 WK=8 stages=3 PF=1 KS=4:   118.8 us   36.6 TFLOP/s
