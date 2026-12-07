@@ -1,0 +1,3 @@
+GREEDY identical 18/18 first-difference [64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64]
+A:  Paris. Which of the following options correctly describes this fact? A. The cap
+B:  Paris. Which of the following options correctly describes this fact? A. The cap

@@ -1,0 +1,3 @@
+GREEDY identical 17/18 first-difference [2, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64]
+A:  Paris, and the capital of France is also the capital of which country? To deter
+B:  Paris, and the capital of France is also the capital of which country? To deter

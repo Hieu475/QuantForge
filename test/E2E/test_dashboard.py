@@ -86,7 +86,7 @@ def test_server_routes():
 def test_recommendations_from_data():
     d = {"environment": {"power": {"platform_profile": "balanced", "cpu_governor": "performance", "on_ac": True}},
          "compiler": {"kernel_cache": {"bytes": 3 << 30, "kernels": 5000, "dir": "/x"}},
-         "optimizer": {}, "runtime": {"packs": [], "knobs": [{"name": "QUANTFORGE_BIR", "value": None}], "extensions": []},
+         "optimizer": {}, "runtime": {"packs": [], "knobs": [{"name": "QUANTFORGE_BIR", "value": "0"}], "extensions": []},
          "profiler": {"ops": {"baselines/a_rtx4050": {"gpu": "RTX 4050", "mtime": 1, "rows": [
              {"K": 4096, "N": 4096, "M": 64, "us": {"QuantForge": 90.0, "Marlin": 60.0}, "src": "a.json"},
              {"K": 4096, "N": 4096, "M": 1, "us": {"QuantForge": 20.0, "Marlin": 21.0}, "src": "a.json"}]}},

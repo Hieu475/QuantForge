@@ -34,12 +34,13 @@ __all__ = ["gptq_quantize_weight", "gptq_quantize_weight_w4a8", "calibration_ids
 
 @torch.no_grad()
 def gptq_quantize_weight(W: torch.Tensor, H: torch.Tensor, group_size: int = 128, blocksize: int = 128,
-                         damp: float = 0.01, act_order: bool = False, bits: int = 4, clip: bool = False):
+                         damp: float = 0.01, act_order: bool = False, bits: int = 4, clip: bool = False, sym: bool = False):
     """Quantise ``W [out, in]`` given the input Hessian ``H [in, in]``.
 
     Returns ``(q, scale, zero, perm)`` in QuantForge orientation: ``q`` int8 ``[in, out]`` (values
     ``0 .. 2^bits-1``, rows already in the permuted order if ``perm`` is not None), ``scale`` f16
-    ``[in/G, out]``, ``zero`` int8 ``[in/G, out]``, ``perm`` int64 ``[in]`` or None."""
+    ``[in/G, out]``, ``zero`` int8 ``[in/G, out]``, ``perm`` int64 ``[in]`` or None. ``sym``: zero point fixed at ``2^(bits-1)`` (what Marlin's
+    GPTQ loader expects), scale from the largest magnitude of the group; not with ``clip``."""
     W = W.clone().float()
     H = H.clone().float()
     rows, cols = W.shape
@@ -71,7 +72,10 @@ def gptq_quantize_weight(W: torch.Tensor, H: torch.Tensor, group_size: int = 128
                 lo, hi = g.amin(dim=1), g.amax(dim=1)
                 scale = ((hi - lo) / qmax).clamp(min=1e-8).half()
                 zero = (-lo / scale.float()).round().clamp(0, qmax)
-                if clip:      # shrink the range of each row when that lowers its rounding error in the group
+                if sym:
+                    scale = (g.abs().amax(dim=1) / (qmax // 2)).clamp(min=1e-8).half()
+                    zero = torch.full_like(zero, (qmax + 1) // 2)
+                if clip and not sym:      # shrink the range of each row when that lowers its rounding error in the group
                     best = ((g - (((g / scale.float().unsqueeze(1) + zero.unsqueeze(1)).round().clamp(0, qmax)
                                    - zero.unsqueeze(1)) * scale.float().unsqueeze(1))) ** 2).sum(1)
                     for p in (0.97, 0.94, 0.9, 0.85, 0.8):
@@ -229,7 +233,7 @@ def _find_layers(model: nn.Module) -> nn.ModuleList:
 def quantize_model_gptq(model: nn.Module, calib_ids: torch.Tensor, group_size: int = 128,
                         damp: float = 0.01, act_order: bool = False, blocksize: int = 128, clip: bool = False,
                         fuse: bool = True, device="cuda", verbose: bool = True, rtn: tuple = (),
-                        token_clip: float = 10.0, fmt: str = "int4", rotate: bool = False) -> dict:
+                        token_clip: float = 10.0, fmt: str = "int4", rotate: bool = False, sym: bool = False) -> dict:
     """GPTQ-quantise every Linear inside the decoder layers of `model` (fp16, e.g. loaded on the CPU) to
     INT4 and replace them with :class:`QuantLinear`. ``calib_ids`` is ``[nsamples, seqlen]`` token ids
     (see :func:`calibration_ids`); the ``lm_head`` / embeddings are left alone (use
@@ -355,11 +359,11 @@ def quantize_model_gptq(model: nn.Module, calib_ids: torch.Tensor, group_size: i
                 stats["quantized"] += 1
                 continue
             if f"{li}.{n}" in rtn_set:
-                q, scale, zero = quant.quantize_groupwise(m.weight.data.to(device).float().t().contiguous(), group_size)
+                q, scale, zero = quant.quantize_groupwise(m.weight.data.to(device).float().t().contiguous(), group_size, symmetric=sym)
                 perm = None
             else:
                 q, scale, zero, perm = gptq_quantize_weight(m.weight.data.to(device), hess[n], group_size,
-                                                            blocksize, damp, act_order, clip=clip)
+                                                            blocksize, damp, act_order, clip=clip, sym=sym)
             bias = None if m.bias is None else m.bias.data.to(device, torch.float16)
             ql = QuantLinear.from_quantized(quant.pack_int4(q), scale, zero, bias, group_size, "int4",
                                             None if perm is None else perm.to(device))

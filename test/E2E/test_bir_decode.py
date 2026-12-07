@@ -61,7 +61,7 @@ def test_medium_kernel_matches_the_reference(rows, K, N, S):
             assert (y.float() - r).abs().max() <= 2e-3 * r.abs().max() + 1e-2, (v, b is not None)
 
 
-@pytest.mark.parametrize("rows", [1, 3, 16, 17, 40, 64, 65])
+@pytest.mark.parametrize("rows", [0, 1, 3, 16, 17, 40, 64, 65, 300])
 @pytest.mark.parametrize("S", [1, 4])
 def test_dispatch_op_picks_the_kernel_from_the_row_count(rows, S):
     """quantforge::w4a16_gemm_dec (what the vLLM plugin calls): the register-B kernel up to 16 rows when given repacked weights, the plain
@@ -85,10 +85,12 @@ def test_dispatch_op_picks_the_kernel_from_the_row_count(rows, S):
     folded = kfold.no_fold(x.device)
     rb = bir.for_op(packed, scale, zero, S)
     assert rb.shape[0] == S
-    for w in (rb, bir.none(x.device)):
-        y = ops.w4a16_gemm_dec(x, packed, scale, zero, *folded, w, 128, bias)
+    one = (packed.new_empty(0, N // 2), torch.empty(0, N, dtype=torch.half, device=x.device), zero.new_empty(0, N))   # one copy: repacked only
+    for w, (p_, s_, z_) in ((rb, (packed, scale, zero)), (bir.none(x.device), (packed, scale, zero)), (rb, one)):
+        y = ops.w4a16_gemm_dec(x, p_, s_, z_, *folded, w, 128, bias)
         assert y.shape == (1, rows, N) and y.dtype == torch.half
-        assert (y.float() - ref).abs().max() <= 2e-3 * ref.abs().max() + 1e-2
+        if rows:
+            assert (y.float() - ref).abs().max() <= 2e-3 * ref.abs().max() + 1e-2
 
 
 @pytest.mark.parametrize("rows,variant", [(4, 2), (40, 3)])
@@ -182,4 +184,26 @@ def test_split_counters_of_a_stream_first_seen_in_capture():
     g2.replay()
     torch.cuda.synchronize()
     ref = x[:20].float() @ dequant_reference(q, scale, zero).float()
+    assert (y.float() - ref).abs().max() <= 2e-3 * ref.abs().max() + 1e-2
+
+
+@pytest.mark.parametrize("rows", [1, 63, 64, 65, 200, 2048, 2051])
+@pytest.mark.parametrize("cfg", [0, 1, 2])
+def test_prefill_kernel_matches_the_reference(rows, cfg):
+    """bir_gemm_pf (variant 4): any number of rows from the decode op's weights (bir_repack variant 1), bias, both tiles."""
+    from quantforge.compiler.e2e import dequant_reference, pack_int4
+    from quantforge.ops import bir
+
+    ops = _ops()
+    K, N = 1024, 768
+    g = torch.Generator(device="cuda").manual_seed(rows + 7 * cfg)
+    q = torch.randint(0, 16, (K, N), device="cuda", dtype=torch.int8, generator=g)
+    scale = (torch.rand(K // 128, N, device="cuda", generator=g) * 0.1 + 0.01).half()
+    zero = torch.randint(0, 16, (K // 128, N), device="cuda", dtype=torch.int8, generator=g)
+    rb = bir.for_op(pack_int4(q), scale, zero, 2)
+    x = (torch.rand(rows, K, device="cuda", generator=g) * 2 - 1).half()
+    bias = (torch.rand(N, device="cuda", generator=g) - 0.5).half()
+    ref = x.float() @ dequant_reference(q, scale, zero).float() + bias.float()
+    y = ops.bir_decode(x, rb, K, N, cfg, bias, 4)
+    assert y.shape == (rows, N)
     assert (y.float() - ref).abs().max() <= 2e-3 * ref.abs().max() + 1e-2

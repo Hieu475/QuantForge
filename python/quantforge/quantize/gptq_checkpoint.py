@@ -45,6 +45,7 @@ def save_gptq(model: nn.Module, out_dir, tokenizer=None) -> Path:
     tensors: dict = {}
     groups = set()
     quant_names = set()
+    symmetric = True                      # every zero point at 8: the checkpoint says sym=true and Marlin can load it
     for name, m in model.named_modules():
         if type(m).__name__ in ("_QKVPart", "_Int8Shared"):
             raise ValueError("save the model quantised with fuse=False (the shared q/k/v and gate/up layers are not a checkpoint format)")
@@ -55,6 +56,7 @@ def save_gptq(model: nn.Module, out_dir, tokenizer=None) -> Path:
                 raise NotImplementedError(f"{name}: act-order layers cannot be written yet (quantise without act_order)")
             quant_names.add(name)
             groups.add(m.group_size)
+            symmetric = symmetric and bool((m.zero == 8).all())
             for k, v in gptq_tensors(m).items():
                 tensors[f"{name}.{k}"] = v.detach().cpu()
         elif isinstance(m, nn.Linear) and "lm_head" not in name and name:
@@ -73,7 +75,7 @@ def save_gptq(model: nn.Module, out_dir, tokenizer=None) -> Path:
     model.config.save_pretrained(out)
     cfg_path = out / "config.json"
     cfg = json.loads(cfg_path.read_text())
-    cfg["quantization_config"] = {"quant_method": "gptq", "bits": 4, "group_size": groups.pop(), "desc_act": False, "sym": False,
+    cfg["quantization_config"] = {"quant_method": "gptq", "bits": 4, "group_size": groups.pop(), "desc_act": False, "sym": symmetric,
                                   "true_sequential": True, "checkpoint_format": "gptq", "lm_head": False}
     cfg["torch_dtype"] = cfg["dtype"] = "float16"
     cfg_path.write_text(json.dumps(cfg, indent=2) + "\n")

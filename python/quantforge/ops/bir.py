@@ -1,4 +1,5 @@
-"""Decode (1..16 rows) of INT4 weights with group size 128 by the register-B kernel of `runtime/bir_decode.cu`, EXPERIMENTAL and off unless `QUANTFORGE_BIR=1`.
+"""Decode (1..64 rows) of INT4 weights with group size 128 by the register-B kernels of `runtime/bir_decode.cu`; on by default in the vLLM plugin
+(`QUANTFORGE_BIR=0` turns it off), within a memory budget for the second copy of the weights (`QUANTFORGE_BIR_BUDGET_MB`, default 20 % of the GPU).
 
 The weights of a layer are repacked once (a second copy of the INT4 weights, scales and zero points, 4.5 bits per weight with group size 128) into the order of the
 mma fragments; `decode` runs the kernel for calls of up to 16 rows, the other row counts keep the compiled kernels (which need the standard layout). Measurements:
@@ -13,7 +14,24 @@ TARGET_BLOCKS_PER_SM = 2          # grid blocks (128 columns, one K slice each) 
 
 
 def enabled() -> bool:
-    return os.environ.get("QUANTFORGE_BIR") == "1" and hasattr(torch.ops.quantforge, "bir_decode")
+    return os.environ.get("QUANTFORGE_BIR", "1") != "0" and hasattr(torch.ops.quantforge, "bir_decode")
+
+
+def one_copy() -> bool:
+    """On unless QUANTFORGE_BIR_ONE_COPY=0: layers with repacked weights drop the original layout; their calls past QUANTFORGE_BIR_MAX_ROWS rows run the
+    prefill kernel (variant 4) on the repacked weights, so the register-B decode costs no memory."""
+    return os.environ.get("QUANTFORGE_BIR_ONE_COPY", "1") != "0"
+
+
+DEFAULT_BUDGET = 0.20    # of the GPU's memory, for the repacked copies when QUANTFORGE_BIR_BUDGET_MB is not set (Qwen2.5-7B: 4.2 GiB of 24)
+
+
+def budget_bytes(device=None) -> float:
+    """Most bytes of repacked weight copies one process makes: QUANTFORGE_BIR_BUDGET_MB, else DEFAULT_BUDGET of the device's memory."""
+    env = os.environ.get("QUANTFORGE_BIR_BUDGET_MB")
+    if env:
+        return float(env) * 2 ** 20
+    return DEFAULT_BUDGET * torch.cuda.get_device_properties(device if device is not None else torch.cuda.current_device()).total_memory
 
 
 def applicable(K: int, N: int, group_size: int, device=None) -> bool:

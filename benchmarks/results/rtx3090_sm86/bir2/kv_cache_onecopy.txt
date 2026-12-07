@@ -1,0 +1,1 @@
+(EngineCore pid=2850210) INFO 12-07 16:45:05 [kv_cache_utils.py:2146] GPU KV cache size: 125,280 tokens

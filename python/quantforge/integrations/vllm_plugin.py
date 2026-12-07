@@ -103,14 +103,23 @@ if HAVE_VLLM:
 
         rb = bir.none(packed.device)
         bir_bytes = packed.numel() + scale.numel() * 3                      # INT4 weights + f16 scale + int8 zero of every group
-        bir_budget = float(os.environ.get("QUANTFORGE_BIR_BUDGET_MB", "inf")) * 2 ** 20
+        bir_budget = bir.budget_bytes(packed.device) if bir.enabled() else 0.0
+        one_copy = bir.enabled() and bir.one_copy()
         if (bir.applicable(packed.shape[0], scale.shape[1], group) and packed.shape[1] * 2 == scale.shape[1]
-                and _BIR_BYTES[0] + bir_bytes <= bir_budget):
-            # EXPERIMENTAL (QUANTFORGE_BIR=1): calls of up to QUANTFORGE_BIR_MAX_ROWS rows run the register-B kernel on a second, repacked copy of
+                and (one_copy or _BIR_BYTES[0] + bir_bytes <= bir_budget)):
+            # register-B decode (on unless QUANTFORGE_BIR=0): calls of up to QUANTFORGE_BIR_MAX_ROWS rows run the register-B kernels on a second, repacked copy of
             # the weights (the folded copy is not needed; QUANTFORGE_BIR_BUDGET_MB caps the copies, the layers past it keep the other kernels);
             # the op w4a16_gemm_dec picks the kernel from the row count of each call
             rb = bir.for_op(packed, scale, zero, bir.splits(packed.shape[0], scale.shape[1], packed.device))
-            _BIR_BYTES[0] += bir_bytes
+            if one_copy:
+                # QUANTFORGE_BIR_ONE_COPY: the layer keeps only the repacked weights; the op runs the prefill kernel on them past
+                # QUANTFORGE_BIR_MAX_ROWS rows (empty packed / zero, scale [0, N] for N)
+                N = scale.shape[1]
+                layer.qf_packed = param(packed.new_empty(0, N // 2))
+                layer.qf_scale = param(torch.empty(0, N, dtype=torch.float16, device=packed.device))
+                layer.qf_zero = param(zero.new_empty(0, N))
+            else:
+                _BIR_BYTES[0] += bir_bytes
             try:                                                              # K split of the 9..64-row kernel: measured once per shape, cached
                 from ..planners import bir_plan
 
@@ -122,7 +131,7 @@ if HAVE_VLLM:
             S = 1
         layer.qf_bir = param(rb)
         folded = kfold.fold_k(packed, scale.half(), zero, S) if S > 1 else kfold.no_fold(packed.device)
-        if packed.shape[1] * 2 == scale.shape[1] and group > 0:      # INT4: decide the atomic split-K plans of this shape now
+        if packed.shape[1] * 2 == scale.shape[1] and group > 0 and layer.qf_packed.numel():   # INT4: atomic split-K plans of this shape now
             from ..planners import atomic_plan
 
             atomic_plan.preplan(packed.shape[0], scale.shape[1], group)

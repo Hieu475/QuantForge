@@ -24,6 +24,7 @@ def main():
     ap.add_argument("--group-size", type=int, default=128)
     ap.add_argument("--nsamples", type=int, default=128)
     ap.add_argument("--calib-len", type=int, default=512)
+    ap.add_argument("--sym", action="store_true", help="symmetric weights (zero point 8): the checkpoint Marlin can load")
     ns = ap.parse_args()
     import pandas as pd
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -35,7 +36,7 @@ def main():
     model = AutoModelForCausalLM.from_pretrained(ns.model, dtype=torch.float16, low_cpu_mem_usage=True).eval()
     text = "\n\n".join(pd.read_parquet(ns.train)["text"].iloc[:20000])
     calib = qg.calibration_ids(tok, text, ns.nsamples, ns.calib_len, 0)
-    stats = qg.quantize_model_gptq(model, calib, ns.group_size, fuse=False, verbose=False)
+    stats = qg.quantize_model_gptq(model, calib, ns.group_size, fuse=False, verbose=False, sym=ns.sym)
     print("quantised", stats)
     save_gptq(model, ns.out, tok)
     print("saved", ns.out)

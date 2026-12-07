@@ -421,7 +421,7 @@ def recommendations(d: dict) -> list[dict]:
     # 4. kernel gaps against Marlin, per data set and row range
     ranges = ((1, 16, "1-16 rows (decode)"), (17, 64, "17-64 rows"), (65, 256, "65-256 rows"), (257, 1 << 30, "257+ rows (prefill)"))
     hint = {
-        "1-16 rows (decode)": "Decode is bound by reading the weights; the register-B kernel (QUANTFORGE_BIR=1) matches Marlin at 1-8 rows.",
+        "1-16 rows (decode)": "Decode is bound by reading the weights; the register-B kernels (on by default; QUANTFORGE_BIR=0 turns them off) match Marlin at 1-16 rows.",
         "17-64 rows": "The compiled kernel alternates dequantisation and mma at one block per SM; the in-block K split of "
                       "benchmarks/proto/bir_m64.cu is the candidate fix.",
         "65-256 rows": "The W4A16 mma loop reaches ~55 % of the fp16 peak against Marlin's ~84 %; the W4A8 path overtakes Marlin "
@@ -503,12 +503,12 @@ def recommendations(d: dict) -> list[dict]:
 
     # 6. register-B decode off
     knobs = {k["name"]: k["value"] for k in rt.get("knobs", [])}
-    if "QUANTFORGE_BIR" in knobs and knobs["QUANTFORGE_BIR"] in (None, "0"):
-        add("info", "Runtime", "Register-B decode is off",
+    if knobs.get("QUANTFORGE_BIR") == "0":
+        add("info", "Runtime", "Register-B decode is turned off (QUANTFORGE_BIR=0)",
             "Measured with vLLM at 1 / 4 / 8 requests (CHANGELOG): RTX 3090, Qwen2.5-7B GPTQ: 156 / 593 / 1121 tokens/s with it, "
             "121 / 467 / 920 without, Marlin 153 / 588 / 1146; RTX 4050, Qwen2.5-1.5B: 138 / 531 / 1031, 127 / 498 / 979 without, Marlin "
             "137 / 537 / 1052. It keeps a second copy of the weights (cap: QUANTFORGE_BIR_BUDGET_MB), which vLLM takes from the KV cache.",
-            "export QUANTFORGE_BIR=1", estimate="+22-29 % tokens/s at 1-8 requests (RTX 3090)", page="runtime", rid="bir-off")
+            "unset QUANTFORGE_BIR", estimate="+22-29 % tokens/s at 1-8 requests (RTX 3090)", page="runtime", rid="bir-off")
 
     # 7. kernel cache size
     kc = comp.get("kernel_cache", {})

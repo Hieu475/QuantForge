@@ -13,7 +13,7 @@ else
   PY=/home/user/miniconda3/envs/ai/bin/python
 fi
 [ -x $QUANTFORGE_BUILD_DIR/tools/quantforge-opt/quantforge-opt ] || { echo "DUNG: khong thay quantforge-opt"; exit 1; }
-[ -f python/quantforge/ops/bir.py ] && [ -f benchmarks/ops/bir_ab.py ] && grep -q bir_mk_plan python/quantforge/runtime/bir_decode.cu && [ -f python/quantforge/planners/bir_plan.py ] || { echo "CODE CU: chay rsync tren laptop truoc"; exit 1; }
+[ -f python/quantforge/ops/bir.py ] && [ -f benchmarks/ops/bir_ab.py ] && grep -q bir_gemm_pf python/quantforge/runtime/bir_decode.cu && [ -f python/quantforge/planners/bir_plan.py ] || { echo "CODE CU: chay rsync tren laptop truoc"; exit 1; }
 $PY -c 'import torch, quantforge.ops.torch_ops as q; assert q.CPP_RUNTIME' || { echo "DUNG: loi moi truong"; exit 1; }
 while true; do
   GPU=$(nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits | awk -F', ' '$2<1000{print $1; exit}')
@@ -94,5 +94,49 @@ for i in 1 2 3; do
   run $O/vllm_plan8_$i.txt '^RESULT' env QUANTFORGE_BIR=1 QUANTFORGE_BIR_MAX_ROWS=8 $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL quantforge 16,32,64 || exit 1
 done
 $PY -c "import json,os;d=json.load(open(os.path.expanduser('~/.cache/quantforge/tune.json')));print('\n'.join(k+' '+str(v) for k,v in d.items() if k.startswith('birmk')))" > $O/birmk_plans.txt
+echo "== 7/7 BIR bat mac dinh (sau ban sua bo dem split-K khi capture CUDA graph): token greedy dung chua, roi vLLM 1..64 yeu cau mac dinh / QUANTFORGE_BIR=0 / Marlin ($(date +%T))"
+run $O/greedy_default.txt '^TEXT' $PY benchmarks/vllm/vllm_greedy_check.py $MODEL quantforge $O/greedy_default.json || exit 1
+run $O/greedy_bir0.txt '^TEXT' env QUANTFORGE_BIR=0 $PY benchmarks/vllm/vllm_greedy_check.py $MODEL quantforge $O/greedy_bir0.json || exit 1
+run $O/greedy_marlin.txt '^TEXT' $PY benchmarks/vllm/vllm_greedy_check.py $MODEL gptq_marlin $O/greedy_marlin.json || exit 1
+{ $PY benchmarks/vllm/vllm_greedy_check.py --compare $O/greedy_default.json $O/greedy_bir0.json; $PY benchmarks/vllm/vllm_greedy_check.py --compare $O/greedy_bir0.json $O/greedy_marlin.json; } > $O/greedy_compare.txt
+cat $O/greedy_compare.txt
+for i in 1 2 3; do
+  run $O/vllm_default_$i.txt '^RESULT' $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL quantforge 1,4,8,16,32,64 || exit 1
+  run $O/vllm_bir0_$i.txt '^RESULT' env QUANTFORGE_BIR=0 $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL quantforge 1,4,8,16,32,64 || exit 1
+  run $O/vllm_marlin64_$i.txt '^RESULT' $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL gptq_marlin 1,4,8,16,32,64 || exit 1
+done
+grep -h "KV cache size" $O/vllm_default_1.txt $O/vllm_bir0_1.txt > $O/kv_cache.txt
+echo "== 8/8 mot ban trong so (QUANTFORGE_BIR_ONE_COPY=1): token greedy, prefill, decode, KV cache ($(date +%T))"
+run $O/greedy_onecopy.txt '^TEXT' env QUANTFORGE_BIR_ONE_COPY=1 $PY benchmarks/vllm/vllm_greedy_check.py $MODEL quantforge $O/greedy_onecopy.json || exit 1
+$PY benchmarks/vllm/vllm_greedy_check.py --compare $O/greedy_onecopy.json $O/greedy_bir0.json > $O/greedy_onecopy_compare.txt; cat $O/greedy_onecopy_compare.txt
+for i in 1 2 3; do
+  run $O/prefill_onecopy_$i.txt '^RESULT' env QUANTFORGE_BIR_ONE_COPY=1 $PY benchmarks/vllm/vllm_prefill.py $MODEL quantforge || exit 1
+  run $O/prefill_twocopy_$i.txt '^RESULT' $PY benchmarks/vllm/vllm_prefill.py $MODEL quantforge || exit 1
+  run $O/prefill_marlin_$i.txt '^RESULT' $PY benchmarks/vllm/vllm_prefill.py $MODEL gptq_marlin || exit 1
+  run $O/vllm_onecopy_$i.txt '^RESULT' env QUANTFORGE_BIR_ONE_COPY=1 $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL quantforge 1,4,8,16,32,64 || exit 1
+done
+grep -h "KV cache size" $O/vllm_onecopy_1.txt > $O/kv_cache_onecopy.txt
+echo "== 9/9 vi sao mot ban cham o 16/32 yeu cau: lap lai xen ke, doi QF_GPU_UTIL (KV cache), bo planner chia K ($(date +%T))"
+for i in 1 2; do
+  run $O/d9_one_$i.txt '^RESULT' env QUANTFORGE_BIR_ONE_COPY=1 $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL quantforge 16,32 || exit 1
+  run $O/d9_two_$i.txt '^RESULT' $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL quantforge 16,32 || exit 1
+  run $O/d9_one_smallkv_$i.txt '^RESULT' env QUANTFORGE_BIR_ONE_COPY=1 QF_GPU_UTIL=0.4 $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL quantforge 16,32 || exit 1
+  run $O/d9_one_noplan_$i.txt '^RESULT' env QUANTFORGE_BIR_ONE_COPY=1 QUANTFORGE_NO_BIR_PLAN=1 $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL quantforge 16,32 || exit 1
+done
+for f in $O/d9_*.txt; do echo "$(basename $f) $(grep -h ^RESULT $f)"; done
+echo "== 10/10 lap lai dung day 1..64 cua phan 8, xen ke mot ban / hai ban ($(date +%T))"
+for i in 1 2 3; do
+  run $O/d10_one_$i.txt '^RESULT' env QUANTFORGE_BIR_ONE_COPY=1 $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL quantforge 1,4,8,16,32,64 || exit 1
+  run $O/d10_two_$i.txt '^RESULT' $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL quantforge 1,4,8,16,32,64 || exit 1
+done
+for f in $O/d10_*.txt; do echo "$(basename $f) $(grep -h ^RESULT $f)"; done
+echo "== 11/11 soi cho cham chap chon o 16/32 yeu cau: tung lan lap, xung/cong suat GPU, tai CPU; mac dinh / BIR=0 / Marlin ($(date +%T))"
+{ nproc; uptime; ps -eo user,pcpu,comm --sort=-pcpu | head -8; } > $O/host.txt
+for i in 1 2 3; do
+  run $O/probe_default_$i.txt '^RESULT' env QF_PROBE_GPU=$GPU $PY benchmarks/vllm/vllm_stall_probe.py $MODEL quantforge || exit 1
+  run $O/probe_bir0_$i.txt '^RESULT' env QF_PROBE_GPU=$GPU QUANTFORGE_BIR=0 $PY benchmarks/vllm/vllm_stall_probe.py $MODEL quantforge || exit 1
+  run $O/probe_marlin_$i.txt '^RESULT' env QF_PROBE_GPU=$GPU $PY benchmarks/vllm/vllm_stall_probe.py $MODEL gptq_marlin || exit 1
+done
+awk '/^REP/ {c=FILENAME; sub(/.*probe_/,"",c); sub(/_[0-9]+.txt$/,"",c); split($5,t,"="); v=t[2]+0; k=c" "$3; n[k]++; if (!(k in lo)||v<lo[k]) lo[k]=v; if (v>hi[k]) hi[k]=v} END {for (k in n) print k, "n="n[k], "min="lo[k], "max="hi[k]}' $O/probe_*.txt | sort | tee $O/probe_summary.txt
 echo XONG
 )

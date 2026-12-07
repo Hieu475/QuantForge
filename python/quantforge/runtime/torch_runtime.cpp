@@ -344,7 +344,10 @@ at::Tensor w4a16_gemm_dec(const at::Tensor &x, const at::Tensor &packed, const a
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() >= 1, "x must be a float16 CUDA tensor");
     const int64_t K = x.size(-1);
     const int64_t M = K ? x.numel() / K : 0;
-    if (bir.numel() && bir.dim() == 2 && M >= 1 && M <= bir_max_rows()) {
+    // one copy: the layer kept only the repacked weights (packed empty, scale [0, N] for N): the rows past bir_max_rows() run the prefill
+    // kernel of bir_decode.cu (variant 4) on them
+    const bool one_copy = bir.numel() && bir.dim() == 2 && packed.numel() == 0;
+    if (bir.numel() && bir.dim() == 2 && M >= 1 && (M <= bir_max_rows() || one_copy)) {
         const int64_t N = scale.size(1);
         at::Tensor x2 = x.reshape({M, K}).contiguous();
         if (!aligned16(x2))
@@ -352,7 +355,14 @@ at::Tensor w4a16_gemm_dec(const at::Tensor &x, const at::Tensor &packed, const a
         std::vector<int64_t> shape(x.sizes().begin(), x.sizes().end());
         shape.back() = N;
         const c10::optional<at::Tensor> b = bias.has_value() ? c10::optional<at::Tensor>(bias->to(at::kHalf)) : c10::nullopt;
+        if (M > bir_max_rows())
+            return bir_decode_cuda(x2, bir, K, N, 0, b, 4).reshape(shape);
         return bir_decode_cuda(x2, bir, K, N, bir.size(0), b, 2).reshape(shape);   // variant 2 (weights of bir_repack variant 1)
+    }
+    if (one_copy) {                                       // no rows
+        std::vector<int64_t> shape(x.sizes().begin(), x.sizes().end());
+        shape.back() = scale.size(1);
+        return at::empty(shape, x.options());
     }
     if (x.numel() && !aligned16(x))                       // the compiled kernels read 16 bytes at a time
         return w4a16_gemm_kfold(x.clone(), packed, scale, zero, packed_f, scale_f, zero_f, group_size, bias);

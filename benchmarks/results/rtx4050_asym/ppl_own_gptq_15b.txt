@@ -1,0 +1,193 @@
+[transformers] Token indices sequence length is longer than the specified maximum sequence length for this model (299078 > 131072). Running this sequence through the model will result in indexing errors
+gemlite vLLM patch applied (mode=None)
+INFO 12-07 23:47:20 [api_utils.py:273] non-default args: {'dtype': 'float16', 'max_model_len': 520, 'enable_prefix_caching': False, 'gpu_memory_utilization': 0.7, 'max_num_seqs': 8, 'disable_log_stats': True, 'quantization': 'quantforge', 'model': '/home/user/.cache/quantforge/checkpoints/cnn-15b'}
+INFO 12-07 23:47:20 [model.py:619] Resolved architecture: Qwen2ForCausalLM
+INFO 12-07 23:47:20 [model.py:1776] Using max model len 520
+INFO 12-07 23:47:20 [scheduler.py:252] Chunked prefill is enabled with max_num_batched_tokens=4160.
+INFO 12-07 23:47:20 [vllm.py:1042] Asynchronous scheduling is enabled.
+INFO 12-07 23:47:20 [kernel.py:292] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'])
+WARNING 12-07 23:47:22 [system_utils.py:157] We must use the `spawn` multiprocessing start method. Overriding VLLM_WORKER_MULTIPROC_METHOD to 'spawn'. See https://docs.vllm.ai/en/latest/usage/troubleshooting.html#python-multiprocessing for more information. Reasons: CUDA is initialized
+(EngineCore pid=983492) gemlite vLLM patch applied (mode=None)
+(EngineCore pid=983492) INFO 12-07 23:47:27 [core.py:114] Initializing a V1 LLM engine (v0.25.1) with config: model='/home/user/.cache/quantforge/checkpoints/cnn-15b', speculative_config=None, tokenizer='/home/user/.cache/quantforge/checkpoints/cnn-15b', skip_tokenizer_init=False, tokenizer_mode=auto, revision=None, tokenizer_revision=None, trust_remote_code=False, dtype=torch.float16, max_seq_len=520, download_dir=None, load_format=auto, tensor_parallel_size=1, pipeline_parallel_size=1, data_parallel_size=1, decode_context_parallel_size=1, dcp_comm_backend=ag_rs, disable_custom_all_reduce=False, quantization=quantforge, quantization_config=None, enforce_eager=False, enable_return_routed_experts=False, kv_cache_dtype=auto, device_config=cuda, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser='', reasoning_parser_plugin='', enable_in_reasoning=False), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None, kv_cache_metrics=False, kv_cache_metrics_sample=0.01, cudagraph_metrics=False, enable_layerwise_nvtx_tracing=False, enable_mfu_metrics=False, enable_mm_processor_stats=False, enable_logging_iteration_details=False, jit_monitor_mode='warn', jit_monitor_verbose=False), seed=0, served_model_name=/home/user/.cache/quantforge/checkpoints/cnn-15b, enable_prefix_caching=False, enable_chunked_prefill=True, pooler_config=None, compilation_config={'mode': <CompilationMode.VLLM_COMPILE: 3>, 'debug_dump_path': None, 'cache_dir': '', 'compile_cache_save_format': 'binary', 'backend': 'inductor', 'custom_ops': ['none'], 'ir_enable_torch_wrap': True, 'splitting_ops': ['vllm::unified_attention_with_output', 'vllm::unified_mla_attention_with_output', 'vllm::mamba_mixer2', 'vllm::mamba_mixer', 'vllm::short_conv', 'vllm::linear_attention', 'vllm::plamo2_mamba_mixer', 'vllm::qwen_gdn_attention_core', 'vllm::gdn_attention_core_xpu', 'vllm::olmo_hybrid_gdn_full_forward', 'vllm::kda_attention', 'vllm::sparse_attn_indexer', 'vllm::rocm_aiter_sparse_attn_indexer', 'vllm::deepseek_v4_attention', 'vllm::hpc_rope_norm_forward', 'vllm::unified_kv_cache_update', 'vllm::unified_mla_kv_cache_update'], 'compile_mm_encoder': False, 'cudagraph_mm_encoder': False, 'encoder_cudagraph_token_budgets': [], 'encoder_cudagraph_max_vision_items_per_batch': 0, 'encoder_cudagraph_max_frames_per_batch': None, 'compile_sizes': [], 'compile_ranges_endpoints': [4160], 'inductor_compile_config': {'enable_auto_functionalized_v2': False, 'size_asserts': False, 'alignment_asserts': False, 'scalar_asserts': False, 'combo_kernels': True, 'benchmark_combo_kernel': True}, 'inductor_passes': {}, 'cudagraph_mode': <CUDAGraphMode.FULL_AND_PIECEWISE: (2, 1)>, 'cudagraph_num_of_warmups': 1, 'cudagraph_capture_sizes': [1, 2, 4, 8, 16], 'cudagraph_copy_inputs': False, 'cudagraph_specialize_lora': True, 'use_inductor_graph_partition': False, 'pass_config': {'fuse_norm_quant': False, 'fuse_act_quant': False, 'fuse_attn_quant': False, 'enable_sp': False, 'fuse_gemm_comms': False, 'fuse_allreduce_rms': False, 'fuse_rope_kvcache_cat_mla': False, 'fuse_act_padding': False}, 'max_cudagraph_capture_size': 16, 'dynamic_shapes_config': {'type': <DynamicShapesType.BACKED: 'backed'>, 'evaluate_guards': False, 'assume_32_bit_indexing': False}, 'local_cache_dir': None, 'fast_moe_cold_start': False, 'static_all_moe_layers': []}, kernel_config=KernelConfig(ir_op_priority=IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native']), enable_flashinfer_autotune=True, enable_cutedsl_warmup=True, moe_backend='auto', linear_backend='auto')
+(EngineCore pid=983492) INFO 12-07 23:47:27 [parallel_state.py:1607] world_size=1 rank=0 local_rank=0 distributed_init_method=tcp://192.168.1.61:59329 backend=nccl
+(EngineCore pid=983492) INFO 12-07 23:47:27 [parallel_state.py:1942] rank 0 in world size 1 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, EP rank N/A, EPLB rank N/A
+(EngineCore pid=983492) INFO 12-07 23:47:27 [gpu_worker.py:360] Using V2 Model Runner
+(EngineCore pid=983492) INFO 12-07 23:47:28 [model_runner.py:281] Loading model from scratch...
+(EngineCore pid=983492) INFO 12-07 23:47:28 [auto_gptq.py:357] Using TritonW4A16LinearKernel for AutoGPTQLinearMethod
+(EngineCore pid=983492) INFO 12-07 23:47:28 [cuda.py:476] Using FLASH_ATTN attention backend out of potential backends: ['FLASH_ATTN', 'FLASHINFER', 'TRITON_ATTN', 'FLEX_ATTENTION'].
+(EngineCore pid=983492) INFO 12-07 23:47:28 [flash_attn.py:718] Using FlashAttention version 2
+(EngineCore pid=983492) INFO 12-07 23:47:28 [weight_utils.py:849] Filesystem type for checkpoints: EXT4. Checkpoint size: 1.51 GiB. Available RAM: 9.66 GiB.
+(EngineCore pid=983492) INFO 12-07 23:47:28 [weight_utils.py:872] Auto-prefetch is disabled because the filesystem (EXT4) is not a recognized network FS (NFS/Lustre). If you want to force prefetching, start vLLM with --safetensors-load-strategy=prefetch.
+(EngineCore pid=983492) Loading safetensors checkpoint shards:   0% Completed | 0/1 [00:00<?, ?it/s]
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:801] Loading a weight without `output_dim` attribute in MergedColumnParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) WARNING 12-07 23:47:28 [linear.py:1316] Loading a weight without `output_dim` attribute in QKVParallelLinear, assume the weight is the same for all partitions.
+(EngineCore pid=983492) Loading safetensors checkpoint shards: 100% Completed | 1/1 [00:00<00:00,  4.37it/s]
+(EngineCore pid=983492) Loading safetensors checkpoint shards: 100% Completed | 1/1 [00:00<00:00,  4.36it/s]
+(EngineCore pid=983492) 
+(EngineCore pid=983492) INFO 12-07 23:47:29 [default_loader.py:430] Loading weights took 0.25 seconds
+(EngineCore pid=983492) INFO 12-07 23:47:29 [model_runner.py:302] Model loading took 1.11 GiB and 1.896821 seconds
+(EngineCore pid=983492) INFO 12-07 23:47:29 [topk_topp_sampler.py:55] Using FlashInfer for top-p & top-k sampling.
+(EngineCore pid=983492) INFO 12-07 23:47:32 [backends.py:1089] Using cache directory: /home/user/.cache/vllm/torch_compile_cache/25879260d1/rank_0_0/backbone for vLLM's torch.compile
+(EngineCore pid=983492) INFO 12-07 23:47:32 [backends.py:1148] Dynamo bytecode transform time: 2.94 s
+(EngineCore pid=983492) INFO 12-07 23:47:35 [backends.py:378] Cache the graph of compile range (1, 4160) for later use
+(EngineCore pid=983492) INFO 12-07 23:47:38 [backends.py:393] Compiling a graph for compile range (1, 4160) takes 4.65 s
+(EngineCore pid=983492) INFO 12-07 23:47:39 [decorators.py:708] saved AOT compiled function to /home/user/.cache/vllm/torch_compile_cache/torch_aot_compile/da82f980c70612859f8d8a766710f3f8e6f0d093df3b28c65537ded1f098806f/rank_0_0/model
+(EngineCore pid=983492) INFO 12-07 23:47:39 [monitor.py:53] torch.compile took 9.89 s in total
+(EngineCore pid=983492) INFO 12-07 23:47:40 [monitor.py:81] Initial profiling/warmup run took 0.31 s
+(EngineCore pid=983492) INFO 12-07 23:47:41 [gpu_worker.py:538] Available KV cache memory: 2.34 GiB
+(EngineCore pid=983492) INFO 12-07 23:47:41 [kv_cache_utils.py:2146] GPU KV cache size: 86,461 tokens
+(EngineCore pid=983492) INFO 12-07 23:47:41 [kv_cache_utils.py:2147] Maximum concurrency for 520 tokens per request: 166.27x
+(EngineCore pid=983492) INFO 12-07 23:47:41 [cutedsl_warmup.py:97] Skipping CuTeDSL warmup because no compile units were requested.
+(EngineCore pid=983492) Capturing CUDA graphs (PIECEWISE):   0%|          | 0/5 [00:00<?, ?it/s]Capturing CUDA graphs (PIECEWISE): 100%|██████████| 5/5 [00:00<00:00, 68.79it/s]
+(EngineCore pid=983492) Capturing CUDA graphs (FULL):   0%|          | 0/4 [00:00<?, ?it/s]Capturing CUDA graphs (FULL): 100%|██████████| 4/4 [00:00<00:00, 44.26it/s]
+(EngineCore pid=983492) INFO 12-07 23:47:42 [model_runner.py:722] Graph capturing finished in 0 secs, took 0.04 GiB
+(EngineCore pid=983492) INFO 12-07 23:47:45 [jit_monitor.py:73] Kernel JIT monitor activated; monitored JIT compilations during inference will use mode=warn.
+(EngineCore pid=983492) INFO 12-07 23:47:45 [core.py:337] init engine (profile, create kv cache, warmup model) took 15.97 s (compilation: 9.89 s)
+(EngineCore pid=983492) INFO 12-07 23:47:46 [vllm.py:1042] Asynchronous scheduling is enabled.
+(EngineCore pid=983492) INFO 12-07 23:47:46 [kernel.py:292] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'])
+Rendering prompts:   0%|          | 0/40 [00:00<?, ?it/s]Rendering prompts: 100%|██████████| 40/40 [00:00<00:00, 2850.84it/s]
+Processed prompts:   0%|          | 0/40 [00:00<?, ?it/s, est. speed input: 0.00 toks/s, output: 0.00 toks/s](EngineCore pid=983492) WARNING 12-07 23:47:46 [jit_monitor.py:129] Triton kernel JIT compilation during inference: _topk_log_softmax_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+Processed prompts:   2%|▎         | 1/40 [00:00<00:23,  1.64it/s, est. speed input: 840.91 toks/s, output: 1.64 toks/s]Processed prompts:  22%|██▎       | 9/40 [00:01<00:03, 10.06it/s, est. speed input: 4397.75 toks/s, output: 8.59 toks/s]Processed prompts:  38%|███▊      | 15/40 [00:01<00:01, 16.99it/s, est. speed input: 6655.19 toks/s, output: 13.00 toks/s]Processed prompts:  48%|████▊     | 19/40 [00:01<00:01, 14.74it/s, est. speed input: 6478.84 toks/s, output: 12.65 toks/s]Processed prompts:  57%|█████▊    | 23/40 [00:01<00:00, 18.18it/s, est. speed input: 7317.13 toks/s, output: 14.29 toks/s]Processed prompts:  65%|██████▌   | 26/40 [00:01<00:00, 14.10it/s, est. speed input: 6777.49 toks/s, output: 13.24 toks/s]Processed prompts:  82%|████████▎ | 33/40 [00:02<00:00, 14.70it/s, est. speed input: 6993.00 toks/s, output: 13.66 toks/s]Processed prompts: 100%|██████████| 40/40 [00:02<00:00, 14.70it/s, est. speed input: 8142.29 toks/s, output: 15.90 toks/s]Processed prompts: 100%|██████████| 40/40 [00:02<00:00, 15.90it/s, est. speed input: 8142.29 toks/s, output: 15.90 toks/s]
+(EngineCore pid=983492) INFO 12-07 23:47:48 [core.py:1214] [shutdown] EngineCore: trigger received signal=SIGTERM
+(EngineCore pid=983492) INFO 12-07 23:47:48 [core.py:1333] [shutdown] EngineCore: start mode=abort timeout=0s
+(EngineCore pid=983492) INFO 12-07 23:47:48 [core.py:1364] [shutdown] EngineCore: request processing complete; starting resource teardown
+(EngineCore pid=983492) INFO 12-07 23:47:48 [core.py:1227] [shutdown] EngineCore: exiting busy loop
+PPL /home/user/.cache/quantforge/checkpoints/cnn-15b quantforge: 12.976  (20440 tokens in 40 windows of 512)
