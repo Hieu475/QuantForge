@@ -51,5 +51,6 @@ if not filecheck:
 config.substitutions.append(("quantforge-opt", quantforge_opt))
 config.substitutions.append(("FileCheck", filecheck))
 config.environment["PATH"] = os.pathsep.join(
-    [tools_dir, config.environment.get("PATH", "")]
+    # `not` (used by the error tests) lives next to the real FileCheck and is not on PATH on a bare runner
+    [tools_dir, os.path.dirname(os.path.realpath(filecheck)), config.environment.get("PATH", "")]
 )

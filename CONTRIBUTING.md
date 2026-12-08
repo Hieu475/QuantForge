@@ -65,3 +65,9 @@ regression comparisons against `benchmarks/baselines/baseline_*.json` (15 % tole
 on an RTX 4050 Laptop GPU: on another GPU `benchmark.py --compare` warns and the comparison is meaningless
 until the baselines are regenerated there (`benchmark.py ... --json benchmarks/baselines/baseline_*.json`).
 First run populates `~/.cache/quantforge/kernels` and `~/.cache/torch_extensions` (a few minutes, then ~5 s).
+
+## Where things are
+
+* Decode kernels: `python/quantforge/runtime/bir_decode.cu` (host code) and `runtime/bir/*.cuh` (kernels).
+* The C++/CUDA units of the extension are listed in `runtime/__init__.py`.
+* Environment variables: `ENVIRONMENT.md`.

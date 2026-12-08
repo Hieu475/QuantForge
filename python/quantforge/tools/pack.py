@@ -296,9 +296,10 @@ def cmd_ext(a) -> None:
     out = Path(a.out).resolve() / "ext" / ext_tag()
     out.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("TORCH_CUDA_ARCH_LIST", a.arch)
-    rt = Path(__file__).resolve().parents[1] / "runtime"
+    from ..runtime import ext_cflags, ext_sources
+
     with tempfile.TemporaryDirectory() as tmp:
-        cpp_extension.load(name="quantforge_rt", sources=[str(rt / "torch_runtime.cpp"), str(rt / "kfold_reduce.cu"), str(rt / "moe_kernels.cu"), str(rt / "act_quant.cu"), str(rt / "bir_decode.cu")], with_cuda=True,
+        cpp_extension.load(name="quantforge_rt", sources=ext_sources(), with_cuda=True, **ext_cflags(),
                            extra_include_paths=[f"{cuda}/include"], build_directory=tmp, verbose=False)
         shutil.copy2(Path(tmp) / "quantforge_rt.so", out / "quantforge_rt.so")
     print(f"{out / 'quantforge_rt.so'}  (TORCH_CUDA_ARCH_LIST={os.environ['TORCH_CUDA_ARCH_LIST']}, torch {torch.__version__}, CUDA toolkit {cuda})")

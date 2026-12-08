@@ -274,7 +274,7 @@ def collect_runtime() -> dict:
             if "->" in schema:                                          # torch op schemas, not pybind helpers
                 r["ops"].append(schema)
     r["sources"] = [{"name": p.name, "lines": sum(1 for _ in p.open(errors="replace")), "mtime": p.stat().st_mtime}
-                    for p in sorted((PKG / "runtime").glob("*")) if p.suffix in (".cu", ".cpp", ".h", ".cuh")]
+                    for p in sorted((PKG / "runtime").rglob("*")) if p.suffix in (".cu", ".cpp", ".h", ".cuh")]
     newest_src = max((s["mtime"] for s in r["sources"]), default=0)
     tv = _version("torch") or ""
     cu = re.search(r"\+cu(\d+)", tv)

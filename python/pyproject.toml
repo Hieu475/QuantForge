@@ -54,4 +54,4 @@ version = { attr = "quantforge.__version__" }
 
 [tool.setuptools.package-data]
 "quantforge" = ["PIPELINE.md", "kernel_pack/kernels/*.so", "kernel_pack/ext/*/*.so", "kernel_pack/*.json"]
-"quantforge.runtime" = ["*.c", "*.cpp", "*.cu"]
+"quantforge.runtime" = ["*.c", "*.cpp", "*.cu", "bir/*.cuh"]

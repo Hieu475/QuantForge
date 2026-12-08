@@ -444,10 +444,10 @@ def _load_cpp_runtime():
         if ext is None:
             from torch.utils import cpp_extension
 
-            rt = Path(__file__).resolve().parents[1] / "runtime"
-            src = rt / "torch_runtime.cpp"
+            from ..runtime import ext_cflags, ext_sources
+
             cuda = os.environ.get("CUDA_HOME", "/usr/local/cuda")
-            ext = cpp_extension.load(name="quantforge_rt", sources=[str(src), str(rt / "kfold_reduce.cu"), str(rt / "moe_kernels.cu"), str(rt / "act_quant.cu"), str(rt / "bir_decode.cu")], with_cuda=True,
+            ext = cpp_extension.load(name="quantforge_rt", sources=ext_sources(), with_cuda=True, **ext_cflags(),
                                      extra_include_paths=[f"{cuda}/include"], verbose=False)
 
         def builder(M, K, N, group_size, device_index, activation, overwrite, kind):

@@ -13,7 +13,7 @@ else
   PY=/home/user/miniconda3/envs/ai/bin/python
 fi
 [ -x $QUANTFORGE_BUILD_DIR/tools/quantforge-opt/quantforge-opt ] || { echo "DUNG: khong thay quantforge-opt"; exit 1; }
-[ -f python/quantforge/ops/bir.py ] && [ -f benchmarks/ops/bir_ab.py ] && grep -q bir_gemm_pf python/quantforge/runtime/bir_decode.cu && [ -f python/quantforge/planners/bir_plan.py ] || { echo "CODE CU: chay rsync tren laptop truoc"; exit 1; }
+[ -f python/quantforge/ops/bir.py ] && [ -f benchmarks/ops/bir_ab.py ] && grep -q bir_gemm_pf python/quantforge/runtime/bir/prefill.cuh && [ -f python/quantforge/planners/bir_plan.py ] || { echo "CODE CU: chay rsync tren laptop truoc"; exit 1; }
 $PY -c 'import torch, quantforge.ops.torch_ops as q; assert q.CPP_RUNTIME' || { echo "DUNG: loi moi truong"; exit 1; }
 while true; do
   GPU=$(nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits | awk -F', ' '$2<1000{print $1; exit}')
@@ -138,5 +138,13 @@ for i in 1 2 3; do
   run $O/probe_marlin_$i.txt '^RESULT' env QF_PROBE_GPU=$GPU $PY benchmarks/vllm/vllm_stall_probe.py $MODEL gptq_marlin || exit 1
 done
 awk '/^REP/ {c=FILENAME; sub(/.*probe_/,"",c); sub(/_[0-9]+.txt$/,"",c); split($5,t,"="); v=t[2]+0; k=c" "$3; n[k]++; if (!(k in lo)||v<lo[k]) lo[k]=v; if (v>hi[k]) hi[k]=v} END {for (k in n) print k, "n="n[k], "min="lo[k], "max="hi[k]}' $O/probe_*.txt | sort | tee $O/probe_summary.txt
+echo "== 12/12 Humming (kernel moi cua vLLM) so voi Marlin va mac dinh ($(date +%T))"
+HC=${HUMMING_CUDA_HOME:-/usr/local/cuda}      # neu loi header cuda/std: dat HUMMING_CUDA_HOME toi ban CUDA cung so chinh voi torch
+for i in 1 2; do
+  run $O/h12_humming_$i.txt '^RESULT' env QF_BACKEND=humming HUMMING_COMPILER=nvcc CUDA_HOME=$HC PATH=$HC/bin:$PATH $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL gptq 1,4,8,16,32,64 || { echo "Humming khong chay duoc, xem $O/h12_humming_$i.txt"; break; }
+  run $O/h12_marlin_$i.txt '^RESULT' $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL gptq_marlin 1,4,8,16,32,64 || break
+  run $O/h12_default_$i.txt '^RESULT' $PY benchmarks/vllm/vllm_batch_sweep.py $MODEL quantforge 1,4,8,16,32,64 || break
+done
+for f in $O/h12_*.txt; do echo "$(basename $f) $(grep -h ^RESULT $f)"; done
 echo XONG
 )

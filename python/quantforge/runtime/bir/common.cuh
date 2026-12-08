@@ -1,0 +1,114 @@
+// Part of bir_decode.cu, included inside its anonymous namespace: constants, PTX wrappers, dequantisation and the split-K epilogue shared by the kernels.
+#pragma once
+
+constexpr int G = 128;     // quantisation group = the K chunk of one pipeline step
+constexpr int WARPS = 2;   // 64 columns per warp
+constexpr int STAGES = 3;  // cp.async depth of the activations
+constexpr int PF = 4;      // B prefetch distance, in k16 steps
+constexpr int ROWS = 16;
+
+__device__ __forceinline__ void cp_async16(void *smem, const void *gmem, bool valid) {
+    uint32_t s = static_cast<uint32_t>(__cvta_generic_to_shared(smem));
+    int size = valid ? 16 : 0;       // 0 bytes read: the 16 destination bytes are zero
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(s), "l"(gmem), "r"(size));
+}
+__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
+template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
+
+__device__ __forceinline__ void ldsm4(uint32_t &r0, uint32_t &r1, uint32_t &r2, uint32_t &r3, const void *p) {
+    uint32_t s = static_cast<uint32_t>(__cvta_generic_to_shared(p));
+    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
+                              : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3) : "r"(s));
+}
+__device__ __forceinline__ void mma16816(float *c, const uint32_t *a, uint32_t b0, uint32_t b1) {
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+                              : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+                              : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+}
+__device__ __forceinline__ uint32_t hsub2u(uint32_t a, uint32_t b) {
+    uint32_t r; asm("sub.rn.f16x2 %0, %1, %2;" : "=r"(r) : "r"(a), "r"(b)); return r;
+}
+__device__ __forceinline__ uint32_t hadd2u(uint32_t a, uint32_t b) {
+    uint32_t r; asm("add.rn.f16x2 %0, %1, %2;" : "=r"(r) : "r"(a), "r"(b)); return r;
+}
+__device__ __forceinline__ uint32_t hmul2u(uint32_t a, uint32_t b) {
+    uint32_t r; asm("mul.rn.f16x2 %0, %1, %2;" : "=r"(r) : "r"(a), "r"(b)); return r;
+}
+// (q - z) * s of the two nibbles selected by 0x000F000F of (w >> sh): half2 (1024 + q0, 1024 + q1) - (1024 + z), times the scale
+__device__ __forceinline__ uint32_t dq(uint32_t w, int sh, uint32_t zt, uint32_t s2) {
+    uint32_t v = ((w >> sh) & 0x000F000Fu) | 0x64006400u;
+    return hmul2u(hsub2u(v, zt), s2);
+}
+
+// S > 1, after this block stored its partials: the last block of the column strip adds the S partials (+ bias) and writes y as f16. Not
+// inlined: inlined, it changes how the compiler schedules the main loop of the kernels (bir_gemm_sw, 1536x17920 warm: 27.4 us instead of 23.5).
+// COLS columns per block, PROWS rows per slice of `part`, NT threads.
+template <int COLS = 64 * WARPS, int PROWS = ROWS, int NT = WARPS * 32>
+__device__ __noinline__ void split_reduce(const float *__restrict__ part, unsigned *__restrict__ cnt, const __half *__restrict__ bias,
+                                             __half *__restrict__ y, int rows, int N) {
+    __shared__ unsigned last;
+    __threadfence();
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        unsigned old = atomicAdd(cnt + blockIdx.x, 1u);
+        last = (old == gridDim.y - 1);
+        if (last) cnt[blockIdx.x] = 0;                     // ready for the next call (the S - 1 others have already counted)
+    }
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    const int S = gridDim.y, c0 = blockIdx.x * COLS;
+    // four columns per thread (float4), the S loads of a group of four slices issued together: the latency of this tail is on the critical path
+    for (int i = threadIdx.x; i < rows * (COLS / 4); i += NT) {
+        const int m = i / (COLS / 4), col = c0 + (i % (COLS / 4)) * 4;
+        const float *src = part + static_cast<size_t>(m) * N + col;
+        const size_t sstride = static_cast<size_t>(PROWS) * N;
+        float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
+        int sl = 0;
+        for (; sl + 4 <= S; sl += 4) {
+            float4 p[4];
+#pragma unroll
+            for (int u = 0; u < 4; ++u) p[u] = __ldcg(reinterpret_cast<const float4 *>(src + (sl + u) * sstride));
+#pragma unroll
+            for (int u = 0; u < 4; ++u) { v.x += p[u].x; v.y += p[u].y; v.z += p[u].z; v.w += p[u].w; }
+        }
+        for (; sl < S; ++sl) {
+            float4 p = __ldcg(reinterpret_cast<const float4 *>(src + sl * sstride));
+            v.x += p.x; v.y += p.y; v.z += p.z; v.w += p.w;
+        }
+        if (bias != nullptr) {
+            v.x += __half2float(bias[col]); v.y += __half2float(bias[col + 1]); v.z += __half2float(bias[col + 2]); v.w += __half2float(bias[col + 3]);
+        }
+        __half2 *dst = reinterpret_cast<__half2 *>(y + static_cast<size_t>(m) * N + col);
+        dst[0] = __floats2half2_rn(v.x, v.y);
+        dst[1] = __floats2half2_rn(v.z, v.w);
+    }
+}
+
+// y = the sum over the K slices of acc (+ bias), f16; see bir_gemm.
+__device__ __forceinline__ void epilogue(float (&acc)[8][4], int nb, int lane, float *__restrict__ part, unsigned *__restrict__ cnt,
+                                         const __half *__restrict__ bias, __half *__restrict__ y, int rows, int N) {
+    const int row = lane / 4;
+    if (gridDim.y == 1) {
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            int col = nb * 64 + j * 8 + (lane % 4) * 2;
+            float b0 = 0.f, b1 = 0.f;
+            if (bias != nullptr) { b0 = __half2float(bias[col]); b1 = __half2float(bias[col + 1]); }
+            if (row < rows)
+                *reinterpret_cast<__half2 *>(y + static_cast<size_t>(row) * N + col) = __floats2half2_rn(acc[j][0] + b0, acc[j][1] + b1);
+            if (row + 8 < rows)
+                *reinterpret_cast<__half2 *>(y + static_cast<size_t>(row + 8) * N + col) = __floats2half2_rn(acc[j][2] + b0, acc[j][3] + b1);
+        }
+        return;
+    }
+    float *out = part + static_cast<size_t>(blockIdx.y) * ROWS * N;
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        int col = nb * 64 + j * 8 + (lane % 4) * 2;
+        if (row < rows) *reinterpret_cast<float2 *>(out + static_cast<size_t>(row) * N + col) = make_float2(acc[j][0], acc[j][1]);
+        if (row + 8 < rows) *reinterpret_cast<float2 *>(out + static_cast<size_t>(row + 8) * N + col) = make_float2(acc[j][2], acc[j][3]);
+    }
+    split_reduce<>(part, cnt, bias, y, rows, N);
+}
+
