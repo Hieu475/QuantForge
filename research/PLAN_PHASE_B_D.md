@@ -1,0 +1,267 @@
+# Kế hoạch chi tiết Giai đoạn B, C, D
+
+Tài liệu này mô tả từng hạng mục: nó là gì, làm như thế nào, kết quả kỳ vọng, cách thực hiện từng bước, và hướng phát triển tiếp theo.
+Số đo lấy từ RTX 4050 Laptop (sm_89, 20 SM), ngày 2026-12-09, trừ khi ghi khác. Mọi con số "kỳ vọng" là **giả thuyết cần kiểm chứng**, không phải kết quả đã đạt.
+
+## 0. Hiện trạng làm nền (đã đo)
+
+| Workload | BIR so với Marlin | Ghi chú |
+|---|---|---|
+| Decode M=1–8 (`bir_gemm_sw`) | ≈ 1,0× | Gần trần đọc weight (~183 GB/s) |
+| Decode M=16 (`bir_gemm_mk`) | 0,98–1,01× | |
+| Decode M=32 | 0,90–0,92× | |
+| Decode M=48–64 | 0,61–0,76× | 225 register/thread, 2 block/SM, tensor pipe ~51 % |
+| Prefill M=512–2048 (`bir_gemm_pf`) | 0,78–0,88× | 4096² M=2048: Marlin 1534 µs, BIR 1777 µs (~45 TFLOPS) |
+
+Đã thử và **không có lợi** (đừng lặp lại): 2 hoặc 8 warp cho `bir_gemm_mk`; gom reduction vào một cặp barrier (trung tính); tile prefill 128×128, 96×128, 64×256; Huffman decode (chậm 3,6–4,3×).
+
+Kết luận định hướng: decode nhỏ đã sát giới hạn phần cứng. Hai khoảng cách còn lại (M=48–64 và prefill) đều là bài toán **hiệu suất Tensor Core + áp lực register**, không phải băng thông bộ nhớ.
+
+Quy tắc chung cho mọi hạng mục (bắt buộc trước khi đưa vào mặc định):
+1. Đúng kết quả so với tham chiếu (sai số tương đối < 5e-3 như `bir_ab.py`).
+2. Chạy được với nhiều stream đồng thời và trong CUDA graph (đã từng gặp race counter split-K và lỗi counter khởi tạo trong capture).
+3. `benchmarks/vllm/vllm_greedy_check.py` (mặc định so với `QUANTFORGE_BIR=0`) phải khớp.
+4. Đo cold L2 (flush bằng đọc) và warm L2; discard lần đo đầu; A/A check trước A/B; xen kẽ các phía.
+5. Mặc định chỉ đổi khi thắng ổn định trên ≥ 2 GPU hoặc có planner tự chọn theo GPU.
+
+---
+
+# GIAI ĐOẠN B — Prefill execution engine
+
+Mục tiêu: `bir_gemm_pf` từ 0,78–0,88× lên ≥ 0,95× Marlin ở M ≥ 512.
+
+## B1. Đo nguyên nhân trước khi viết lại (profiling prefill)
+
+**Là gì:** thu thập số liệu để biết kernel prefill mất thời gian ở đâu, thay vì đoán.
+
+**Làm như thế nào:**
+```
+ncu --set full -k regex:bir_gemm_pf --launch-skip 2 --launch-count 1 \
+    python <script gọi ops.bir_decode(act, w, K, N, cfg, None, 4)>
+```
+Các metric cần: `sm__pipe_tensor_op_hmma_cycles_active`, `smsp__inst_executed_pipe_lsu`, các stall (`barrier`, `mio_throttle`, `short_scoreboard`, `math_pipe_throttle`, `long_scoreboard`), register/thread, spill (local memory), shared-memory bank conflict (`l1tex__data_bank_conflicts_pipe_lsu_mem_shared`), occupancy thực.
+So sánh cạnh Marlin (`-k regex:Marlin`) cùng shape.
+
+**Kết quả mong muốn:** bảng "tỉ lệ thời gian": MMA / dequant ALU / load shared / chờ barrier / chờ global. Quyết định B2–B4 dựa vào bảng này.
+
+**Thực hiện:** viết `benchmarks/ops/pf_profile.py` (đã có mẫu script ở phiên này: `mk_one.py` dạng gọi 1 kernel sau warm-up), chạy cho 3 shape × M ∈ {512, 2048}.
+
+**Hướng tiếp:** nếu tensor pipe < 70 % mà stall lớn là `mio_throttle`/bank conflict → ưu tiên B2 (ldmatrix). Nếu stall là `barrier` → B3. Nếu là wave quantization (grid không chia đều SM) → B4.
+
+## B2. `ldmatrix` thay cho LDS 8 byte, và sắp xếp lại bố cục activation
+
+**Là gì:** hiện mỗi thread đọc A-fragment bằng hai lệnh `ld.shared.v2` (8 byte). `ldmatrix.x4` nạp cả fragment 16×16 trong một lệnh cho cả warp, giảm số lệnh LSU và dễ tránh bank conflict. Marlin dùng ldmatrix.
+
+**Làm như thế nào:** bố cục shared hiện tại hoán vị K để mỗi thread đọc liền 8 byte (`mk_off`). Với ldmatrix cần bố cục chuẩn: hàng 16 byte xoay (XOR swizzle) để 8 địa chỉ hàng của mỗi pha ldmatrix rơi vào 8 nhóm bank khác nhau. Vì weight đã được hoán vị K khi repack (variant 1), phải hoán vị K tương ứng khi **ghi** activation vào shared (cp.async 16 byte thay vì 8 byte), để fragment sau ldmatrix khớp thứ tự K của weight.
+
+**Kết quả mong muốn:** giảm 2× lệnh load shared mỗi mma; tăng tensor pipe active vài điểm phần trăm. Kỳ vọng thận trọng: +3–6 % thông lượng prefill.
+
+**Thực hiện (từng bước):**
+1. Prototype độc lập trong `benchmarks/proto/` (như `bir_m64.cu`) với kernel tile 64×128, so ldmatrix với LDS.64 trên cùng weight.
+2. Kiểm tra đúng bằng so sánh với kernel cũ (bit-exact vì cùng phép tính fp16, khác thứ tự đọc).
+3. Nếu thắng: đưa vào `prefill.cuh` rồi `medium.cuh` (cùng dùng `mk_off`), giữ kernel cũ làm variant để A/B.
+
+**Hướng tiếp:** áp dụng cho `bir_gemm_mk` (có thể giảm stall `mio_throttle`), và là tiền đề của B3 (producer ghi shared theo layout ldmatrix).
+
+## B3. Software pipeline sâu hơn và warp specialization
+
+**Là gì:** tách warp thành *producer* (cp.async activation, có thể cả nạp weight) và *consumer* (dequant + mma), để việc nạp tile kế tiếp chồng lấp hoàn toàn với tính toán tile hiện tại; giảm `__syncthreads` toàn block bằng barrier theo stage (`mbarrier` trên sm_80+ hoặc `cp.async.wait_group` + named barrier `bar.sync id, count`).
+
+**Làm như thế nào:**
+- Hiện tại mọi warp vừa cp.async vừa tính, và có một `__syncthreads` mỗi chunk 128-K. Dequant (ALU) và mma (tensor pipe) của cùng warp chạy tuần tự trong chuỗi lệnh; scheduler phải xen kẽ giữa các warp để che.
+- Thiết kế mới: 1 warp producer + 4 warp consumer (hoặc 8). Named barrier `full[stage]`/`empty[stage]`. Producer chờ `empty`, issue cp.async, `cp.async.mbarrier.arrive`. Consumer chờ `full`, tính, `arrive` vào `empty`.
+- Thêm **dequant trước một bước** (software pipelining ở mức lệnh): dequant fragment k+1 trong khi mma fragment k đang chạy. Cần thêm register cho `bf[8][2]` thứ hai (16 register); phải kiểm tra không spill.
+
+**Kết quả mong muốn:** tensor pipe từ ~50 % lên 65–75 % ở prefill; kỳ vọng thận trọng +5–10 % nhưng **rủi ro cao** (producer warp tốn register/slot; trên sm_89 không có TMA/wgmma nên lợi ích warp specialization nhỏ hơn Hopper).
+
+**Thực hiện:**
+1. Bắt đầu từ phần rẻ nhất: dequant trước một bước (không cần producer) — thử trên `prefill.cuh`, đo register và tensor pipe.
+2. Thay `__syncthreads` bằng `cp.async.wait_group` + `bar.sync` theo stage; đo stall `barrier`.
+3. Chỉ nếu 1–2 chưa đủ mới làm producer/consumer đầy đủ.
+4. Mỗi bước là một variant riêng có A/B; dừng khi không còn thắng.
+
+**Hướng tiếp:** nếu thành công trên sm_89, cùng cấu trúc producer/consumer ánh xạ tự nhiên sang Hopper (TMA + mbarrier + wgmma) ở Giai đoạn C.
+
+## B4. Stream-K / persistent CTA và xử lý đuôi wave
+
+**Là gì:** khi số tile không chia hết số "slot" resident, wave cuối nhiều SM nhàn rỗi (ví dụ M=512 chỉ 128 CTA trên ~60 slot → 3 wave, wave cuối ~8 CTA lấp 2/3). *Persistent CTA*: chỉ phóng đúng #SM × (block/SM) CTA, mỗi CTA lấy việc theo vòng lặp. *Stream-K*: chia theo miền K để mọi CTA có lượng MAC bằng nhau, tile dư được nhiều CTA cùng làm và cộng partial.
+
+**Làm như thế nào:**
+- Persistent: tile counter toàn cục (`atomicAdd`, reset an toàn cho CUDA graph theo cơ chế counter per-(device, stream) đã có ở `counters()`), CTA lặp đến hết tile. Lợi ích chính: bỏ chi phí khởi chạy block và cho phép xếp tile theo thứ tự tăng L2 reuse (swizzle tile theo nhóm cột).
+- Stream-K: tổng công việc = tiles × (K/128) chunk; chia đều cho G CTA; CTA ghi partial của tile biên vào workspace f32, CTA cuối của tile cộng (như `split_reduce` hiện có).
+
+**Kết quả mong muốn:** giảm chênh lệch theo M (kernel hiện bậc thang theo số wave); kỳ vọng +3–8 % tại các M có đuôi wave lớn (ví dụ M=512 trên 20 SM), ít đổi ở M lớn. GPU nhiều SM (3090: 82) lợi nhiều hơn hoặc ít hơn cần đo.
+
+**Thực hiện:**
+1. Trước hết **đo mức lãng phí**: với mỗi (M, N, tile) tính `ceil(tiles / slots)` và hiệu suất wave; chỉ làm nếu hiệu suất wave < 85 % ở các shape thực (Qwen 1.5B/7B).
+2. Bản rẻ nhất: swizzle thứ tự tile + chọn tile theo planner (B5) để giảm đuôi, chưa cần Stream-K.
+3. Persistent với counter; sau đó Stream-K cho tile biên.
+4. Kiểm tra bắt buộc: đa stream, CUDA graph, tính xác định (Stream-K cộng theo thứ tự cố định để kết quả bit-giống giữa các lần chạy).
+
+**Hướng tiếp:** cùng cơ chế dùng cho `bir_gemm_mk` ở N lớn/M nhỏ (thay split-K counter hiện tại).
+
+## B5. Planner prefill theo shape (`planners/bir_prefill_plan.py`)
+
+**Là gì:** hiện chọn tile bằng ngưỡng cứng (M ≥ 2048 → 128×256, ngược lại 64×128) và cạnh tranh với kernel biên dịch `w4a16` (ở nhiều shape lớn `w4a16` nhanh hơn `bir_gemm_pf`, ví dụ 4096×12288 M=1024: 2848 so với 2910 µs). Planner nên chọn *giữa các kernel* và tile, theo GPU + shape.
+
+**Làm như thế nào:** theo khung `bir_plan.py`: đo lúc cài weight, lưu cache khoá `(gpu, K, N, bucket M, version)`, candidate = {pf 64×128, pf 128×256, compiled w4a16, Marlin-like nếu có}, đo xen kẽ, warm-up, chọn theo median, loại candidate spill register. Bucket M: 256/512/1024/2048/4096.
+
+**Kết quả mong muốn:** không thua kernel tốt nhất sẵn có ở bất kỳ shape nào (sàn hiệu năng), cải thiện ~3–10 % ở các shape đang chọn nhầm. Chi phí: thời gian khởi động tăng (đo 1 lần, cache).
+
+**Thực hiện:** (1) thêm op `bir_prefill_plan` giống `bir_mk_plan`; (2) test: planner không chọn candidate sai kết quả; (3) kiểm tra cache bất biến khi đổi phiên bản kernel (`_KEY_VERSION`).
+
+**Hướng tiếp:** mở rộng không gian ứng viên khi B2–B4 tạo ra biến thể mới (mỗi biến thể = một candidate, không cần sửa ngưỡng).
+
+**Thứ tự đề xuất Giai đoạn B:** B1 → B5 (rẻ, chắc chắn có lợi) → B2 → B4 → B3.
+
+---
+
+# GIAI ĐOẠN C — Hợp nhất BIR vào compiler MLIR
+
+Mục tiêu dài hạn: compiler tự sinh dataflow register-B thay vì phải viết tay CUDA cho từng biến thể. **Không bắt đầu trước khi B2–B3 cho thấy dataflow nào thắng**, vì compiler chỉ nên mã hoá thứ đã được chứng minh.
+
+Cấu trúc hiện có: `lib/Transforms/RegisterLayoutAwareUnpack.cpp` (unpack INT4 theo layout fragment), `lib/Transforms/EmitWgmmaPass.cpp` (backend wgmma ban đầu), pipeline `quantforge-opt --quantforge-gpu-pipeline` (xem `python/quantforge/PIPELINE.md`).
+
+## C1. Mô hình hoá register fragment trong IR
+
+**Là gì:** thêm khái niệm "fragment nằm trong register" vào dialect `quantforge` thay vì xem mọi toán hạng là tensor/memref. Các op đề xuất (tên là **đề xuất**, chưa tồn tại): `qf.layout` (mô tả hoán vị trong global/register), `qf.unpack` (INT4 → các word), `qf.dequant` (scale/zero), `qf.register_fragment` (kiểu fragment mma), `qf.mma`, `qf.pipeline` (stage, prefetch), `qf.reduce` (chiến lược reduce: shared, shuffle, split-K).
+
+**Làm như thế nào:**
+1. Đọc kỹ `include/QuantForge/Dialect/*` và `RegisterLayoutAwareUnpack.cpp` để xem phần nào đã biểu diễn layout.
+2. Định nghĩa một *attribute* layout (`#qf.frag_layout<mma16816_b, k_perm=...>`) trước, chưa thêm op. Layout attribute đủ để pass hiện có ghi lại "weight đã hoán vị K như bir_repack variant 1".
+3. Thêm kiểu fragment và các op ở mức tối thiểu, mỗi op có verifier và test `lit` (FileCheck-18).
+
+**Kết quả mong muốn:** IR của một GEMM W4A16 mô tả được toàn bộ dataflow của `bir_gemm_sw` (decode) mà chưa cần sinh code mới.
+
+**Hướng tiếp:** C2.
+
+## C2. Pass sinh kernel register-B (decode) từ IR
+
+**Là gì:** lowering từ IR trên sang `gpu`/`nvvm` để sinh kernel tương đương `bir_gemm_sw` (M ≤ 8) — mục tiêu nhỏ nhất, vì kernel này đã gần trần phần cứng nên dễ kiểm chứng "compiler = tay".
+
+**Làm như thế nào:** tái dùng `RegisterLayoutAwareUnpack`; thêm pass chọn *operand swap* (weight vào A, activation vào B khi M ≤ 8); lowering `qf.mma` → `nvvm.mma.sync` (m16n8k16); unroll K và prefetch bằng thanh ghi vòng (`bring[PF]` trong CUDA tay).
+
+**Kết quả mong muốn:** kernel sinh ra đạt ≥ 95 % thời gian của `bir_gemm_sw` ở M=1–8 (đo bằng `bir_ab.py` thêm một "side" compiler). Nếu thấp hơn, đối chiếu SASS bằng `cuobjdump`/ncu `sass__inst_executed_per_opcode` để tìm lệnh thừa (đã từng thấy: index constant opaque tạo `div.u64`, FMA bị LLVM18 NVPTX miscompile khi sink constant — xem memory/workflow).
+
+**Thực hiện:** từng bước nhỏ, mỗi bước có lit test + E2E (`test/E2E`), sau đó A/B cùng benchmark. Lưu ý các giới hạn LLVM 18 (không có `scf.forall`→`gpu.launch`, `gpu-to-llvm` chỉ lower `gpu.alloc` async, `vector.from_elements` không tồn tại).
+
+**Hướng tiếp:** C3.
+
+## C3. Kernel medium/prefill sinh từ compiler
+
+**Là gì:** mở rộng C2 cho in-block K split (medium) và tile lớn có pipeline nhiều stage (prefill).
+
+**Làm như thế nào:** `qf.pipeline` mô tả số stage và nơi đặt barrier; `qf.reduce` chọn shared-memory reduce hoặc split-K counter; planner (B5/`bir_plan.py`) truyền tham số (warp, tile, prefetch, split) thành **attribute** của op để một IR sinh ra nhiều biến thể.
+
+**Kết quả mong muốn:** loại bỏ việc duy trì tay `medium.cuh`/`prefill.cuh` song song với compiler: một nguồn, nhiều cấu hình. Chấp nhận được nếu chậm hơn tay tối đa ~3 %.
+
+**Thực hiện:** chỉ chuyển một kernel khi bản compiler *bằng hoặc hơn* bản tay trên bộ shape chuẩn; giữ bản tay làm fallback đến khi hai bản tương đương trong ≥ 2 release.
+
+**Hướng tiếp:** C4.
+
+## C4. Backend Hopper (wgmma + TMA)
+
+**Là gì:** cùng IR, backend khác cho sm_90: `wgmma.mma_async` thay `mma.sync`, TMA thay `cp.async`, `mbarrier` thay barrier.
+
+**Hiện trạng:** `EmitWgmmaPass.cpp` đã sinh `wgmma.m64n64k16`, kiểm tra layout bằng ptxas và CUTLASS/CuTe, có chế độ `emulate`; **chưa từng chạy trên GPU Hopper thật**, chưa tích hợp planner/vLLM, chưa có TMA.
+
+**Làm như thế nào / thực hiện:**
+1. Khi có GPU sm_90 (H100/H200 thuê theo giờ): chạy `test/E2E/test_wgmma.py` (đang skip) để xác nhận lệnh thật cho đúng kết quả.
+2. Thêm TMA descriptor + mbarrier và pipeline 3–4 stage.
+3. Tích hợp vào planner (chọn backend theo `sm`).
+4. Đo với cuBLAS/CUTLASS W4A16 và Marlin trên H100.
+
+**Kết quả mong muốn:** đạt tỉ lệ đỉnh tensor core Hopper hợp lý; mốc đầu: đúng kết quả + ≥ tốc độ backend mma.sync chạy trên cùng máy.
+
+**Hướng tiếp:** không ưu tiên nếu mục tiêu là RTX 4050/3090 (không chạy được wgmma).
+
+---
+
+# GIAI ĐOẠN D — Mở rộng thuật toán
+
+## D1. W4A8 ở batch cao
+
+**Là gì:** weight INT4, activation INT8, dùng INT8 Tensor Core (throughput gấp đôi fp16). Đã có đường chạy; trên RTX 4050 Qwen2.5-1.5B W4A8 đạt 1,01 / 1,11 / 1,16× Marlin ở 128 / 192 / 256 request.
+
+**Làm như thế nào (cải thiện tiếp):**
+1. Quantize activation trong kernel (per-token scale) thay vì op riêng, giảm một lượt đọc/ghi bộ nhớ.
+2. Hadamard rotation cho activation/weight để giảm outlier: PPL Qwen2.5-1.5B 13,949 → 13,395 nhưng **làm xấu Llama-3.2-3B** → cần cơ chế *bật theo model* (đo PPL trước, chỉ bật khi không tệ hơn ngưỡng).
+3. Tích hợp ldmatrix/pipeline của B2–B3 vào kernel INT8.
+
+**Kết quả mong muốn:** giữ lợi thế ≥ 1,1× Marlin ở concurrency cao với PPL tăng ≤ 2 % so với W4A16 cùng calibration.
+
+**Thực hiện:** `w4a8_op.py`, `benchmarks/ops/w4a8_gemm.py`; bộ đánh giá: PPL Wikitext-2, output agreement với W4A16 trên prompt cố định, tokens/s ở 64–256 request; thêm bảng theo model (Qwen 1.5B/7B, Llama 3B/8B).
+
+**Hướng tiếp:** gắn rotation vào bước quantize offline (không tốn thời gian chạy) nếu rotation có thể hợp nhất vào weight của lớp trước.
+
+## D2. Mixed-bit (3-bit/4-bit theo layer) có kernel đóng gói thật
+
+**Là gì:** `research/gptq_bits.py` mới dùng *fake-quant*: PPL toàn 4-bit 12,463; gate/up 3-bit (3,412 bit trung bình) 13,370; QKV/O 3-bit (3,882) 12,977; toàn 3-bit (3,0) 14,476. Chưa có kernel nên chưa biết tokens/s.
+
+**Làm như thế nào:**
+1. **Định dạng đóng gói:** 3-bit không chia hết byte; phương án thực dụng: 10 giá trị 3-bit trong 32 bit (2 bit đệm), hoặc 8 giá trị trong 24 bit (3 byte) nạp qua 3 word cho 32 giá trị. Chọn theo chi phí unpack (đã biết: decode bị giới hạn bởi số lệnh/weight, nên unpack 3-bit phải ≤ ~1,3× lệnh của 4-bit).
+2. Mỗi layer ghi `bits` vào metadata; planner/op chọn kernel theo `bits` (tham số truyền qua shape tensor, nhớ rằng vLLM trace một lần cho mọi batch).
+3. Kernel: biến thể `bir_gemm_sw` với unpack 3-bit; scale/zero giữ nguyên.
+
+**Kết quả mong muốn:** tốc độ decode tỉ lệ theo bit trung bình (decode bị chặn bởi đọc weight): 3,4 bit → khoảng +15–17 % tokens/s so với 4-bit nếu unpack không tốn thêm lệnh; PPL +0,9 như bảng trên. **Nếu unpack 3-bit tốn lệnh làm mất lợi ích băng thông, kết quả có thể là hoà hoặc thua** — cần prototype trước.
+
+**Thực hiện:** (1) prototype kernel 1 layer, đo GB/s và lệnh/weight; (2) nếu ≥ 1,1× thì mới làm repack + quantizer; (3) end-to-end vLLM + PPL thật (không phải fake-quant).
+
+**Hướng tiếp:** thuật toán chọn layer nào hạ bit (Hessian-based sensitivity) thay vì thử tay từng nhóm.
+
+## D3. Structured sparsity (2:4) — nhánh nghiên cứu riêng
+
+**Là gì:** Ampere trở lên có `mma.sp` (sparse tensor core) cho ma trận 2:4, về lý thuyết 2× throughput mma và giảm một nửa dữ liệu weight (kèm metadata chỉ số).
+
+**Làm như thế nào:** (1) prune 2:4 + tinh chỉnh/GPTQ có mặt nạ; (2) định dạng: 2 giá trị INT4 mỗi 4 phần tử + 2 bit chỉ số mỗi giá trị; (3) kernel dùng `mma.sp.sync.aligned.m16n8k32`.
+
+**Kết quả mong muốn:** chỉ có ý nghĩa cho prefill/batch lớn (compute-bound); với decode, tiết kiệm băng thông ~ nhưng metadata ăn bớt. Rủi ro chất lượng lớn: 2:4 trên LLM thường tăng PPL đáng kể nếu không tinh chỉnh.
+
+**Thực hiện:** thí nghiệm nhỏ trước: prune 2:4 một model nhỏ, đo PPL; nếu PPL tăng > ~10 % thì dừng. Kernel chỉ làm sau khi chất lượng chấp nhận được.
+
+**Hướng tiếp:** kết hợp với W4A8 (INT8 sparse mma) nếu chất lượng cho phép.
+
+## D4. Không làm: entropy coding (Huffman)
+
+Đã đo chậm hơn 3,6–4,3× so với unpack INT4 trực tiếp vì ngân sách lệnh của decode. Chỉ xem lại nếu có phương án giải nén theo bảng tra *không rẽ nhánh* và thu băng thông đáng kể (> 1,3×) — hiện không có bằng chứng.
+
+---
+
+# Hạng mục chéo: xác minh benchmark và so sánh Humming
+
+Làm **trước** các tối ưu lớn, vì nó quyết định mục tiêu.
+
+1. **Xác nhận kernel thực sự chạy trong vLLM:** `nsys profile` chạy `benchmarks/vllm/...`; liệt kê kernel theo tổng thời gian: có `bir_gemm_sw`, `bir_gemm_mk`, `w4a16_gemm`, hay `Marlin`? Log "Using MarlinLinearKernel for AutoGPTQLinearMethod" chưa đủ để kết luận.
+2. **Chuẩn hoá so sánh Humming:** cùng model, `max_model_len`, `gpu_memory_utilization`, KV-cache, CUDA graph, độ dài prompt, số request. Số hiện có (64 request: QuantForge ≈ 4831, Humming ≈ 5610 tok/s) dùng cấu hình khác nhau, không kết luận được "chậm hơn 16 %".
+3. **Metric bắt buộc:** latency kernel p50/p95/p99; TTFT, TPOT, tokens/s; tensor active, issue active; DRAM, L2 hit; occupancy; register, shared, spill; stall barrier/long scoreboard; PPL, output agreement.
+4. **Shape bắt buộc:** M ∈ {1,4,8,16}, {24,32,48,64}, {96,128,192,256}, {512,1024,2048}; lớp QKV, O, gate-up, down; cold và warm L2; kernel-level và vLLM end-to-end.
+
+---
+
+# Thứ tự thực hiện đề xuất
+
+| # | Việc | Rủi ro | Giá trị kỳ vọng | Phụ thuộc |
+|---|---|---|---|---|
+| 1 | Xác minh benchmark (nsys, chuẩn hoá Humming) | thấp | quyết định mục tiêu | — |
+| 2 | B1 profiling prefill | thấp | chọn hướng B2–B4 | — |
+| 3 | B5 planner prefill | thấp | sàn hiệu năng, +3–10 % một số shape | B1 |
+| 4 | B2 ldmatrix (prefill rồi medium) | trung bình | +3–6 %, giảm stall mio | B1 |
+| 5 | B4 persistent/Stream-K (sau khi đo wave) | trung bình | +3–8 % ở M có đuôi wave | B1 |
+| 6 | B3 pipeline sâu/warp specialization | cao | +5–10 % (không chắc) | B2 |
+| 7 | D1 W4A8 hoàn thiện | trung bình | lợi thế ở concurrency cao | B2–B3 (tuỳ chọn) |
+| 8 | D2 mixed-bit: prototype kernel 3-bit | trung bình | +15 % decode nếu unpack rẻ | — |
+| 9 | C1–C3 hợp nhất compiler | cao, dài hạn | một nguồn kernel | kết quả B |
+| 10 | C4 Hopper | cần phần cứng | ngoài mục tiêu 4050/3090 | GPU sm_90 |
+| 11 | D3 sparsity | cao | nghiên cứu | thử chất lượng trước |
+
+Nguyên tắc dừng: mỗi hạng mục có *cổng quyết định* (con số cần đạt trong prototype) trước khi đầu tư tiếp; nếu không đạt thì ghi kết quả âm vào CHANGELOG/memory và chuyển sang hạng mục sau.
+
+---
+
+# Cập nhật kết quả đo (2026-12-10)
+
+- **Hạng mục chéo (xác minh vLLM): xong.** nsys xác nhận ở 64 request GEMM lượng tử là `bir_gemm_mk` (38 %), `bir_gemm_pf` (25 %), không có kernel Marlin nào chạy dù log in "MarlinLinearKernel". Cùng phiên, Qwen2.5-1.5B GPTQ-Int4: QuantForge / Marlin = 1,00 / 0,98 / 0,98 / 0,87 ở 1 / 16 / 32 / 64 request. Chi tiết: `benchmarks/results/rtx4050_verify/README.md`. Humming không chạy được trong môi trường này.
+- **B1 (profiling) làm cho cả medium và prefill.** `bir_gemm_mk` 64 hàng: 6,0M lệnh, trong đó 40 % vòng lặp là tính địa chỉ `cp.async`; issue chỉ 30 %, tensor pipe 52 %, 8 warp/SM. Đã sửa (con trỏ tăng dần, `cp.async` có predicate): -21 % lệnh, vLLM 64 request 4980 → ~5140 tok/s (0,87 → 0,90 Marlin). Prefill: cùng sửa, +3–8 % ở nhiều shape.
+- **B2 (ldmatrix) đã được thí nghiệm chặn trên: không đáng.** Thay hai `LDS.64` + 4 `MOV` bằng một `LDS.128` (kết quả sai, chỉ đo giờ) chỉ nhanh hơn 2–4 % ở tile 128×256 và chậm hơn ở tile 64×128. Marlin dùng ít lệnh hơn 30 % và chạy persistent 1 block/SM (tensor pipe 87 % so với 77 %), nhưng giảm lệnh một mình không đủ.
+- **Còn lại để thu hẹp khoảng cách prefill:** persistent/Stream-K (B4) và software pipelining (B3) vẫn chưa thử; đo ncu cho thấy `math_pipe_throttle` 48 % (tensor pipe bận) và `wait` 21 %, tương tự Marlin, nên khác biệt nằm ở khoảng trống tensor pipe giữa các chunk (barrier, 1 block/SM).
+- **Medium, biến thể NH=2 (32 cột/warp, 16 warp/SM):** thắng 6–8 % ở 33–48 hàng trên 4096², hòa/thua ở shape khác. Giữ làm variant 8 để planner thử sau, không bật mặc định.
