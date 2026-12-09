@@ -40,16 +40,20 @@ bir_gemm_pf(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
 #pragma unroll
             for (int e = 0; e < 4; ++e) acc[i][j][e] = 0.f;
 
-    // as bir_gemm_mk: thread (w, lane) copies 8-byte piece `lane` of rows w, w + NW, ... (row & 3 == w & 3 for all of them)
+    // as bir_gemm_mk: thread (w, lane) copies 8-byte piece `lane` of rows w, w + NW, ... (row & 3 == w & 3 for all of them); one pointer step
+    // per row, rows past `brows` are skipped (stale smem rows only feed output rows that are not written)
     const int st_off = mk_off(w, 4 * (lane / 16) + lane % 4, (lane / 4) % 4);
+    const int st_valid = brows > w ? (brows - w + NW - 1) / NW : 0;
     const __half *st_src = A + static_cast<size_t>(row0 + w) * K + 4 * lane;
+    const uint32_t smem_u32 = static_cast<uint32_t>(__cvta_generic_to_shared(smem));
+    const size_t st_step = static_cast<size_t>(NW) * K;
     auto stage_A = [&](int chunk, int buf) {
-        uint8_t *dst = smem + buf * STAGE_BYTES + w * (G * 2) + st_off;
+        const uint32_t dst = smem_u32 + buf * STAGE_BYTES + w * (G * 2) + st_off;
         const __half *src = st_src + chunk * G;
 #pragma unroll
         for (int r = 0; r < BM / NW; ++r) {
-            const bool ok = w + NW * r < brows;
-            cp_async8(dst + r * NW * (G * 2), ok ? src + static_cast<size_t>(NW * r) * K : A, ok);
+            cp_async8_if(dst + r * NW * (G * 2), src, r < st_valid);
+            src += st_step;
         }
     };
 #pragma unroll
