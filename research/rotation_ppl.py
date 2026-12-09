@@ -6,7 +6,9 @@ Fake quantisation in torch (no kernels): every Linear of the decoder layers gets
 input. With ``rot`` both are first rotated by the same orthonormal block-diagonal Hadamard H (x -> xH, W -> WH, the product is unchanged in exact arithmetic).
 Perplexity on wikitext-2 test, non-overlapping windows (same text as benchmarks/vllm_ppl.py).
 """
-import argparse, math, warnings
+import argparse
+import math
+import warnings
 import torch
 warnings.filterwarnings("ignore")
 
@@ -37,7 +39,8 @@ def quant_w(W, G=128, bits=4):                     # [N, K] -> fake-quantised [N
             best, best_e = dq, e
         else:
             better = e < best_e
-            best = torch.where(better, dq, best); best_e = torch.minimum(e, best_e)
+            best = torch.where(better, dq, best)
+            best_e = torch.minimum(e, best_e)
     return best.reshape(N, K)
 
 
@@ -50,7 +53,8 @@ def quant_w_real(W):                                  # the weight the W4A8 kern
     from quantforge import quant
     out = []
     for r in range(0, W.shape[0], 1024):
-        G = int(__import__("os").environ.get("QF_GROUP", "128")); p8, gs, zp, sw = quant.w4a8_quantize(W[r:r + 1024].float(), G, CHCLIPS)
+        G = int(__import__("os").environ.get("QF_GROUP", "128"))
+        p8, gs, zp, sw = quant.w4a8_quantize(W[r:r + 1024].float(), G, CHCLIPS)
         out.append(quant.w4a8_dequantize(p8, gs, zp, sw, G))
     return torch.cat(out)
 
@@ -84,8 +88,11 @@ class QLinear(torch.nn.Module):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("model"); ap.add_argument("--block", type=int, default=128); ap.add_argument("--windows", type=int, default=40)
-    ap.add_argument("--len", type=int, default=512); ap.add_argument("--variants", default="fp16,w4,w4a8,rot-w4,rot-w4a8,rot-a8")
+    ap.add_argument("model")
+    ap.add_argument("--block", type=int, default=128)
+    ap.add_argument("--windows", type=int, default=40)
+    ap.add_argument("--len", type=int, default=512)
+    ap.add_argument("--variants", default="fp16,w4,w4a8,rot-w4,rot-w4a8,rot-a8")
     ap.add_argument("--chclip", default="", help="use the real W4A8 quantiser with these per-channel clip ratios (e.g. 1.0 or 1.0,0.95,0.9)")
     ap.add_argument("--clip", default="1.0", help="comma separated clip ratios searched per group (e.g. 1.0,0.95,0.9,0.85,0.8)")
     a = ap.parse_args()
@@ -118,9 +125,11 @@ def main():
             for w in wins:
                 t = torch.tensor([w], device="cuda")
                 lg = m(t).logits[0, :-1].float()
-                nll += torch.nn.functional.cross_entropy(lg, t[0, 1:], reduction="sum").item(); n += len(w) - 1
+                nll += torch.nn.functional.cross_entropy(lg, t[0, 1:], reduction="sum").item()
+                n += len(w) - 1
         print(f"PPL {v:10s} {math.exp(nll / n):.3f}", flush=True)
-        del m; torch.cuda.empty_cache()
+        del m
+        torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":

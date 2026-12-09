@@ -1,0 +1,19 @@
+== --bits 4
+PPL gptq bits=4 lo=0:@0-999 mean_bits=4.000 rotate=False a8=False clip=True: 12.463
+200.81 s
+== --bits 3
+PPL gptq bits=3 lo=0:@0-999 mean_bits=3.000 rotate=False a8=False clip=True: 14.476
+206.32 s
+== --bits 4 --lo-bits 3 --lo-names down_proj
+PPL gptq bits=4 lo=3:down_proj@0-999 mean_bits=3.706 rotate=False a8=False clip=True: 13.188
+208.32 s
+== --bits 4 --lo-bits 3 --lo-names gate_proj,up_proj
+PPL gptq bits=4 lo=3:gate_proj,up_proj@0-999 mean_bits=3.412 rotate=False a8=False clip=True: 13.370
+211.76 s
+== --bits 4 --lo-bits 3 --lo-names gate_proj,up_proj,down_proj
+PPL gptq bits=4 lo=3:gate_proj,up_proj,down_proj@0-999 mean_bits=3.118 rotate=False a8=False clip=True: 13.941
+211.24 s
+== --bits 4 --lo-bits 3 --lo-names q_proj,k_proj,v_proj,o_proj
+PPL gptq bits=4 lo=3:q_proj,k_proj,v_proj,o_proj@0-999 mean_bits=3.882 rotate=False a8=False clip=True: 12.977
+212.80 s
+MIX-DONE
