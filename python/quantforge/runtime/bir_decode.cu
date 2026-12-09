@@ -80,7 +80,7 @@ void launch_pf(const __half *xa, const uint4 *bp, const uint4 *sp, const uint2 *
 
 // bir_gemm_mk for mt 16-row tiles with WK warps per block and prefetch distance PF. Shared memory: the staged activations, at least the
 // (WK - 1) * 4 KiB of the final reduction; past 48 KiB it is raised once per device.
-template <int WK, int PF>
+template <int WK, int PF, int NH = 1>
 void launch_mk(int mt, dim3 grid, int dev, cudaStream_t stream, const __half *xa, const uint4 *bp, const uint4 *sp, const uint2 *zp, float *pp,
                unsigned *cnt, const __half *bb, __half *yy, int m, int k, int n, int kl) {
     const size_t sm = std::max(static_cast<size_t>(STAGES) * mt * 16 * G * 2, static_cast<size_t>(WK - 1) * mt * 4096);
@@ -90,12 +90,12 @@ void launch_mk(int mt, dim3 grid, int dev, cudaStream_t stream, const __half *xa
             C10_CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(sm)));
             if (dev < 64) raised[mt - 1][dev].store(true);
         }
-        kernel<<<grid, WK * 32, sm, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
+        kernel<<<grid, WK * NH * 32, sm, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
     };
-    if (mt == 1) go(bir_gemm_mk<1, WK, PF>);
-    else if (mt == 2) go(bir_gemm_mk<2, WK, PF>);
-    else if (mt == 3) go(bir_gemm_mk<3, WK, PF>);
-    else go(bir_gemm_mk<4, WK, PF>);
+    if (mt == 1) go(bir_gemm_mk<1, WK, PF, NH>);
+    else if (mt == 2) go(bir_gemm_mk<2, WK, PF, NH>);
+    else if (mt == 3) go(bir_gemm_mk<3, WK, PF, NH>);
+    else go(bir_gemm_mk<4, WK, PF, NH>);
 }
 
 #include "bir/repack.cuh"
@@ -239,6 +239,7 @@ at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64
         // variant 3: 4 warps (default), 5: 2 warps, 6: 8 warps, 7: 2 warps with prefetch 4 (experiments, see benchmarks/ops/bir_ab.py)
         if (variant == 5) launch_mk<2, 2>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
         else if (variant == 6) launch_mk<8, 1>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
+        else if (variant == 8) launch_mk<4, 2, 2>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
         else if (variant == 7) launch_mk<2, 4>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
         else launch_mk<MK_WK, MK_PF>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
     } else if (variant == 0)

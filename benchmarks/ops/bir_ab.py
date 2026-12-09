@@ -60,7 +60,7 @@ def main():
                         f = (lambda S=S, w=w, v=v: ops.bir_decode(act, w, K, N, S, None, v))
                         err = (f().float() - ref).abs().max().item() / ref.abs().max().item()
                         assert err < 5e-3, (v, S, err)
-                        sides[f"bir{'rasmxyzw'[v]}{S}"] = f
+                        sides[f"bir{'rasmxyzwn'[v]}{S}"] = f
             for f in sides.values():
                 for _ in range(3):
                     f()
