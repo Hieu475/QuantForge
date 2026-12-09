@@ -20,8 +20,8 @@ template <uint32_t MASK> __device__ __forceinline__ uint32_t lop_or(uint32_t w) 
 __device__ __forceinline__ uint32_t hfma2u(uint32_t a, uint32_t b, uint32_t c) {
     uint32_t r; asm("fma.rn.f16x2 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(b), "r"(c)); return r;
 }
-template <int MT, int WN, int PS>
-__global__ void __launch_bounds__(PF_WM * WN * 32)
+template <int MT, int WN, int PS, int MB = 1>
+__global__ void __launch_bounds__(PF_WM * WN * 32, MB)
 bir_gemm_pf(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const uint4 *__restrict__ Sp, const uint2 *__restrict__ Zp,
             const __half *__restrict__ bias, __half *__restrict__ y, int rows, int K, int N) {
     extern __shared__ __align__(16) uint8_t smem[];

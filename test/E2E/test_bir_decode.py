@@ -188,7 +188,7 @@ def test_split_counters_of_a_stream_first_seen_in_capture():
 
 
 @pytest.mark.parametrize("rows", [1, 63, 64, 65, 200, 2048, 2051])
-@pytest.mark.parametrize("cfg", [0, 1, 2])
+@pytest.mark.parametrize("cfg", [0, 1, 2, 3])
 def test_prefill_kernel_matches_the_reference(rows, cfg):
     """bir_gemm_pf (variant 4): any number of rows from the decode op's weights (bir_repack variant 1), bias, both tiles."""
     from quantforge.compiler.e2e import dequant_reference, pack_int4
@@ -251,9 +251,9 @@ def test_pf_plan_is_measured_cached_and_used(tmp_path, monkeypatch):
         rb = bir.for_op(pack_int4(q), scale, zero, 1)
         assert bir_plan.plan_prefill(K, N, rb, measure=False) is None
         cfgs = bir_plan.plan_prefill(K, N, rb)
-        assert len(cfgs) == 5 and all(c in ((1, 2) if N % 256 == 0 else (1,)) for c in cfgs)
+        assert len(cfgs) == 5 and all(c in ((1, 2, 3) if N % 256 == 0 else (1, 3)) for c in cfgs)
         assert bir_plan.plan_prefill(K, N, rb, measure=False) == cfgs
-        for plan in ([1] * 5, [2] * 5):                      # even an impossible tile is replaced, never launched
+        for plan in ([1] * 5, [2] * 5, [3] * 5):                      # even an impossible tile is replaced, never launched
             ops.bir_pf_plan(torch.cuda.current_device(), K, N, plan)
             for rows in (100, 600, 2100):
                 x = (torch.rand(rows, K, device="cuda", generator=g) * 2 - 1).half()
