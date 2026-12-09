@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* **Negative result: entropy-coded INT4 weights for decode** (`research/entropy_decode/`). GPTQ INT4 weights of Qwen2.5-1.5B have 3.42 bits of entropy, so a lossless code could cut the bytes read by up to 13 % (8 % after padding the streams). A straightforward Huffman decoder is 3.6-4.3x slower than the plain 4-bit unpack on an RTX 4050 (157-183 us against 43 us for a layer that reads at 172 GB/s). The decode path is already instruction-bound; not pursued.
+
 ## 0.6.0 - 2026-12-09
 
 First release since 0.4.0 (0.5.0 below was never tagged or published).
