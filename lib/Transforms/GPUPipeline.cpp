@@ -251,6 +251,12 @@ struct GPUPipelineOptions
                      "Explicitly given tile/stage options still win. M and N "
                      "must be multiples of 16 and 64"),
       llvm::cl::init(false)};
+  Option<std::string> wgmma{
+      *this, "wgmma",
+      llvm::cl::desc("Hopper backend for the W4A16 GEMM: off | native (needs "
+                     "chip=sm_90a) | emulate (same kernel, wgmma computed in "
+                     "software; any GPU). The tiling options are ignored"),
+      llvm::cl::init("off")};
   Option<bool> threads{
       *this, "threads",
       llvm::cl::desc("Distribute warp/lane tile loops over threadIdx "
@@ -275,6 +281,17 @@ void buildGPUPipeline(OpPassManager &pm, const GPUPipelineOptions &opts) {
   // Plain concatenation (not formatv) because the pass-option syntax is full
   // of braces.
   std::string text;
+  const bool wgmma = opts.wgmma != "off";
+  if (wgmma) {
+    if (opts.wgmma == "native" && opts.chip.getValue() != "sm_90a")
+      llvm::report_fatal_error("quantforge-gpu-pipeline: wgmma=native needs chip=sm_90a");
+    if (opts.epilogue != "none" || !opts.accumulate || opts.decode ||
+        opts.splitK > 1 || opts.expertProblems > 0)
+      llvm::report_fatal_error("quantforge-gpu-pipeline: the wgmma backend supports the plain "
+                               "accumulating W4A16 GEMM only");
+    // The pass emits the gpu.launch itself; continue at device lowering.
+    text += "quantforge-emit-wgmma{mode=" + opts.wgmma.getValue() + "},canonicalize,cse,";
+  } else {
   // 1. Tensor level
   text += "func.func(quantforge-tiling{block-tile-m=" +
           std::to_string(bm) + " block-tile-n=" +
@@ -376,6 +393,7 @@ void buildGPUPipeline(OpPassManager &pm, const GPUPipelineOptions &opts) {
     text += "func.func(quantforge-fuse-epilogue{kind=" +
             opts.epilogue.getValue() +
             " valid-rows=" + std::to_string(opts.validRows.getValue()) + "}),canonicalize,";
+  }
   }
   // 4. Device lowering (outlined kernels + host-side prep)
   // Constants / index arithmetic created outside gpu.launch would otherwise be

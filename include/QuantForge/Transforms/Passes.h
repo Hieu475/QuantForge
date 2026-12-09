@@ -273,6 +273,7 @@ namespace mlir
         /// Register `--quantforge-gpu-pipeline`: tiling → bufferization →
         /// gpu.launch → NVVM → PTX (gpu.binary). See GPUPipeline.cpp.
         void registerGPUPipeline();
+        void registerEmitWgmmaPass();
 
         // std::unique_ptr<Pass> createTensorCoreFusionPass();
 
@@ -313,6 +314,7 @@ namespace mlir
             registerExpertBatchPasses();
             registerWorkgroupAllocToAttributionPass();
             // End-to-end pipeline (qf → PTX)
+            registerEmitWgmmaPass();
             registerGPUPipeline();
         }
 

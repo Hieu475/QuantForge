@@ -1,6 +1,7 @@
 """Kernel packs: ready-made kernels for the layer shapes of a model, so that a machine without LLVM, ``quantforge-opt`` or ``nvcc`` runs them.
 
     python -m quantforge.tools.pack build --out ./pack --model Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4     # needs the toolchain once
+    python -m quantforge.tools.pack ext --out ./pack                                                     # the C++ runtime for this torch (needs nvcc once)
     python -m quantforge.tools.pack archive ./pack pack.tar.gz ; python -m quantforge.tools.pack install pack.tar.gz   # ship it / unpack it where it is used
     python -m quantforge.tools.pack check ./pack --model Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4           # runs every row count with JIT off
     QUANTFORGE_PACK=./pack python your_vllm_script.py                                             # no toolchain needed

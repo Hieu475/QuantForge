@@ -58,6 +58,8 @@ def tile_sizes(pipeline_opts: str = "") -> tuple[int, int, int]:
         m = re.search(rf"(?:^|\s){name}=(\d+)", pipeline_opts or "")
         return int(m.group(1)) if m else default
 
+    if re.search(r"(?:^|\s)wgmma=(native|emulate)", pipeline_opts or ""):
+        return 64, 64, 16  # fixed by the Hopper backend (one wgmma.m64n64k16 per step)
     if re.search(r"(?:^|\s)decode=(true|1)", pipeline_opts or ""):
         return get("block-tile-m", 16), get("block-tile-n", 64), get("block-tile-k", 128)
     return get("block-tile-m", BLOCK_M), get("block-tile-n", BLOCK_N), get("block-tile-k", BLOCK_K)

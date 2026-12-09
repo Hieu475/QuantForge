@@ -75,7 +75,8 @@ def main() -> int:
     cuda = os.environ.get("CUDA_HOME", "/usr/local/cuda")
     for tool in ("nvcc", "ptxas"):
         found = shutil.which(tool) or (os.path.join(cuda, "bin", tool) if os.path.exists(os.path.join(cuda, "bin", tool)) else None)
-        _line(found is not None, tool, found or f"not on PATH and not in {cuda}/bin")
+        # never a failure by itself: a kernel pack runs without them (the kernel checks below decide the exit code)
+        _line(True if found else None, tool, found or f"not on PATH and not in {cuda}/bin (only needed to build; a kernel pack does not use it)")
     packs = []
     try:
         from ..compiler.e2e import ext_tags, pack_dirs

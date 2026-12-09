@@ -207,3 +207,26 @@ def test_prefill_kernel_matches_the_reference(rows, cfg):
     y = ops.bir_decode(x, rb, K, N, cfg, bias, 4)
     assert y.shape == (rows, N)
     assert (y.float() - ref).abs().max() <= 2e-3 * ref.abs().max() + 1e-2
+
+
+@pytest.mark.parametrize("rows", [1, 8, 32, 128])
+def test_error_stays_at_the_f16_weight_floor(rows):
+    """Tighter than a max-error bound: the RMS error against an f64 reference must be that of f16 weights with one f16 rounding of the result
+    (what any W4A16 kernel does), with and without activation outliers. Catches truncation or a lost term that a loose bound lets through."""
+    from quantforge.compiler.e2e import pack_int4
+    from quantforge.ops import bir, kfold
+
+    ops = _ops()
+    K = N = 1536
+    g = torch.Generator(device="cuda").manual_seed(rows)
+    q = torch.randint(0, 16, (K, N), device="cuda", dtype=torch.int8, generator=g)
+    scale = (torch.rand(K // 128, N, device="cuda", generator=g) * 0.004 + 0.001).half()
+    zero = torch.randint(5, 11, (K // 128, N), device="cuda", dtype=torch.int8, generator=g)
+    w = (q.double() - zero.repeat_interleave(128, 0)) * scale.repeat_interleave(128, 0).double()
+    x = torch.randn(rows, K, device="cuda", generator=g)
+    x[:, ::97] *= 60
+    x = x.half()
+    ref = x.double() @ w
+    floor = ((x.double() @ w.float().half().double()).float().half().double() - ref).pow(2).mean().sqrt()
+    y = ops.w4a16_gemm_dec(x, pack_int4(q), scale, zero, *kfold.no_fold(x.device), bir.for_op(pack_int4(q), scale, zero, 2), 128)
+    assert (y.double() - ref).pow(2).mean().sqrt() <= 1.1 * floor

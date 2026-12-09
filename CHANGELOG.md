@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* Kernel pack checked in a bare container (wheel + `pack build` / `ext` / `install`, JIT off): `quantforge-doctor` and `pack check` pass without any toolchain, vLLM generates. `doctor` no longer prints `[FAIL]` for a missing `nvcc` / `ptxas` (a pack does not need them); README says what vLLM itself still needed there.
+
+* **Hopper backend, first version (never executed on Hopper)**: `--quantforge-gpu-pipeline='chip=sm_90a wgmma=native'` lowers the W4A16 GEMM (4-bit, per-tensor or group scales, f32 accumulate) to `wgmma.m64n64k16` (pass `quantforge-emit-wgmma`; one warpgroup per 64x64 tile, no TMA, no pipelining, so no speed claim). Checked without a Hopper GPU: operand and register layouts and the descriptor fields (not the start address) equal CUTLASS/CuTe on the host; the PTX assembles with ptxas 12.8 for sm_90a without spills; `wgmma=emulate` (the same kernel with the instruction computed in software) matches PyTorch on an RTX 4050. `test/E2E/test_wgmma.py::test_native_matches_torch` runs the real instruction and is skipped except on sm_90. Not wired into the vLLM plugin or the planner.
+
 * Maintenance: the decode kernels are split into `runtime/bir/*.cuh` (text unchanged; `bir_decode.cu` keeps the host code), the extension's source list lives in `quantforge.runtime` and a header edit now rebuilds it; every environment variable is listed in `ENVIRONMENT.md` and a test keeps the list complete.
 
 * Removed the raw results and one-off scripts of the experiments before 2026-12-03 (and the old RTX 3090 prototype runs) from `benchmarks/results/`. Entries below that cite those folders refer to the git history (last present in commit `785d6cb`).
