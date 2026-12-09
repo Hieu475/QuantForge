@@ -46,7 +46,7 @@ def main():
             ref = w4a16().float()
             sides = {"marlin": marlin, "w4a16": w4a16}
             for v in a.variants:
-                w = ops.bir_repack(packed, s, zp, min(v, 1))     # variants 1, 2 and 3 share the weights
+                w = ops.bir_repack(packed, s, zp, min(v, 1))     # variants 1, 2, 3, 5.. share the weights
                 if (v < 2 and M > 16) or (v == 2 and M > 16 and "birauto" in sides):
                     continue
                 if v == 2 and M > 16:
@@ -60,7 +60,7 @@ def main():
                         f = (lambda S=S, w=w, v=v: ops.bir_decode(act, w, K, N, S, None, v))
                         err = (f().float() - ref).abs().max().item() / ref.abs().max().item()
                         assert err < 5e-3, (v, S, err)
-                        sides[f"bir{'rasm'[v]}{S}"] = f
+                        sides[f"bir{'rasmxyzw'[v]}{S}"] = f
             for f in sides.values():
                 for _ in range(3):
                     f()

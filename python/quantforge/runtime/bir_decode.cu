@@ -78,6 +78,26 @@ void launch_pf(const __half *xa, const uint4 *bp, const uint4 *sp, const uint2 *
     bir_gemm_pf<MT, WN, PS><<<grid, PF_WM * WN * 32, sm, stream>>>(xa, bp, sp, zp, bb, yy, m, k, n);
 }
 
+// bir_gemm_mk for mt 16-row tiles with WK warps per block and prefetch distance PF. Shared memory: the staged activations, at least the
+// (WK - 1) * 4 KiB of the final reduction; past 48 KiB it is raised once per device.
+template <int WK, int PF>
+void launch_mk(int mt, dim3 grid, int dev, cudaStream_t stream, const __half *xa, const uint4 *bp, const uint4 *sp, const uint2 *zp, float *pp,
+               unsigned *cnt, const __half *bb, __half *yy, int m, int k, int n, int kl) {
+    const size_t sm = std::max(static_cast<size_t>(STAGES) * mt * 16 * G * 2, static_cast<size_t>(WK - 1) * 4096);
+    static std::atomic<bool> raised[4][64];                              // per mt (one kernel each) and device
+    auto go = [&](auto kernel) {
+        if (sm >= 32 * 1024 && (dev >= 64 || !raised[mt - 1][dev].load())) {      // + the static shared memory of split_reduce
+            C10_CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(sm)));
+            if (dev < 64) raised[mt - 1][dev].store(true);
+        }
+        kernel<<<grid, WK * 32, sm, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
+    };
+    if (mt == 1) go(bir_gemm_mk<1, WK, PF>);
+    else if (mt == 2) go(bir_gemm_mk<2, WK, PF>);
+    else if (mt == 3) go(bir_gemm_mk<3, WK, PF>);
+    else go(bir_gemm_mk<4, WK, PF>);
+}
+
 #include "bir/repack.cuh"
 
 // Arrival counters of the split-K epilogue, one per column strip: zero when allocated and put back to zero by every call. A call and the
@@ -185,7 +205,7 @@ at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64
                            int64_t variant) {
     // variant 3: bir_gemm_mk with these S slices; variant 2 with more than 8 rows: bir_gemm_mk with its own split (mk_splits). RTX 4050, 16 rows,
     // 4 layer shapes: bir_gemm_mk 0.98-1.04x Marlin, bir_gemm_sw<true> (the 9..16-row path before) 0.96-1.02x; in vLLM the latter lost 6 % at 16 requests
-    const bool mk = variant == 3 || (variant == 2 && x.dim() == 2 && x.size(0) > 8);
+    const bool mk = variant == 3 || variant >= 5 || (variant == 2 && x.dim() == 2 && x.size(0) > 8);
     if (variant == 4) return bir_prefill(x, weights, K, N, S, bias);
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.is_contiguous() && x.dim() == 2 && x.size(1) == K && x.size(0) >= 1 &&
                 x.size(0) <= (mk ? MK_ROWS : ROWS), "bir_decode: x must be a contiguous f16 [1..16, K] CUDA tensor (variants 2, 3: [1..64, K])");
@@ -215,20 +235,12 @@ at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64
     if (mk) {
         const dim3 g2(static_cast<unsigned>(N / 64), static_cast<unsigned>(S));
         const int mt = (m + 15) / 16;
-        const size_t sm = static_cast<size_t>(STAGES) * mt * 16 * G * 2;   // >= the (MK_WK - 1) * 4 KiB of the final reduction
-        if (mt == 1) bir_gemm_mk<1><<<g2, MK_WK * 32, sm, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
-        else if (mt == 2) bir_gemm_mk<2><<<g2, MK_WK * 32, sm, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
-        else if (mt == 3) bir_gemm_mk<3><<<g2, MK_WK * 32, sm, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
-        else {
-            // 48 KiB of activations plus the static shared memory of split_reduce: past the default limit, once per device
-            static std::atomic<bool> raised[64];
-            const int dev = x.device().index();
-            if (dev >= 64 || !raised[dev].load()) {
-                C10_CUDA_CHECK(cudaFuncSetAttribute(bir_gemm_mk<4>, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(sm)));
-                if (dev < 64) raised[dev].store(true);
-            }
-            bir_gemm_mk<4><<<g2, MK_WK * 32, sm, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
-        }
+        const int dev = x.device().index();
+        // variant 3: 4 warps (default), 5: 2 warps, 6: 8 warps, 7: 2 warps with prefetch 4 (experiments, see benchmarks/ops/bir_ab.py)
+        if (variant == 5) launch_mk<2, 2>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
+        else if (variant == 6) launch_mk<8, 1>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
+        else if (variant == 7) launch_mk<2, 4>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
+        else launch_mk<MK_WK, MK_PF>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
     } else if (variant == 0)
         bir_gemm<<<grid, WARPS * 32, smem, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
     else if (variant == 2 && M <= 8)

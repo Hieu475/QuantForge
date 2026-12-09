@@ -10,8 +10,8 @@
 // thread is one 8-byte read per 8 rows; the 16-byte segments are XOR-swizzled by row so that the reads of a half warp hit distinct banks.
 // The MK_WK partial sums are added in shared memory at the end; K slices (gridDim.y) as in bir_gemm. Prototype: benchmarks/proto/bir_m64.cu
 // (RTX 3090, 64 x 4096 x 4096: 48.1 us against Marlin's 49.2).
-constexpr int MK_WK = 4;      // warps per block
-constexpr int MK_PF = 2;      // B prefetch distance, in this warp's k16 steps
+constexpr int MK_WK = 4;      // warps per block (default; the kernel is a template over 2, 4, 8)
+constexpr int MK_PF = 2;      // B prefetch distance, in this warp's k16 steps (default)
 constexpr int MK_ROWS = 64;   // rows of a slice of the split-K partials
 
 __device__ __forceinline__ void cp_async8(void *smem, const void *gmem, bool valid) {
@@ -23,7 +23,7 @@ __device__ __forceinline__ void cp_async8(void *smem, const void *gmem, bool val
 // byte offset in a staged row (256 bytes) of slot tq of k16 step ks
 __device__ __forceinline__ int mk_off(int row, int ks, int tq) { return (((2 * ks + (tq >> 1)) ^ ((row & 3) << 1)) << 4) + ((tq & 1) << 3); }
 
-template <int MT>
+template <int MT, int MK_WK = 4, int MK_PF = 2>
 __global__ void __launch_bounds__(MK_WK * 32)
 bir_gemm_mk(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const uint4 *__restrict__ Sp, const uint2 *__restrict__ Zp,
             float *__restrict__ part, unsigned *__restrict__ cnt, const __half *__restrict__ bias, __half *__restrict__ y, int rows, int K,
@@ -45,16 +45,16 @@ bir_gemm_mk(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
 
     // 32 pieces of 8 bytes per row and 128 threads: thread (wk, lane) copies piece `lane` of rows wk, wk + 4, ...; its offset in a staged
     // row is the same for all of them (row & 3 == wk), so the copy loop is one address step per row
-    static_assert(NT == 4 * (G / 4), "one piece per thread and row group of 4");
-    const int st_off = mk_off(wk, 4 * (lane / 16) + lane % 4, (lane / 4) % 4);
+    static_assert(NT % 32 == 0 && 16 % MK_WK == 0, "one piece per thread and row group of MK_WK");
+    const int st_ks = 4 * (lane / 16) + lane % 4, st_tq = (lane / 4) % 4;
     const __half *st_src = A + k_begin + 4 * lane + static_cast<size_t>(wk) * K;
     auto stage_A = [&](int chunk, int buf) {
-        uint8_t *dst = smem + buf * STAGE_BYTES + wk * (G * 2) + st_off;
+        uint8_t *dst = smem + buf * STAGE_BYTES + wk * (G * 2);
         const __half *src = st_src + chunk * G;
 #pragma unroll
-        for (int r = 0; r < M / 4; ++r) {
-            const bool ok = wk + 4 * r < rows;
-            cp_async8(dst + r * 4 * (G * 2), ok ? src + static_cast<size_t>(4 * r) * K : A, ok);
+        for (int r = 0; r < M / MK_WK; ++r) {
+            const bool ok = wk + MK_WK * r < rows;
+            cp_async8(dst + r * MK_WK * (G * 2) + mk_off(wk + MK_WK * r, st_ks, st_tq), ok ? src + static_cast<size_t>(MK_WK * r) * K : A, ok);
         }
     };
 #pragma unroll
