@@ -24,8 +24,8 @@
 // Result should be tensor.insert into output
 // CHECK:             tensor.insert
 func.func @test_prmt_basic(%packed: tensor<4x8xi8>) -> tensor<4x16xi8> {
-  %out = qf.unpack %packed : tensor<4x8xi8> -> tensor<4x16xi8>
-  return %out : tensor<4x16xi8>
+    %out = qf.unpack %packed : tensor<4x8xi8> -> tensor<4x16xi8>
+    return %out : tensor<4x16xi8>
 }
 
 // ── Test 2: Larger tensor (K=64, N=32) ─────────────────────────────────────
@@ -35,8 +35,8 @@ func.func @test_prmt_basic(%packed: tensor<4x8xi8>) -> tensor<4x16xi8> {
 // CHECK:         scf.for
 // CHECK:           llvm.inline_asm {{.*}}prmt.b32
 func.func @test_prmt_large(%packed: tensor<64x32xi8>) -> tensor<64x64xi8> {
-  %out = qf.unpack %packed : tensor<64x32xi8> -> tensor<64x64xi8>
-  return %out : tensor<64x64xi8>
+    %out = qf.unpack %packed : tensor<64x32xi8> -> tensor<64x64xi8>
+    return %out : tensor<64x64xi8>
 }
 
 // ── Test 3: Same-shape mode — pass should NOT transform ────────────────────
@@ -44,8 +44,8 @@ func.func @test_prmt_large(%packed: tensor<64x32xi8>) -> tensor<64x64xi8> {
 // Pass should leave this as qf.unpack (same-shape guard triggers)
 // CHECK: qf.unpack
 func.func @test_prmt_same_shape_skip(%packed: tensor<4x16xi8>) -> tensor<4x16xi8> {
-  %out = qf.unpack %packed : tensor<4x16xi8> -> tensor<4x16xi8>
-  return %out : tensor<4x16xi8>
+    %out = qf.unpack %packed : tensor<4x16xi8> -> tensor<4x16xi8>
+    return %out : tensor<4x16xi8>
 }
 
 // ── Test 4: N not divisible by 4 — pass should NOT transform ───────────────
@@ -53,6 +53,6 @@ func.func @test_prmt_same_shape_skip(%packed: tensor<4x16xi8>) -> tensor<4x16xi8
 // N=6 is not divisible by 4 → guard fires, op left as-is
 // CHECK: qf.unpack
 func.func @test_prmt_odd_n_skip(%packed: tensor<4x6xi8>) -> tensor<4x12xi8> {
-  %out = qf.unpack %packed : tensor<4x6xi8> -> tensor<4x12xi8>
-  return %out : tensor<4x12xi8>
+    %out = qf.unpack %packed : tensor<4x6xi8> -> tensor<4x12xi8>
+    return %out : tensor<4x12xi8>
 }

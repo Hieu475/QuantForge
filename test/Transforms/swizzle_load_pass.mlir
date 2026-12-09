@@ -26,11 +26,11 @@
 // CHECK-SAME:      {swizzled}
 
 func.func @swizzle_sram_load(
-    %sram : memref<128x64xf16, #gpu.address_space<workgroup>>,
-    %row : index, %col : index) -> f16 {
-  %val = memref.load %sram[%row, %col]
-    : memref<128x64xf16, #gpu.address_space<workgroup>>
-  return %val : f16
+        %sram : memref<128x64xf16, #gpu.address_space<workgroup>>,
+        %row : index, %col : index) -> f16 {
+    %val = memref.load %sram[%row, %col]
+        : memref<128x64xf16, #gpu.address_space<workgroup>>
+    return %val : f16
 }
 
 // -----------------------------------------------------------------
@@ -43,11 +43,11 @@ func.func @swizzle_sram_load(
 // CHECK-SAME:      {swizzled}
 
 func.func @swizzle_sram_store(
-    %sram : memref<128x64xf16, #gpu.address_space<workgroup>>,
-    %val : f16, %row : index, %col : index) {
-  memref.store %val, %sram[%row, %col]
-    : memref<128x64xf16, #gpu.address_space<workgroup>>
-  return
+        %sram : memref<128x64xf16, #gpu.address_space<workgroup>>,
+        %val : f16, %row : index, %col : index) {
+    memref.store %val, %sram[%row, %col]
+        : memref<128x64xf16, #gpu.address_space<workgroup>>
+    return
 }
 
 // -----------------------------------------------------------------
@@ -59,8 +59,8 @@ func.func @swizzle_sram_store(
 // CHECK-NOT:     {swizzled}
 
 func.func @no_swizzle_global(
-    %global : memref<4096x4096xf16>,
-    %row : index, %col : index) -> f16 {
-  %val = memref.load %global[%row, %col] : memref<4096x4096xf16>
-  return %val : f16
+        %global : memref<4096x4096xf16>,
+        %row : index, %col : index) -> f16 {
+    %val = memref.load %global[%row, %col] : memref<4096x4096xf16>
+    return %val : f16
 }

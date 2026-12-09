@@ -126,16 +126,16 @@ Perplexity in the same session (wikitext-2 test, 40 windows of 512 tokens; long 
 * **The RTX 4050 summary above does not carry over:** here the exact W4A16 path is behind Marlin at every batch size (0.71-0.87x on the 7B), also at 1-16 requests. W4A8 is behind below 32 requests and ahead from 32 (7B) / 64 (1.5B).
 * Per GEMM on the 7B shapes (`benchmarks/ops/compare_marlin_ops.py` after its 2026-12-01 fix, cold weights; a later session with the current planner and its own fresh plan cache, one run, 1 / 16 / 32 / 64 / 128 / 256 rows), speed against Marlin:
 
-  | rows | 1-16 | 32 | 64-256 |
-  |---|--:|--:|--:|
-  | W4A16, 3584-input layers (`qkv`, `o_proj`, `gate_up`) | 0.60-0.91 | 0.63-0.85 | 0.85-0.94 |
-  | W4A16, `down_proj` (18944 x 3584) | 0.57-0.60 | 0.73 | 0.78-0.85 |
-  | W4A8, all four shapes | 0.39-0.76 | 0.88-1.38 | **1.28-2.47** |
+    | rows | 1-16 | 32 | 64-256 |
+    |---|--:|--:|--:|
+    | W4A16, 3584-input layers (`qkv`, `o_proj`, `gate_up`) | 0.60-0.91 | 0.63-0.85 | 0.85-0.94 |
+    | W4A16, `down_proj` (18944 x 3584) | 0.57-0.60 | 0.73 | 0.78-0.85 |
+    | W4A8, all four shapes | 0.39-0.76 | 0.88-1.38 | **1.28-2.47** |
 
-  (The numbers published here before came from the tool with the bias described under "Headline results" and from an older planner.)
+    (The numbers published here before came from the tool with the bias described under "Headline results" and from an older planner.)
 * **After the split-K load fix (2026-12-02)**, same tool, two further runs on this card with the fixed compiler: `down_proj` W4A16 / Marlin 0.65-0.68 at 1-16 rows, 0.82 at 32, 0.84-0.88 at 64-128 (the fix made split-K kernels 6-20 % faster through the op: 79.9 -> 66.6 us at 1 row; the two runs agree within 0.03). `o_proj` (3584 x 3584, 16-row split-K now allowed on a GPU above 20 SMs): 25.6 -> 19.5 us at 1 row, W4A16 / Marlin 0.60 -> 0.79. 256 rows of `down_proj` read 849-953 us (Marlin 531): the planner is unstable there, not yet understood. The vLLM runs of that day were disturbed by a load on the card that nothing in the process list showed and are not quoted; the 7B throughput table above predates the fix. Details: [CHANGELOG](CHANGELOG.md).
 * The first 7B run of this card gave 0.55-0.81x for W4A16. What changed it: limits of the planners that had been measured on 20 SMs (split-K width, narrow column blocks), a planner bug for the 128-row rule of very wide
-  outputs, and planning `gate_up` at 96..256 rows (details and the dead ends in the [CHANGELOG](CHANGELOG.md)). Schedules differ somewhat from one fresh plan cache to the next (several candidates are within a few per cent).
+    outputs, and planning `gate_up` at 96..256 rows (details and the dead ends in the [CHANGELOG](CHANGELOG.md)). Schedules differ somewhat from one fresh plan cache to the next (several candidates are within a few per cent).
 
 **Split-K above 64 rows** (added after the tables above, which do not include it). A later session, A/B on one plan cache: A as the plugin planned it, B the same cache with only the split-K plans of 96..256 rows removed. `quantforge`, vLLM,
 three rounds, median tokens/s of A against B (spread of either at most 2.1 %, no run with a foreign process):
@@ -887,48 +887,48 @@ are handled, models whose `in_features` is not a multiple of 128 are rejected.
 > **Update (2026-12-07).** The `quantforge` (W4A16) decode figures in this section were measured before register-B decode, which is now on by default: see [Register-B decode](#register-b-decode-int4-hand-written-kernels-since-2026-12-07).
 
 * **Speed:** the W4A16 kernels are on par with Marlin up to 16 rows and 0.90-0.92x of it in vLLM prefill (0.9-1.04x at the GEMM level for 384-2048 rows), 0.8-0.9x at 32-256 concurrent rows of decode (the table
-  above was measured at the start of the work; the tile planners, 32-row buckets and split-K added later raised the end-to-end ratios, see "Headline results" and the CHANGELOG): there the GEMM is
-  compute bound and the compiler's mma loop reaches ~29 of the 44 TFLOP/s the hardware peaks at (Marlin ~37). The gap is not DRAM, tile choice or dequantisation
-  arithmetic (ablated); a hand-written CUDA prototype that keeps B in registers like Marlin reaches 33-36 TFLOP/s when balanced (`PIPELINE.md`), closing it needs
-  that layout (a change of the weight format), which is not done. The W4A8 path (INT8 tensor cores, measured schedules) is what beats Marlin as a rule from ~128 rows of GEMM and from 128 concurrent requests end to end (1.04 / 1.13 / 1.18x at 128 / 192 / 256), at W4A8 quality; at 1-96 rows of one GEMM it is mostly 0.8-1.0x of Marlin (the INT8 kernel itself is on par; the activation quantisation and, at 1-16 rows, the decode kernel cost the rest).
+    above was measured at the start of the work; the tile planners, 32-row buckets and split-K added later raised the end-to-end ratios, see "Headline results" and the CHANGELOG): there the GEMM is
+    compute bound and the compiler's mma loop reaches ~29 of the 44 TFLOP/s the hardware peaks at (Marlin ~37). The gap is not DRAM, tile choice or dequantisation
+    arithmetic (ablated); a hand-written CUDA prototype that keeps B in registers like Marlin reaches 33-36 TFLOP/s when balanced (`PIPELINE.md`), closing it needs
+    that layout (a change of the weight format), which is not done. The W4A8 path (INT8 tensor cores, measured schedules) is what beats Marlin as a rule from ~128 rows of GEMM and from 128 concurrent requests end to end (1.04 / 1.13 / 1.18x at 128 / 192 / 256), at W4A8 quality; at 1-96 rows of one GEMM it is mostly 0.8-1.0x of Marlin (the INT8 kernel itself is on par; the activation quantisation and, at 1-16 rows, the decode kernel cost the rest).
 * W4A8 rotation: measured on Qwen2.5 (0.5B, 1.5B), OLMo-2 1B, Phi-3.5-mini and Llama-3.2 (1B, 3B) only; it is not a free win (rotated everywhere, Llama-3.2-3B gets 1.1 perplexity worse because of one massive-activation layer) and the online method relies on a rule (the `down_proj` of the first four layers stays unrotated) that seven models support, not prove. Use `quantforge_w4a8_plain` as the reference when trying a new family; the GPTQ path decides per layer from calibration data.
 * MoE: 4-bit silu-gated experts only, one model run end to end (see "Mixture-of-experts models"), 0.93-0.96 of Marlin MoE at 1-32 concurrent requests, 0.88 in prefill. Not supported: expert parallelism, AMD / Apple GPUs, GPUs older than sm_80, tensor-parallel
-  runs were not tested on more than one GPU, act-order layers cannot be written by `save_gptq`. Two GPU models were measured (an RTX 4050 laptop GPU and, for the two Qwen2.5 sizes above, an RTX 3090); the planners measure per GPU, a pack built on
-  one GPU carries its decisions (other GPU models fall back to the rule-based schedules without a compiler).
+    runs were not tested on more than one GPU, act-order layers cannot be written by `save_gptq`. Two GPU models were measured (an RTX 4050 laptop GPU and, for the two Qwen2.5 sizes above, an RTX 3090); the planners measure per GPU, a pack built on
+    one GPU carries its decisions (other GPU models fall back to the rule-based schedules without a compiler).
 * Schedules by rows: M ≤ 16 one 16-row decode tile, ≤ 32 / ≤ 64 skinny 32 / 64-row tiles, larger M 64 / 128-row
-  tiles (the torch op buckets M and picks them; `autotune` searches them).
+    tiles (the torch op buckets M and picks them; `autotune` searches them).
 * W4A16, W8A16 and FP8 (E4M3) weights with f16 activations (the torch op picks the kernel from the
-  weight: packed INT4 `[K, N/2]`, plain int8 `[K, N]`, or a `torch.float8_e4m3fn` `[K, N]` from
-  `quant.quantize_fp8`; 8-bit weights are group-wise only and have no fused swiglu, FP8 ignores the zero
-  point). No NF4, no activation quantization (FP8 *activations* / FP8 tensor cores are not used). Act-order GPTQ (`desc_act=True`)
-  works through `quant.from_gptq_act_order` (rows permuted offline, `perm=` in `w4a16_linear`
-  gathers the activations: one extra small kernel per call).
-  Zero points are stored unpacked (`int8 [K/G, N]`); AWQ / GPTQ checkpoints are repacked
-  offline in Python (`quantforge.quantize.quant`). Besides round-trip tests against independent packers,
-  real 4-bit checkpoints (Qwen2.5-0.5B-Instruct AWQ and GPTQ-Int4, group size 128, layers of
-  shape 896 → 4864, 4864 → 896, 896 → 128, 896 → 896) are run through the kernels and compared
-  with vLLM's AWQ dequantisation and an f32 reference built from the GPTQ file format
-  (`test/E2E/test_real_checkpoints.py`: downloads a few MB with HTTP Range requests, skips offline).
-  Real checkpoints are covered for `desc_act=False` and `desc_act=True` GPTQ, `zero_point=True` AWQ (GEMM version) and
-  FP8-dynamic (weights only: 0.55 % of its bf16 scales are subnormal in f16).
+    weight: packed INT4 `[K, N/2]`, plain int8 `[K, N]`, or a `torch.float8_e4m3fn` `[K, N]` from
+    `quant.quantize_fp8`; 8-bit weights are group-wise only and have no fused swiglu, FP8 ignores the zero
+    point). No NF4, no activation quantization (FP8 *activations* / FP8 tensor cores are not used). Act-order GPTQ (`desc_act=True`)
+    works through `quant.from_gptq_act_order` (rows permuted offline, `perm=` in `w4a16_linear`
+    gathers the activations: one extra small kernel per call).
+    Zero points are stored unpacked (`int8 [K/G, N]`); AWQ / GPTQ checkpoints are repacked
+    offline in Python (`quantforge.quantize.quant`). Besides round-trip tests against independent packers,
+    real 4-bit checkpoints (Qwen2.5-0.5B-Instruct AWQ and GPTQ-Int4, group size 128, layers of
+    shape 896 → 4864, 4864 → 896, 896 → 128, 896 → 896) are run through the kernels and compared
+    with vLLM's AWQ dequantisation and an f32 reference built from the GPTQ file format
+    (`test/E2E/test_real_checkpoints.py`: downloads a few MB with HTTP Range requests, skips offline).
+    Real checkpoints are covered for `desc_act=False` and `desc_act=True` GPTQ, `zero_point=True` AWQ (GEMM version) and
+    FP8-dynamic (weights only: 0.55 % of its bf16 scales are subnormal in f16).
 * Epilogue: bias and residual are fused by initializing the accumulator
-  (`run(bias=, residual=)`); `relu` / `silu` / `gelu` (tanh form) are applied to the f32
-  accumulator before the store (`build(epilogue="silu")`, `activation=` in the torch op), i.e.
-  `act(bias + A @ W)`. A gated MLP is one GEMM: `quant.interleave_gate_up` interleaves the gate and
-  up weights by column and `epilogue="swiglu"` stores `silu(x @ Wg) * (x @ Wu)` (`activation="swiglu"`
-  in the op, output half as wide, no bias). `accumulate=False` makes any kernel write `C = A @ W`
-  without reading C. Not fused: gelu-gated variants, residual after the activation, quantised output.
+    (`run(bias=, residual=)`); `relu` / `silu` / `gelu` (tanh form) are applied to the f32
+    accumulator before the store (`build(epilogue="silu")`, `activation=` in the torch op), i.e.
+    `act(bias + A @ W)`. A gated MLP is one GEMM: `quant.interleave_gate_up` interleaves the gate and
+    up weights by column and `epilogue="swiglu"` stores `silu(x @ Wg) * (x @ Wu)` (`activation="swiglu"`
+    in the op, output half as wide, no bias). `accumulate=False` makes any kernel write `C = A @ W`
+    without reading C. Not fused: gelu-gated variants, residual after the activation, quantised output.
 * Tile-aligned static shapes in the compiler; other shapes work through zero-padding
-  in the Python harness. The degenerate decode case of a single block (N = 64) is not
-  fused into one kernel (correct, but two launches).
+    in the Python harness. The degenerate decode case of a single block (N = 64) is not
+    fused into one kernel (correct, but two launches).
 * NVIDIA sm_80+ only (PTX is JIT-compiled by the driver); no Hopper `wgmma`/TMA.
 * The scalar FMA fallback (`tensor-core=false`) is correct but ~10× slower; LLVM 18's
-  NVPTX backend miscompiles one variant of it (documented in `PIPELINE.md`).
+    NVPTX backend miscompiles one variant of it (documented in `PIPELINE.md`).
 * Kernels are PTX loaded through a small CUDA driver shim (`runtime/mgpu_cuda_runtime.c`):
-  the JIT-compiled module is cached and launches go on PyTorch's current stream,
-  asynchronously like any other op (host cost ~45–50 µs per call from Python for a
-  4096 × 4096 decode GEMM, kernel ~50 µs; Marlin's launch is ~20–25 µs wall). The torch op's hot path is C++
-  (no interpreter per call); the Python `W4A16Gemm.run` still costs ~45 µs. The benchmark tables report device kernel time.
+    the JIT-compiled module is cached and launches go on PyTorch's current stream,
+    asynchronously like any other op (host cost ~45–50 µs per call from Python for a
+    4096 × 4096 decode GEMM, kernel ~50 µs; Marlin's launch is ~20–25 µs wall). The torch op's hot path is C++
+    (no interpreter per call); the Python `W4A16Gemm.run` still costs ~45 µs. The benchmark tables report device kernel time.
 
 ## Contributing
 

@@ -18,9 +18,11 @@ def cands(M):
         for bn in (32, 64, 128):
             for wm in (16, 32, 64):
                 for wn in (8, 16, 32, 64):
-                    if wm > bm or wn > bn or bm % wm or bn % wn: continue
+                    if wm > bm or wn > bn or bm % wm or bn % wn:
+                        continue
                     warps = (bm // wm) * (bn // wn)
-                    if warps not in (2, 4, 8): continue
+                    if warps not in (2, 4, 8):
+                        continue
                     for bk in (64, 128):
                         out.append(f"block-tile-m={bm} warp-tile-m={wm} warp-tile-n={wn} block-tile-n={bn} block-tile-k={bk} smem-stages=1 prefetch-distance=1")
     return out

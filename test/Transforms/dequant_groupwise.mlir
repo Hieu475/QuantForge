@@ -14,9 +14,9 @@
 // FUSE-LABEL:  func.func @lower_group
 // BF-LABEL:    func.func @lower_group
 func.func @lower_group(%w: tensor<128x64xi8>, %s: tensor<4x64xf16>,
-                       %z: tensor<4x64xi8>) -> tensor<128x64xf16> {
-  %r = qf.dequant %w, %s, %z : tensor<128x64xi8>, tensor<4x64xf16>, tensor<4x64xi8> -> tensor<128x64xf16>
-  return %r : tensor<128x64xf16>
+                                              %z: tensor<4x64xi8>) -> tensor<128x64xf16> {
+    %r = qf.dequant %w, %s, %z : tensor<128x64xi8>, tensor<4x64xf16>, tensor<4x64xi8> -> tensor<128x64xf16>
+    return %r : tensor<128x64xf16>
 }
 
 // Fused with the INT4 unpack: loop dims (k, n/2, nibble); the column the
@@ -26,8 +26,8 @@ func.func @lower_group(%w: tensor<128x64xi8>, %s: tensor<4x64xf16>,
 // FUSE-SAME:     ins(%{{[^:]*}}: tensor<128x32xi8>, tensor<2x64xf16>, tensor<2x64xi8>)
 // BF-LABEL:    func.func @fuse_group
 func.func @fuse_group(%p: tensor<128x32xi8>, %s: tensor<2x64xf16>,
-                      %z: tensor<2x64xi8>) -> tensor<128x64xf16> {
-  %u = qf.unpack %p : tensor<128x32xi8> -> tensor<128x64xi8>
-  %r = qf.dequant %u, %s, %z : tensor<128x64xi8>, tensor<2x64xf16>, tensor<2x64xi8> -> tensor<128x64xf16>
-  return %r : tensor<128x64xf16>
+                                            %z: tensor<2x64xi8>) -> tensor<128x64xf16> {
+    %u = qf.unpack %p : tensor<128x32xi8> -> tensor<128x64xi8>
+    %r = qf.dequant %u, %s, %z : tensor<128x64xi8>, tensor<2x64xf16>, tensor<2x64xi8> -> tensor<128x64xf16>
+    return %r : tensor<128x64xf16>
 }

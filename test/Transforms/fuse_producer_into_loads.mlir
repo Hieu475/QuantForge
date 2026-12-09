@@ -24,37 +24,37 @@
 // CHECK:             arith.mulf %{{.*}}, %[[SCALE]] : f16
 // CHECK:             memref.store %{{.*}}, %arg2[%{{.*}}, %{{.*}}] : memref<4x4xf16>
 func.func @fuse_dequant(%packed: memref<4x2xi8>, %scale: memref<f16>,
-                        %dst: memref<4x4xf16>) {
-  %c0 = arith.constant 0 : index
-  %c1 = arith.constant 1 : index
-  %c2 = arith.constant 2 : index
-  %c4 = arith.constant 4 : index
-  %c16 = arith.constant 16 : index
-  %buf = gpu.alloc () : memref<4x2x2xf16>
-  gpu.launch blocks(%bx, %by, %bz) in (%gx = %c4, %gy = %c2, %gz = %c2)
-             threads(%tx, %ty, %tz) in (%sx = %c1, %sy = %c1, %sz = %c1) {
-    %byte = memref.load %packed[%bx, %by] : memref<4x2xi8>
-    %s = memref.load %scale[] : memref<f16>
-    %f = arith.sitofp %byte : i8 to f16
-    %is_lo = arith.cmpi eq, %bz, %c0 : index
-    %sel = arith.select %is_lo, %f, %s : f16
-    %v = arith.mulf %sel, %s : f16
-    memref.store %v, %buf[%bx, %by, %bz] : memref<4x2x2xf16>
-    gpu.terminator
-  }
-  %flat = memref.collapse_shape %buf [[0], [1, 2]] : memref<4x2x2xf16> into memref<4x4xf16>
-  gpu.launch blocks(%bx, %by, %bz) in (%gx = %c1, %gy = %c1, %gz = %c1)
-             threads(%tx, %ty, %tz) in (%sx = %c1, %sy = %c1, %sz = %c1) {
-    scf.for %i = %c0 to %c16 step %c1 {
-      %r = arith.divui %i, %c4 : index
-      %c = arith.remui %i, %c4 : index
-      %x = memref.load %flat[%r, %c] : memref<4x4xf16>
-      memref.store %x, %dst[%r, %c] : memref<4x4xf16>
+                                                %dst: memref<4x4xf16>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c4 = arith.constant 4 : index
+    %c16 = arith.constant 16 : index
+    %buf = gpu.alloc () : memref<4x2x2xf16>
+    gpu.launch blocks(%bx, %by, %bz) in (%gx = %c4, %gy = %c2, %gz = %c2)
+                          threads(%tx, %ty, %tz) in (%sx = %c1, %sy = %c1, %sz = %c1) {
+        %byte = memref.load %packed[%bx, %by] : memref<4x2xi8>
+        %s = memref.load %scale[] : memref<f16>
+        %f = arith.sitofp %byte : i8 to f16
+        %is_lo = arith.cmpi eq, %bz, %c0 : index
+        %sel = arith.select %is_lo, %f, %s : f16
+        %v = arith.mulf %sel, %s : f16
+        memref.store %v, %buf[%bx, %by, %bz] : memref<4x2x2xf16>
+        gpu.terminator
     }
-    gpu.terminator
-  }
-  gpu.dealloc %buf : memref<4x2x2xf16>
-  return
+    %flat = memref.collapse_shape %buf [[0], [1, 2]] : memref<4x2x2xf16> into memref<4x4xf16>
+    gpu.launch blocks(%bx, %by, %bz) in (%gx = %c1, %gy = %c1, %gz = %c1)
+                          threads(%tx, %ty, %tz) in (%sx = %c1, %sy = %c1, %sz = %c1) {
+        scf.for %i = %c0 to %c16 step %c1 {
+            %r = arith.divui %i, %c4 : index
+            %c = arith.remui %i, %c4 : index
+            %x = memref.load %flat[%r, %c] : memref<4x4xf16>
+            memref.store %x, %dst[%r, %c] : memref<4x4xf16>
+        }
+        gpu.terminator
+    }
+    gpu.dealloc %buf : memref<4x2x2xf16>
+    return
 }
 
 // A buffer with two writers must not be fused.
@@ -62,17 +62,17 @@ func.func @fuse_dequant(%packed: memref<4x2xi8>, %scale: memref<f16>,
 // CHECK:         gpu.alloc
 // CHECK:         memref.load
 func.func @two_writers_untouched(%v: f16, %dst: memref<4xf16>) {
-  %c0 = arith.constant 0 : index
-  %c1 = arith.constant 1 : index
-  %c4 = arith.constant 4 : index
-  %buf = gpu.alloc () : memref<4xf16>
-  gpu.launch blocks(%bx, %by, %bz) in (%gx = %c4, %gy = %c1, %gz = %c1)
-             threads(%tx, %ty, %tz) in (%sx = %c1, %sy = %c1, %sz = %c1) {
-    memref.store %v, %buf[%bx] : memref<4xf16>
-    memref.store %v, %buf[%bx] : memref<4xf16>
-    gpu.terminator
-  }
-  %x = memref.load %buf[%c0] : memref<4xf16>
-  memref.store %x, %dst[%c0] : memref<4xf16>
-  return
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %buf = gpu.alloc () : memref<4xf16>
+    gpu.launch blocks(%bx, %by, %bz) in (%gx = %c4, %gy = %c1, %gz = %c1)
+                          threads(%tx, %ty, %tz) in (%sx = %c1, %sy = %c1, %sz = %c1) {
+        memref.store %v, %buf[%bx] : memref<4xf16>
+        memref.store %v, %buf[%bx] : memref<4xf16>
+        gpu.terminator
+    }
+    %x = memref.load %buf[%c0] : memref<4xf16>
+    memref.store %x, %dst[%c0] : memref<4xf16>
+    return
 }

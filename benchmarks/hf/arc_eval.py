@@ -40,7 +40,8 @@ def evaluate(model, tok, df, batch=16):
         ids = torch.full((len(idx), L), tok.pad_token_id or 0, dtype=torch.long)
         mask = torch.zeros(len(idx), L, dtype=torch.long)
         for r, x in enumerate(seqs):
-            ids[r, :len(x)] = torch.tensor(x); mask[r, :len(x)] = 1
+            ids[r, :len(x)] = torch.tensor(x)
+            mask[r, :len(x)] = 1
         logits = model(ids.cuda(), attention_mask=mask.cuda()).logits          # fp16 [B, L, V]
         for r, i in enumerate(idx):
             n_ctx, n_cont = len(items[i][2]), len(items[i][3])
@@ -80,13 +81,17 @@ def main():
         if variant == "fp16":
             m = m.cuda()
         elif variant == "rtn":
-            qnn.quantize_model(m, "int4", 128); qnn.quantize_model(m, "int8", only=("lm_head",), fuse=False)
+            qnn.quantize_model(m, "int4", 128)
+            qnn.quantize_model(m, "int8", only=("lm_head",), fuse=False)
         elif variant == "gptq":
             calib = qgptq.calibration_ids(tok, "\n\n".join(pd.read_parquet(ns.train)["text"]), 128, 512)
-            qgptq.quantize_model_gptq(m, calib, 128, verbose=False); qnn.quantize_model(m, "int8", only=("lm_head",), fuse=False)
+            qgptq.quantize_model_gptq(m, calib, 128, verbose=False)
+            qnn.quantize_model(m, "int8", only=("lm_head",), fuse=False)
         res = {k: evaluate(m, tok, v) for k, v in sets.items()}
         print(f"{ns.model} {variant:5s} " + "  ".join(f"{k}: acc {a * 100:.1f} acc_norm {b * 100:.1f}" for k, (a, b) in res.items()), flush=True)
-        del m; gc.collect(); torch.cuda.empty_cache()
+        del m
+        gc.collect()
+        torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":

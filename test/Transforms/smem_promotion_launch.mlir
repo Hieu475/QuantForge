@@ -46,36 +46,36 @@
 // PAD:         memref.alloc() : memref<128x72xf16, #gpu.address_space<workgroup>>
 // PAD:         memref.subview {{.*}} to memref<128x64xf16, strided<[72, 1]>, #gpu.address_space<workgroup>>
 func.func @promote_in_launch(%A: memref<128x128xf16>, %B: memref<128x128xf16>,
-                             %C: memref<64x64xf16, strided<[128, 1], offset: ?>>) {
-  %c0 = arith.constant 0 : index
-  %c1 = arith.constant 1 : index
-  %c32 = arith.constant 32 : index
-  %c2 = arith.constant 2 : index
-  %c64 = arith.constant 64 : index
-  %c128 = arith.constant 128 : index
-  %zero = arith.constant 0.0 : f16
-  gpu.launch blocks(%bx, %by, %bz) in (%gx = %c1, %gy = %c1, %gz = %c1)
-             threads(%tx, %ty, %tz) in (%sx = %c32, %sy = %c2, %sz = %c2) {
-    scf.for %k = %c0 to %c128 step %c64 {
-      %tA = memref.subview %A[0, %k] [128, 64] [1, 1]
-        : memref<128x128xf16> to memref<128x64xf16, strided<[128, 1], offset: ?>>
-      %tB = memref.subview %B[%k, 0] [64, 128] [1, 1]
-        : memref<128x128xf16> to memref<64x128xf16, strided<[128, 1], offset: ?>>
-      gpu.barrier
-      %wA = memref.subview %tA[%c0, 0] [64, 64] [1, 1]
-        : memref<128x64xf16, strided<[128, 1], offset: ?>> to memref<64x64xf16, strided<[128, 1], offset: ?>>
-      %a = vector.transfer_read %wA[%c0, %c0], %zero {in_bounds = [true, true]}
-        : memref<64x64xf16, strided<[128, 1], offset: ?>>, vector<4x4xf16>
-      // accumulator-shaped tile (64x64) that is written -> must stay global
-      %acc = memref.subview %C[0, 0] [64, 64] [1, 1]
-        : memref<64x64xf16, strided<[128, 1], offset: ?>> to memref<64x64xf16, strided<[128, 1], offset: ?>>
-      vector.transfer_write %a, %acc[%c0, %c0] {in_bounds = [true, true]}
-        : vector<4x4xf16>, memref<64x64xf16, strided<[128, 1], offset: ?>>
-      gpu.barrier
+                                                          %C: memref<64x64xf16, strided<[128, 1], offset: ?>>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %c2 = arith.constant 2 : index
+    %c64 = arith.constant 64 : index
+    %c128 = arith.constant 128 : index
+    %zero = arith.constant 0.0 : f16
+    gpu.launch blocks(%bx, %by, %bz) in (%gx = %c1, %gy = %c1, %gz = %c1)
+                          threads(%tx, %ty, %tz) in (%sx = %c32, %sy = %c2, %sz = %c2) {
+        scf.for %k = %c0 to %c128 step %c64 {
+            %tA = memref.subview %A[0, %k] [128, 64] [1, 1]
+                : memref<128x128xf16> to memref<128x64xf16, strided<[128, 1], offset: ?>>
+            %tB = memref.subview %B[%k, 0] [64, 128] [1, 1]
+                : memref<128x128xf16> to memref<64x128xf16, strided<[128, 1], offset: ?>>
+            gpu.barrier
+            %wA = memref.subview %tA[%c0, 0] [64, 64] [1, 1]
+                : memref<128x64xf16, strided<[128, 1], offset: ?>> to memref<64x64xf16, strided<[128, 1], offset: ?>>
+            %a = vector.transfer_read %wA[%c0, %c0], %zero {in_bounds = [true, true]}
+                : memref<64x64xf16, strided<[128, 1], offset: ?>>, vector<4x4xf16>
+            // accumulator-shaped tile (64x64) that is written -> must stay global
+            %acc = memref.subview %C[0, 0] [64, 64] [1, 1]
+                : memref<64x64xf16, strided<[128, 1], offset: ?>> to memref<64x64xf16, strided<[128, 1], offset: ?>>
+            vector.transfer_write %a, %acc[%c0, %c0] {in_bounds = [true, true]}
+                : vector<4x4xf16>, memref<64x64xf16, strided<[128, 1], offset: ?>>
+            gpu.barrier
+        }
+        gpu.terminator
     }
-    gpu.terminator
-  }
-  return
+    return
 }
 
 // (vector copy) 8 elements per work item, packed into one 128-bit store

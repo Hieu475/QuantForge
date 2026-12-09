@@ -18,7 +18,9 @@ def main():
         def run(mt):
             best = 1e9
             for _ in range(3):
-                t = time.time(); llm.generate(prompts, SamplingParams(temperature=0.0, max_tokens=mt, ignore_eos=True)); best = min(best, time.time() - t)
+                t = time.time()
+                llm.generate(prompts, SamplingParams(temperature=0.0, max_tokens=mt, ignore_eos=True))
+                best = min(best, time.time() - t)
             return best
         a, b = run(12), run(60)
         print(f"DECODE reqs={n:3d}: {n * 48 / (b - a):8.1f} tok/s (step {1000 * (b - a) / 48:.2f} ms)", flush=True)

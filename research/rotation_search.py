@@ -37,8 +37,11 @@ class QL(torch.nn.Module):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("model"); ap.add_argument("--block", type=int, default=128); ap.add_argument("--cands", type=int, default=8)
-    ap.add_argument("--windows", type=int, default=40); ap.add_argument("--len", type=int, default=512)
+    ap.add_argument("model")
+    ap.add_argument("--block", type=int, default=128)
+    ap.add_argument("--cands", type=int, default=8)
+    ap.add_argument("--windows", type=int, default=40)
+    ap.add_argument("--len", type=int, default=512)
     a = ap.parse_args()
     from huggingface_hub import hf_hub_download
     import pandas as pd
@@ -58,7 +61,8 @@ def main():
             for w in wins:
                 t = torch.tensor([w], device="cuda")
                 lg = m(t).logits[0, :-1].float()
-                nll += torch.nn.functional.cross_entropy(lg, t[0, 1:], reduction="sum").item(); n += len(w) - 1
+                nll += torch.nn.functional.cross_entropy(lg, t[0, 1:], reduction="sum").item()
+                n += len(w) - 1
         return math.exp(nll / n)
 
     for mode in ("fixed", "search"):
@@ -117,7 +121,8 @@ def main():
         torch.cuda.empty_cache()
         extra = f"   mean layer error fixed {sum(errs_fixed)/len(errs_fixed):.4f} -> searched {sum(errs_best)/len(errs_best):.4f}" if errs_best else ""
         print(f"PPL {mode:7s} {ppl(m):.3f}{extra}", flush=True)
-        del m; torch.cuda.empty_cache()
+        del m
+        torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":

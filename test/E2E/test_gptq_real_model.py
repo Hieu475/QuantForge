@@ -55,9 +55,16 @@ def test_gptq_is_not_worse_than_rtn_on_the_windows_where_it_once_broke():
             out.append(nn.functional.cross_entropy(m(x).logits[0, :-1].float(), x[0, 1:]).item())
         return torch.tensor(out)
 
-    m = load(); qnn.quantize_model(m, "int4", 128); qnn.quantize_model(m, "int8", only=("lm_head",), fuse=False)
-    rtn = losses(m); del m; gc.collect(); torch.cuda.empty_cache()
-    m = load(); qg.quantize_model_gptq(m, calib, 128, verbose=False); qnn.quantize_model(m, "int8", only=("lm_head",), fuse=False)
+    m = load()
+    qnn.quantize_model(m, "int4", 128)
+    qnn.quantize_model(m, "int8", only=("lm_head",), fuse=False)
+    rtn = losses(m)
+    del m
+    gc.collect()
+    torch.cuda.empty_cache()
+    m = load()
+    qg.quantize_model_gptq(m, calib, 128, verbose=False)
+    qnn.quantize_model(m, "int8", only=("lm_head",), fuse=False)
     gptq = losses(m)
     assert gptq[:len(BROKEN_WINDOWS)].max() < 5.0, gptq[:len(BROKEN_WINDOWS)]          # was 8.7 - 10.6 without the cap
     assert gptq.mean() <= rtn.mean() + 0.05, (gptq.mean().item(), rtn.mean().item())

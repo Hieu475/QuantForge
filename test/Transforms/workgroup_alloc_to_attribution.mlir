@@ -9,11 +9,11 @@
 // CHECK:         memref.store %{{.*}}, %{{.*}}[%{{.*}}, %{{.*}}] : memref<16x24xf16, #gpu.address_space<workgroup>>
 // CHECK:         memref.alloc() : memref<4xf32>
 gpu.module @m {
-  gpu.func @kernel(%v: f16, %i: index) kernel {
-    %smem = memref.alloc() : memref<16x24xf16, #gpu.address_space<workgroup>>
-    memref.store %v, %smem[%i, %i] : memref<16x24xf16, #gpu.address_space<workgroup>>
-    memref.dealloc %smem : memref<16x24xf16, #gpu.address_space<workgroup>>
-    %g = memref.alloc() : memref<4xf32>
-    gpu.return
-  }
+    gpu.func @kernel(%v: f16, %i: index) kernel {
+        %smem = memref.alloc() : memref<16x24xf16, #gpu.address_space<workgroup>>
+        memref.store %v, %smem[%i, %i] : memref<16x24xf16, #gpu.address_space<workgroup>>
+        memref.dealloc %smem : memref<16x24xf16, #gpu.address_space<workgroup>>
+        %g = memref.alloc() : memref<4xf32>
+        gpu.return
+    }
 }

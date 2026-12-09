@@ -106,7 +106,9 @@ def main():
         flush = make_flush("read256")
         for fn in (qf, marlin):
             for _ in range(4):
-                flush(); act.max(); fn()
+                flush()
+                act.max()
+                fn()
             torch.cuda.synchronize()
         return
     nbytes = K * N // 2 + (K // G) * N * 2

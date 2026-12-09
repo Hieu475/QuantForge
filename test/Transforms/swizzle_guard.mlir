@@ -13,17 +13,17 @@
 // CHECK:         arith.remui
 // CHECK:         arith.xori
 func.func @mixed_access(%v: f16, %i: index) {
-  %zero = arith.constant 0.0 : f16
-  %c0 = arith.constant 0 : index
-  %s = memref.alloc() : memref<16x16xf16, #gpu.address_space<workgroup>>
-  memref.store %v, %s[%i, %i] : memref<16x16xf16, #gpu.address_space<workgroup>>
-  %r = vector.transfer_read %s[%c0, %c0], %zero {in_bounds = [true]}
-    : memref<16x16xf16, #gpu.address_space<workgroup>>, vector<4xf16>
-  return
+    %zero = arith.constant 0.0 : f16
+    %c0 = arith.constant 0 : index
+    %s = memref.alloc() : memref<16x16xf16, #gpu.address_space<workgroup>>
+    memref.store %v, %s[%i, %i] : memref<16x16xf16, #gpu.address_space<workgroup>>
+    %r = vector.transfer_read %s[%c0, %c0], %zero {in_bounds = [true]}
+        : memref<16x16xf16, #gpu.address_space<workgroup>>, vector<4xf16>
+    return
 }
 func.func @plain_access(%v: f16, %i: index) {
-  %s = memref.alloc() : memref<16x16xf16, #gpu.address_space<workgroup>>
-  memref.store %v, %s[%i, %i] : memref<16x16xf16, #gpu.address_space<workgroup>>
-  %x = memref.load %s[%i, %i] : memref<16x16xf16, #gpu.address_space<workgroup>>
-  return
+    %s = memref.alloc() : memref<16x16xf16, #gpu.address_space<workgroup>>
+    memref.store %v, %s[%i, %i] : memref<16x16xf16, #gpu.address_space<workgroup>>
+    %x = memref.load %s[%i, %i] : memref<16x16xf16, #gpu.address_space<workgroup>>
+    return
 }

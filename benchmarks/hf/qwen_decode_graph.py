@@ -48,7 +48,8 @@ def run(model, tok, prompt, steps, max_len=256, compile=False):
     with torch.cuda.graph(g):
         nxt = step()
     toks = [tok_in.clone()]
-    torch.cuda.synchronize(); t = time.time()
+    torch.cuda.synchronize()
+    t = time.time()
     for _ in range(steps):
         g.replay()
         tok_in.copy_(nxt)

@@ -32,7 +32,9 @@ def main():
     tok = AutoTokenizer.from_pretrained(ns.model)
     prompt = "Explain in one paragraph why the sky is blue."
     load = lambda: AutoModelForCausalLM.from_pretrained(ns.model, dtype=torch.float16, low_cpu_mem_usage=True).eval()  # noqa: E731
-    m4 = load(); qnn.quantize_model(m4, "int4", 128); qnn.quantize_model(m4, "int8", only=("lm_head",), fuse=False)
+    m4 = load()
+    qnn.quantize_model(m4, "int4", 128)
+    qnn.quantize_model(m4, "int8", only=("lm_head",), fuse=False)
     m16 = load().cuda() if ns.fp16 else None
     r4, r16 = [], []
     for _ in range(ns.repeats):

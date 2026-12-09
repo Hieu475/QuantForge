@@ -26,23 +26,23 @@
 // CHECK-NEXT:      }
 // CHECK:         } {mapping = [#gpu.block<y>, #gpu.block<x>]}
 func.func @manual_semantic_barrier_tags() {
-  %c0 = arith.constant 0 : index
-  %c1 = arith.constant 1 : index
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
 
-  scf.forall (%m, %n) = (%c0, %c0) to (%c1, %c1) step (%c1, %c1) {
-    scf.for %k = %c0 to %c1 step %c1 {
-      scf.for %load = %c0 to %c1 step %c1 {
-        scf.yield
-      } {quantforge.sram_load}
-      scf.for %compute = %c0 to %c1 step %c1 {
-        scf.yield
-      } {quantforge.compute}
-      scf.yield
+    scf.forall (%m, %n) = (%c0, %c0) to (%c1, %c1) step (%c1, %c1) {
+        scf.for %k = %c0 to %c1 step %c1 {
+            scf.for %load = %c0 to %c1 step %c1 {
+                scf.yield
+            } {quantforge.sram_load}
+            scf.for %compute = %c0 to %c1 step %c1 {
+                scf.yield
+            } {quantforge.compute}
+            scf.yield
+        }
+        scf.forall.in_parallel {
+        }
     }
-    scf.forall.in_parallel {
-    }
-  }
-  return
+    return
 }
 
 // -----------------------------------------------------------------
@@ -80,15 +80,15 @@ func.func @manual_semantic_barrier_tags() {
 // CHECK:         } {mapping = [#gpu.block<y>, #gpu.block<x>]}
 
 func.func @matmul_gpu_mapped(
-    %A : tensor<4096x4096xf16>,
-    %B : tensor<4096x4096xf16>,
-    %C : tensor<4096x4096xf16>) -> tensor<4096x4096xf16>
+        %A : tensor<4096x4096xf16>,
+        %B : tensor<4096x4096xf16>,
+        %C : tensor<4096x4096xf16>) -> tensor<4096x4096xf16>
 {
-  %result = linalg.matmul
-    ins(%A, %B : tensor<4096x4096xf16>, tensor<4096x4096xf16>)
-    outs(%C    : tensor<4096x4096xf16>)
-    -> tensor<4096x4096xf16>
-  return %result : tensor<4096x4096xf16>
+    %result = linalg.matmul
+        ins(%A, %B : tensor<4096x4096xf16>, tensor<4096x4096xf16>)
+        outs(%C    : tensor<4096x4096xf16>)
+        -> tensor<4096x4096xf16>
+    return %result : tensor<4096x4096xf16>
 }
 
 // -----------------------------------------------------------------
@@ -100,17 +100,17 @@ func.func @matmul_gpu_mapped(
 // CHECK:         scf.forall
 // CHECK:         } {mapping = [#gpu.block<y>, #gpu.block<x>]}
 func.func @multi_block_forall_map() {
-  %c0 = arith.constant 0 : index
-  %c128 = arith.constant 128 : index
-  %c256 = arith.constant 256 : index
+    %c0 = arith.constant 0 : index
+    %c128 = arith.constant 128 : index
+    %c256 = arith.constant 256 : index
 
-  scf.forall (%i, %j) = (%c0, %c0) to (%c256, %c256) step (%c128, %c128) {
-    scf.forall.in_parallel {
+    scf.forall (%i, %j) = (%c0, %c0) to (%c256, %c256) step (%c128, %c128) {
+        scf.forall.in_parallel {
+        }
     }
-  }
-  scf.forall (%m, %n) = (%c0, %c0) to (%c256, %c256) step (%c128, %c128) {
-    scf.forall.in_parallel {
+    scf.forall (%m, %n) = (%c0, %c0) to (%c256, %c256) step (%c128, %c128) {
+        scf.forall.in_parallel {
+        }
     }
-  }
-  return
+    return
 }

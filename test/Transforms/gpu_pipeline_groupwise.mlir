@@ -26,10 +26,10 @@
 // SCALAR-DAG: ld.global.u8
 // UNFUSED-DAG: gpu.binary @w4a16_gemm_kernel_0
 func.func @w4a16_gemm(%act: tensor<128x128xf16>, %wp: tensor<128x64xi8>,
-                      %scale: tensor<2x128xf16>, %zp: tensor<2x128xi8>,
-                      %c: tensor<128x128xf32>) -> tensor<128x128xf32> {
-  %w = qf.unpack %wp : tensor<128x64xi8> -> tensor<128x128xi8>
-  %wf = qf.dequant %w, %scale, %zp : tensor<128x128xi8>, tensor<2x128xf16>, tensor<2x128xi8> -> tensor<128x128xf16>
-  %r = linalg.matmul ins(%act, %wf : tensor<128x128xf16>, tensor<128x128xf16>) outs(%c : tensor<128x128xf32>) -> tensor<128x128xf32>
-  return %r : tensor<128x128xf32>
+                                            %scale: tensor<2x128xf16>, %zp: tensor<2x128xi8>,
+                                            %c: tensor<128x128xf32>) -> tensor<128x128xf32> {
+    %w = qf.unpack %wp : tensor<128x64xi8> -> tensor<128x128xi8>
+    %wf = qf.dequant %w, %scale, %zp : tensor<128x128xi8>, tensor<2x128xf16>, tensor<2x128xi8> -> tensor<128x128xf16>
+    %r = linalg.matmul ins(%act, %wf : tensor<128x128xf16>, tensor<128x128xf16>) outs(%c : tensor<128x128xf32>) -> tensor<128x128xf32>
+    return %r : tensor<128x128xf32>
 }

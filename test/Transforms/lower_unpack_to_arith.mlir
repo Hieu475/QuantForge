@@ -29,9 +29,9 @@
 // CHECK:         tensor.collapse_shape %[[GEN]] {{\[}}[0], [1, 2]{{\]}}
 // CHECK-SAME:        : tensor<4096x2048x2xi8> into tensor<4096x4096xi8>
 func.func @unpack_2d_basic(%packed: tensor<4096x2048xi8>)
-                            -> tensor<4096x4096xi8> {
-  %unpacked = qf.unpack %packed : tensor<4096x2048xi8> -> tensor<4096x4096xi8>
-  return %unpacked : tensor<4096x4096xi8>
+                                                        -> tensor<4096x4096xi8> {
+    %unpacked = qf.unpack %packed : tensor<4096x2048xi8> -> tensor<4096x4096xi8>
+    return %unpacked : tensor<4096x4096xi8>
 }
 
 // =====================================================================
@@ -46,8 +46,8 @@ func.func @unpack_2d_basic(%packed: tensor<4096x2048xi8>)
 // CHECK:         linalg.generic
 // CHECK:         tensor.collapse_shape {{.*}} : tensor<2x2x2xi8> into tensor<2x4xi8>
 func.func @unpack_small(%packed: tensor<2x2xi8>) -> tensor<2x4xi8> {
-  %unpacked = qf.unpack %packed : tensor<2x2xi8> -> tensor<2x4xi8>
-  return %unpacked : tensor<2x4xi8>
+    %unpacked = qf.unpack %packed : tensor<2x2xi8> -> tensor<2x4xi8>
+    return %unpacked : tensor<2x4xi8>
 }
 
 // =====================================================================
@@ -62,7 +62,7 @@ func.func @unpack_small(%packed: tensor<2x2xi8>) -> tensor<2x4xi8> {
 // CHECK:         linalg.generic
 // CHECK:         tensor.collapse_shape {{.*}} : tensor<2048x4096x2xi8> into tensor<2048x8192xi8>
 func.func @unpack_gemv_weight(%packed: tensor<2048x4096xi8>)
-                               -> tensor<2048x8192xi8> {
-  %unpacked = qf.unpack %packed : tensor<2048x4096xi8> -> tensor<2048x8192xi8>
-  return %unpacked : tensor<2048x8192xi8>
+                                                              -> tensor<2048x8192xi8> {
+    %unpacked = qf.unpack %packed : tensor<2048x4096xi8> -> tensor<2048x8192xi8>
+    return %unpacked : tensor<2048x8192xi8>
 }

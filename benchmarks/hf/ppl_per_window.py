@@ -48,10 +48,21 @@ def main():
     calib = qgptq.calibration_ids(tok, "\n\n".join(pd.read_parquet(ns.train)["text"]), 128, 512)
     load = lambda: AutoModelForCausalLM.from_pretrained(ns.model, dtype=torch.float16, low_cpu_mem_usage=True).eval()  # noqa: E731
     res = {}
-    m = load().cuda(); res["fp16"] = window_losses(m, ids, ns.seqlen); del m; gc.collect(); torch.cuda.empty_cache()
-    m = load(); qnn.quantize_model(m, "int4", ns.group_size); qnn.quantize_model(m, "int8", only=("lm_head",), fuse=False)
-    res["RTN"] = window_losses(m, ids, ns.seqlen); del m; gc.collect(); torch.cuda.empty_cache()
-    m = load(); qgptq.quantize_model_gptq(m, calib, ns.group_size, verbose=False, **({} if ns.token_clip is None else {"token_clip": ns.token_clip})); qnn.quantize_model(m, "int8", only=("lm_head",), fuse=False)
+    m = load().cuda()
+    res["fp16"] = window_losses(m, ids, ns.seqlen)
+    del m
+    gc.collect()
+    torch.cuda.empty_cache()
+    m = load()
+    qnn.quantize_model(m, "int4", ns.group_size)
+    qnn.quantize_model(m, "int8", only=("lm_head",), fuse=False)
+    res["RTN"] = window_losses(m, ids, ns.seqlen)
+    del m
+    gc.collect()
+    torch.cuda.empty_cache()
+    m = load()
+    qgptq.quantize_model_gptq(m, calib, ns.group_size, verbose=False, **({} if ns.token_clip is None else {"token_clip": ns.token_clip}))
+    qnn.quantize_model(m, "int8", only=("lm_head",), fuse=False)
     res["GPTQ"] = window_losses(m, ids, ns.seqlen)
     n = len(res["fp16"])
     for name, l in res.items():

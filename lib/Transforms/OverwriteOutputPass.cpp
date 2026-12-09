@@ -32,62 +32,64 @@ namespace {
 
 struct OverwriteOutputPass
     : public PassWrapper<OverwriteOutputPass, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(OverwriteOutputPass)
-  StringRef getArgument() const override { return "quantforge-overwrite-output"; }
-  StringRef getDescription() const override {
-    return "Start the accumulators from zero instead of the content of C (C = A @ W).";
-  }
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<arith::ArithDialect, vector::VectorDialect>();
-  }
-
-  void runOnOperation() override {
-    SmallVector<vector::LoadOp> loads;
-    getOperation().walk([&](scf::ForOp loop) {
-      if (!loop->getParentOfType<gpu::LaunchOp>())
-        return;
-      bool isK = false;
-      for (Operation &op : loop.getBody()->without_terminator())
-        if (isa<gpu::BarrierOp, nvgpu::DeviceAsyncWaitOp>(&op))
-          isK = true;
-      if (!isK)
-        return;
-      // The accumulators are assembled as insert(load rank-1 fragment, ...) chains. Loop-carried
-      // values that are themselves a plain vector.load (the look-ahead registers of
-      // quantforge-prefetch-weight-loads: packed bytes, scales, zero points) must not be touched,
-      // so only loads that are the *source* of a vector.insert are zeroed.
-      SmallVector<Value> work(loop.getInitArgs().begin(), loop.getInitArgs().end());
-      while (!work.empty()) {
-        Value v = work.pop_back_val();
-        auto ins = v.getDefiningOp<vector::InsertOp>();
-        if (!ins)
-          continue;
-        work.push_back(ins.getDest());
-        if (auto ld = ins.getSource().getDefiningOp<vector::LoadOp>())
-          if (!ld.getMemRefType().getMemorySpace() &&
-              (isa<FloatType>(ld.getVectorType().getElementType()) ||
-               ld.getVectorType().getElementType().isInteger(32))) // f32 / i32 accumulators
-            loads.push_back(ld);
-      }
-    });
-    for (vector::LoadOp ld : loads) {
-      if (!ld->getParentOp()) // already handled
-        continue;
-      OpBuilder b(ld);
-      Value zero = b.create<arith::ConstantOp>(
-          ld.getLoc(), DenseElementsAttr::get(ld.getVectorType(),
-                                              b.getZeroAttr(ld.getVectorType().getElementType())));
-      ld.getResult().replaceAllUsesWith(zero);
-      ld->erase();
+    MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(OverwriteOutputPass)
+    StringRef getArgument() const override {
+        return "quantforge-overwrite-output";
     }
-  }
+    StringRef getDescription() const override {
+        return "Start the accumulators from zero instead of the content of C (C = A @ W).";
+    }
+    void getDependentDialects(DialectRegistry &registry) const override {
+        registry.insert<arith::ArithDialect, vector::VectorDialect>();
+    }
+
+    void runOnOperation() override {
+        SmallVector<vector::LoadOp> loads;
+        getOperation().walk([&](scf::ForOp loop) {
+            if (!loop->getParentOfType<gpu::LaunchOp>())
+                return;
+            bool isK = false;
+            for (Operation &op : loop.getBody()->without_terminator())
+                if (isa<gpu::BarrierOp, nvgpu::DeviceAsyncWaitOp>(&op))
+                    isK = true;
+            if (!isK)
+                return;
+            // The accumulators are assembled as insert(load rank-1 fragment, ...) chains. Loop-carried
+            // values that are themselves a plain vector.load (the look-ahead registers of
+            // quantforge-prefetch-weight-loads: packed bytes, scales, zero points) must not be touched,
+            // so only loads that are the *source* of a vector.insert are zeroed.
+            SmallVector<Value> work(loop.getInitArgs().begin(), loop.getInitArgs().end());
+            while (!work.empty()) {
+                Value v = work.pop_back_val();
+                auto ins = v.getDefiningOp<vector::InsertOp>();
+                if (!ins)
+                    continue;
+                work.push_back(ins.getDest());
+                if (auto ld = ins.getSource().getDefiningOp<vector::LoadOp>())
+                    if (!ld.getMemRefType().getMemorySpace() &&
+                        (isa<FloatType>(ld.getVectorType().getElementType()) ||
+                         ld.getVectorType().getElementType().isInteger(32))) // f32 / i32 accumulators
+                        loads.push_back(ld);
+            }
+        });
+        for (vector::LoadOp ld : loads) {
+            if (!ld->getParentOp()) // already handled
+                continue;
+            OpBuilder b(ld);
+            Value zero = b.create<arith::ConstantOp>(
+                ld.getLoc(), DenseElementsAttr::get(ld.getVectorType(),
+                                                    b.getZeroAttr(ld.getVectorType().getElementType())));
+            ld.getResult().replaceAllUsesWith(zero);
+            ld->erase();
+        }
+    }
 };
 
 } // namespace
 
 std::unique_ptr<Pass> mlir::quantforge::createOverwriteOutputPass() {
-  return std::make_unique<OverwriteOutputPass>();
+    return std::make_unique<OverwriteOutputPass>();
 }
 void mlir::quantforge::registerOverwriteOutputPass() {
-  PassRegistration<OverwriteOutputPass>();
+    PassRegistration<OverwriteOutputPass>();
 }

@@ -23,19 +23,19 @@ namespace mlir::quantforge {
 /// type `inputTy` (see the file comment).
 inline bool isValidDequantParamType(RankedTensorType inputTy,
                                     RankedTensorType paramTy) {
-  if (paramTy.getRank() == 0)
+    if (paramTy.getRank() == 0)
+        return true;
+    if (paramTy.getRank() != inputTy.getRank())
+        return false;
+    for (int64_t d = 0; d < inputTy.getRank(); ++d) {
+        int64_t x = inputTy.getDimSize(d), p = paramTy.getDimSize(d);
+        if (x == p)
+            continue;
+        if (ShapedType::isDynamic(x) || ShapedType::isDynamic(p) || p <= 0 ||
+            x % p != 0)
+            return false;
+    }
     return true;
-  if (paramTy.getRank() != inputTy.getRank())
-    return false;
-  for (int64_t d = 0; d < inputTy.getRank(); ++d) {
-    int64_t x = inputTy.getDimSize(d), p = paramTy.getDimSize(d);
-    if (x == p)
-      continue;
-    if (ShapedType::isDynamic(x) || ShapedType::isDynamic(p) || p <= 0 ||
-        x % p != 0)
-      return false;
-  }
-  return true;
 }
 
 /// Indexing map (generic loop dims -> scale/zp element) for a linalg.generic
@@ -44,31 +44,31 @@ inline bool isValidDequantParamType(RankedTensorType inputTy,
 inline FailureOr<AffineMap>
 getDequantParamMap(RankedTensorType inputTy, RankedTensorType paramTy,
                    ArrayRef<AffineExpr> elemExprs, unsigned numLoopDims) {
-  MLIRContext *ctx = inputTy.getContext();
-  if (!isValidDequantParamType(inputTy, paramTy))
-    return failure();
-  if (paramTy.getRank() == 0)
-    return AffineMap::get(numLoopDims, 0, {}, ctx);
-  SmallVector<AffineExpr> results;
-  for (int64_t d = 0; d < inputTy.getRank(); ++d) {
-    int64_t x = inputTy.getDimSize(d), p = paramTy.getDimSize(d);
-    if (x == p)
-      results.push_back(elemExprs[d]);
-    else if (p == 1)
-      results.push_back(getAffineConstantExpr(0, ctx));
-    else
-      results.push_back(elemExprs[d].floorDiv(x / p));
-  }
-  return AffineMap::get(numLoopDims, 0, results, ctx);
+    MLIRContext *ctx = inputTy.getContext();
+    if (!isValidDequantParamType(inputTy, paramTy))
+        return failure();
+    if (paramTy.getRank() == 0)
+        return AffineMap::get(numLoopDims, 0, {}, ctx);
+    SmallVector<AffineExpr> results;
+    for (int64_t d = 0; d < inputTy.getRank(); ++d) {
+        int64_t x = inputTy.getDimSize(d), p = paramTy.getDimSize(d);
+        if (x == p)
+            results.push_back(elemExprs[d]);
+        else if (p == 1)
+            results.push_back(getAffineConstantExpr(0, ctx));
+        else
+            results.push_back(elemExprs[d].floorDiv(x / p));
+    }
+    return AffineMap::get(numLoopDims, 0, results, ctx);
 }
 
 /// Convenience: logical index == loop dim d for every dim (pointwise generic).
 inline FailureOr<AffineMap> getDequantParamMapIdentity(RankedTensorType inputTy,
                                                        RankedTensorType paramTy) {
-  SmallVector<AffineExpr> exprs;
-  for (int64_t d = 0; d < inputTy.getRank(); ++d)
-    exprs.push_back(getAffineDimExpr(d, inputTy.getContext()));
-  return getDequantParamMap(inputTy, paramTy, exprs, inputTy.getRank());
+    SmallVector<AffineExpr> exprs;
+    for (int64_t d = 0; d < inputTy.getRank(); ++d)
+        exprs.push_back(getAffineDimExpr(d, inputTy.getContext()));
+    return getDequantParamMap(inputTy, paramTy, exprs, inputTy.getRank());
 }
 
 } // namespace mlir::quantforge

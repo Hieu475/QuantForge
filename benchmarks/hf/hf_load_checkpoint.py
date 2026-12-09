@@ -68,7 +68,8 @@ def main():
     ref = twin.cuda()
     qf = dense
     st = qnn.load_quantized_checkpoint(qf, ns.ckpt, ns.method, zeros_offset=ns.zeros_offset)
-    gc.collect(); torch.cuda.empty_cache()
+    gc.collect()
+    torch.cuda.empty_cache()
     print(f"loaded {st['quantized']} {ns.method} layers (act-order: {st['act_order']}, fused qkv {st['fused_qkv']}, "
           f"mlp {st['fused_mlp']})")
     ppl_ref, ppl_qf = perplexity(ref, ids, ns.seqlen), perplexity(qf, ids, ns.seqlen)
@@ -82,7 +83,9 @@ def main():
     a, b = gen(ref), gen(qf)
     print(f"  greedy decode: {int((a == b).sum())}/{a.numel()} tokens identical to the dequantised twin")
     print("  quantforge says:", tok.decode(b, skip_special_tokens=True).replace("\n", " ")[-160:])
-    del ref; gc.collect(); torch.cuda.empty_cache()
+    del ref
+    gc.collect()
+    torch.cuda.empty_cache()
     print(f"  CUDA-graph decode: {graph_run(qf, tok, prompt, 48)[0]:.1f} tok/s")
 
 

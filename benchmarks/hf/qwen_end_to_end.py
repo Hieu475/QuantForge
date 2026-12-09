@@ -167,7 +167,8 @@ def perplexity(model, ids, seqlen):
         x = ids[i * seqlen:(i + 1) * seqlen].unsqueeze(0).cuda()
         logits = model(x).logits.float()
         loss = nn.functional.cross_entropy(logits[0, :-1], x[0, 1:], reduction="sum")
-        nll += loss.item(); n += seqlen - 1
+        nll += loss.item()
+        n += seqlen - 1
     return math.exp(nll / n)
 
 
@@ -220,7 +221,8 @@ def main():
 
     for name, m in (("fp16", fp16), ("quantforge", qf)):
         greedy(m, tok, prompt, 8)
-        torch.cuda.synchronize(); t = time.time()
+        torch.cuda.synchronize()
+        t = time.time()
         out = greedy(m, tok, prompt, ns.new_tokens)
         torch.cuda.synchronize()
         print(f"  decode speed {name:12s} {out.numel() / (time.time() - t):6.1f} tokens/s (HF generate, batch 1)")

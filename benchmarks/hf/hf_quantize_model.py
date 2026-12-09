@@ -59,7 +59,9 @@ def main():
     if not ns.no_fp16:
         m = load().cuda()
         res["fp16"] = (perplexity(m, ids, ns.seqlen), graph_speed(m, tok, prompt), torch.cuda.memory_allocated())
-        del m; gc.collect(); torch.cuda.empty_cache()
+        del m
+        gc.collect()
+        torch.cuda.empty_cache()
 
     m = load()
     t = time.time()

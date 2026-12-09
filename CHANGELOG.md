@@ -48,32 +48,32 @@ First release since 0.4.0 (0.5.0 below was never tagged or published).
 
 * **Register-B decode (`QUANTFORGE_BIR=1`, still off by default): the vLLM hook now runs, and a new kernel variant puts QuantForge level with Marlin at 1-8 concurrent requests on the RTX 4050.** vLLM 0.25, Qwen2.5-1.5B-Instruct-GPTQ-Int4, tokens/s, 2 rounds each (`benchmarks/vllm/vllm_batch_sweep.py`):
 
-  | requests | BIR=0 | BIR=1 | Marlin |
-  |---|---|---|---|
-  | 1 | 127 / 128 | 138 / 138 | 137 / 138 |
-  | 4 | 498 / 499 | 531 / 532 | 537 / 538 |
-  | 8 | 979 / 979 | 1031 / 1030 | 1052 / 1059 |
-  | 16 | 1901 / 1903 | 1905 / 1908 (compiled kernel) | 2028 / 2063 |
+    | requests | BIR=0 | BIR=1 | Marlin |
+    |---|---|---|---|
+    | 1 | 127 / 128 | 138 / 138 | 137 / 138 |
+    | 4 | 498 / 499 | 531 / 532 | 537 / 538 |
+    | 8 | 979 / 979 | 1031 / 1030 | 1052 / 1059 |
+    | 16 | 1901 / 1903 | 1905 / 1908 (compiled kernel) | 2028 / 2063 |
 
-  - The earlier hook never ran: vLLM traces `_apply` once for every batch size and drops the guards, so the Python test on the row count was fixed to the branch taken at trace time (nsys: no `bir_gemm` in the profile, the BIR=1 numbers of the previous entry were BIR=0). The plugin now calls one op, `quantforge::w4a16_gemm_dec`, which picks the kernel in C++ from the real row count: the register-B kernel up to `QUANTFORGE_BIR_MAX_ROWS` rows (default 8; its 9-16-row path loses 6 % at 16 requests), else `w4a16_gemm_kfold`. The K split is carried by the shape of the repacked weights (`bir.for_op`, uint8 [S, L]), so a cached compiled graph stays right.
-  - Kernel variant 2 (`bir_gemm_sw`): the K order inside every 64-wide block is permuted the same way in the repacked weights and in the reading of the activations, so each thread reads 32 contiguous bytes of its activation row per 64 K straight into registers (no shared memory, no barrier, no ldmatrix); and the mma computes y^T = W^T x^T, the dequantised weights being the A operand and up to 8 activation rows the n = 8 B operand: half the mma of variant 0, and no register moves (variant 1, the same without the swap, spent 295 of its 1001 instructions per 128 K in `IMAD.MOV`; variant 2: 768). RTX 4050, 1 row, weights in L2 (us): 1536x17920 23.3 (Marlin 28.4, variant 0 34.8), 8960x1536 13.3 (15.2), 1536x1536 6.1 (7.1); weights from DRAM: equal to Marlin (both at 93-95 % of DRAM bandwidth in ncu).
-  - The split-K sum is fused into the kernel (the last block of a column strip, counted by an atomic counter that it resets, adds the S partials in slice order: deterministic, one launch). Inlined, this tail changed the schedule of the main loop (1536x17920 warm 27.4 us instead of 23.5); it is `__noinline__`.
-  - K split rule (`bir.splits`): the divisor of K / 128 whose grid is nearest to 2 blocks per SM. With weights from DRAM at 8 rows fewer slices win (8960x1536: S = 5 44.0 us, S = 10 46.1, Marlin 43.0); with weights in L2 more (5-7 blocks per SM). In vLLM at 8 requests the old target (4 blocks / SM) left `down_proj` at 49.1 us per call against Marlin's 41.6.
-  - Cost: a second copy of the INT4 weights (4.5 bits per weight) while it is on; `QUANTFORGE_BIR_BUDGET_MB` caps it (default: no cap), the layers past the cap keep the other kernels. RTX 3090: not measured yet (`benchmarks/results/rtx3090_bir/run_bir.sh`).
+    - The earlier hook never ran: vLLM traces `_apply` once for every batch size and drops the guards, so the Python test on the row count was fixed to the branch taken at trace time (nsys: no `bir_gemm` in the profile, the BIR=1 numbers of the previous entry were BIR=0). The plugin now calls one op, `quantforge::w4a16_gemm_dec`, which picks the kernel in C++ from the real row count: the register-B kernel up to `QUANTFORGE_BIR_MAX_ROWS` rows (default 8; its 9-16-row path loses 6 % at 16 requests), else `w4a16_gemm_kfold`. The K split is carried by the shape of the repacked weights (`bir.for_op`, uint8 [S, L]), so a cached compiled graph stays right.
+    - Kernel variant 2 (`bir_gemm_sw`): the K order inside every 64-wide block is permuted the same way in the repacked weights and in the reading of the activations, so each thread reads 32 contiguous bytes of its activation row per 64 K straight into registers (no shared memory, no barrier, no ldmatrix); and the mma computes y^T = W^T x^T, the dequantised weights being the A operand and up to 8 activation rows the n = 8 B operand: half the mma of variant 0, and no register moves (variant 1, the same without the swap, spent 295 of its 1001 instructions per 128 K in `IMAD.MOV`; variant 2: 768). RTX 4050, 1 row, weights in L2 (us): 1536x17920 23.3 (Marlin 28.4, variant 0 34.8), 8960x1536 13.3 (15.2), 1536x1536 6.1 (7.1); weights from DRAM: equal to Marlin (both at 93-95 % of DRAM bandwidth in ncu).
+    - The split-K sum is fused into the kernel (the last block of a column strip, counted by an atomic counter that it resets, adds the S partials in slice order: deterministic, one launch). Inlined, this tail changed the schedule of the main loop (1536x17920 warm 27.4 us instead of 23.5); it is `__noinline__`.
+    - K split rule (`bir.splits`): the divisor of K / 128 whose grid is nearest to 2 blocks per SM. With weights from DRAM at 8 rows fewer slices win (8960x1536: S = 5 44.0 us, S = 10 46.1, Marlin 43.0); with weights in L2 more (5-7 blocks per SM). In vLLM at 8 requests the old target (4 blocks / SM) left `down_proj` at 49.1 us per call against Marlin's 41.6.
+    - Cost: a second copy of the INT4 weights (4.5 bits per weight) while it is on; `QUANTFORGE_BIR_BUDGET_MB` caps it (default: no cap), the layers past the cap keep the other kernels. RTX 3090: not measured yet (`benchmarks/results/rtx3090_bir/run_bir.sh`).
 
 * **RTX 3090: the B-in-registers prototype (`benchmarks/proto/bir_warm.cu`) reaches Marlin at 16 rows, the compiled kernel does not** (RTX 3090, cold weights, best split-K of the prototype, µs per call; the prototype adds f32 atomics and no f16 conversion, ~1.5 us more; `benchmarks/results/rtx3090_sm86/proto3090/`, Marlin and W4A16 from `loadfix/marlin_ops.txt`, same cold method):
 
-  | rows | shape (K x N) | prototype | Marlin | compiled W4A16 |
-  |---|---|---|---|---|
-  | 16 | 3584 x 3584 | 16.4 | 18.4 | 27.6 |
-  | 16 | 3584 x 4608 | 18.4 | 20.5 | 28.7 |
-  | 16 | 18944 x 3584 | 53.2 | 51.2 | 74.8 |
-  | 32 | 3584 x 3584 | 28.7 | 25.6 | 29.7 |
-  | 32 | 18944 x 3584 | 90.1 | 96.3 | 117.8 |
-  | 64 | 3584 x 3584 | 50.2 | 45.1 | 49.2 |
-  | 64 | 18944 x 3584 | 197.6 | 178.2 | 210.9 |
+    | rows | shape (K x N) | prototype | Marlin | compiled W4A16 |
+    |---|---|---|---|---|
+    | 16 | 3584 x 3584 | 16.4 | 18.4 | 27.6 |
+    | 16 | 3584 x 4608 | 18.4 | 20.5 | 28.7 |
+    | 16 | 18944 x 3584 | 53.2 | 51.2 | 74.8 |
+    | 32 | 3584 x 3584 | 28.7 | 25.6 | 29.7 |
+    | 32 | 18944 x 3584 | 90.1 | 96.3 | 117.8 |
+    | 64 | 3584 x 3584 | 50.2 | 45.1 | 49.2 |
+    | 64 | 18944 x 3584 | 197.6 | 178.2 | 210.9 |
 
-  On the RTX 4050 with the weights in L2 (the warm regime, where DRAM does not hide the SM) the same at 16 rows: 3584 x 3584 18.4 us (Marlin 19.5, compiled 36.9), 8192 x 1792 20.2 (19.6, 45.1). So the 0.6-0.7 of Marlin at 1-16 rows is the kernel structure, not the dequantisation (see the negative result below): the compiled kernel stages the dequantised B through shared memory and a barrier, the prototype loads 16 B per thread of weights repacked offline into the mma fragment order and dequantises straight into the `mma.sync` operands. At 32 rows and above the prototype gains little (64 rows: no better than the compiled kernel on 3584 x 3584, 10 % behind Marlin on 18944 x 3584), the earlier "saturates at 40 us" holds for 32+ rows only. Caveats: one input per shape, 30 timings, no other process on the card (`env.txt`); the prototype has no bias, epilogue or f16 output.
+    On the RTX 4050 with the weights in L2 (the warm regime, where DRAM does not hide the SM) the same at 16 rows: 3584 x 3584 18.4 us (Marlin 19.5, compiled 36.9), 8192 x 1792 20.2 (19.6, 45.1). So the 0.6-0.7 of Marlin at 1-16 rows is the kernel structure, not the dequantisation (see the negative result below): the compiled kernel stages the dequantised B through shared memory and a barrier, the prototype loads 16 B per thread of weights repacked offline into the mma fragment order and dequantises straight into the `mma.sync` operands. At 32 rows and above the prototype gains little (64 rows: no better than the compiled kernel on 3584 x 3584, 10 % behind Marlin on 18944 x 3584), the earlier "saturates at 40 us" holds for 32+ rows only. Caveats: one input per shape, 30 timings, no other process on the card (`env.txt`); the prototype has no bias, epilogue or f16 output.
 
 * **Planners no longer save a decision measured while the GPU's timings drift.** RTX 3090, planning 256 rows of `down_proj` (18944 x 3584) from empty caches, 8 caches in a row (`benchmarks/plan_repeat.py`, `QUANTFORGE_PLAN_VERBOSE=1`, log in `benchmarks/results/rtx3090_sm86/plan256b/`): the narrow tile (64 / 32 / 32 / 64) won every time, 601-731 us against the rule's 763-818 us, all 17 candidates built. The same kernel read 550, 750, 900 and 1680 us in successive caches of the process, the shared card slowing down for minutes. Where the card was steady (caches 1-3) split-K 4 won too (best 535-554 us against plain 602-613, op 569 us against 636 for the plain tile); in the slow stretch it lost (the candidate read 934-1982 us) and `""` was saved, for good. The same happened once in the earlier run (one cache in four saved no tile plan for 256 rows: 813 us against 636, op through `plan_repeat.py`; the cause was not recorded then, the log was added after). Now `_time_two_passes` compares each kernel's two passes (median ratio over the kernels, `DRIFT` 1.10), repeats them up to 3 times, and if they still disagree the planner (`plan_tile`, `plan_pipeline`, `plan_atomic`, the 16-row planner) keeps the decision for the process only (`autotune._remember`, `_session`; never written to the cache file), so the next process measures again. A drift that is the same in both passes is not caught: that needs a reference outside the planner. Not measured on the server since the change (the drift cannot be summoned); 4 unit tests with a fake timer.
 
@@ -196,64 +196,64 @@ First release prepared for PyPI under the distribution name `quantforge-llm` (th
 * GPTQ for W4A8: `quantforge.quantize.gptq.gptq_quantize_weight_w4a8`, `quantize_model_gptq(..., fmt="w4a8")`, `quant.w4a8_group_params` (shared by RTN and GPTQ): perplexity 23.7 -> 21.1 / 22.1 -> 19.9 / 14.7 -> 13.7 (Qwen2.5-0.5B / Llama-3.2-1B / Qwen2.5-1.5B), within 0.6 of INT4 W4A16 GPTQ. `benchmarks/hf/w4a8_gptq.py`.
 
 * W4A8: `quantize_model(model, "w4a8")` / `W4A8Linear` / `quantforge.compiler.e2e.W4A8GemmDq` / `quantforge.quantize.quant.w4a8_quantize`: INT4 weights (progressive quantisation: INT8 per channel, INT4 per group of 128 with an integer scale and zero point) and INT8 activations in ONE kernel,
-  the int8 weight built by a `linalg.generic` producer fused into the tile loads (no compiler change). Kernel 1.11-1.26x cuBLAS fp16, 1.37-1.87x QF W4A16; whole-model prefill 1.01x / 1.07x / 1.04x of fp16 (Qwen2.5-0.5B / Llama-3.2-1B / Qwen2.5-1.5B) at INT4 quality, 2-2.6x less weight memory
-  than fp16. `benchmarks/ops/w4a8_gemm.py`, `benchmarks/hf/hf_fp8_w8a8.py` variant `w4a8`; `INT8W8A8Linear` gained `concat` / `_build_kernel` / `_launch` hooks (shared-input fusion works for both).
+    the int8 weight built by a `linalg.generic` producer fused into the tile loads (no compiler change). Kernel 1.11-1.26x cuBLAS fp16, 1.37-1.87x QF W4A16; whole-model prefill 1.01x / 1.07x / 1.04x of fp16 (Qwen2.5-0.5B / Llama-3.2-1B / Qwen2.5-1.5B) at INT4 quality, 2-2.6x less weight memory
+    than fp16. `benchmarks/ops/w4a8_gemm.py`, `benchmarks/hf/hf_fp8_w8a8.py` variant `w4a8`; `INT8W8A8Linear` gained `concat` / `_build_kernel` / `_launch` hooks (shared-input fusion works for both).
 
 * `epilogue=int8-dequant` (`quantforge-fuse-epilogue`) and `quantforge.compiler.e2e.Int8GemmDq`: INT8 GEMM + `* sx[m] * sw[n] + bias[n]` -> f16 in ONE kernel with no int32 intermediate (1.29-1.81x cuBLAS fp16 for GEMM + dequantisation).
-  `INT8W8A8Linear` uses it by default (`backend="quantforge"`, `quantize_model(..., int8_backend=)`): whole-model prefill 1.10x / 1.18x / 1.20x of fp16 for Qwen2.5-0.5B / Llama-3.2-1B / Qwen2.5-1.5B (cuBLASLt route: 0.91-1.08x). q/k/v and gate/up share one activation quantisation and one GEMM (`_Int8Shared`, 1-3 %); `int8_gemm_swizzle`: block rastering only for weights larger than the L2.
+    `INT8W8A8Linear` uses it by default (`backend="quantforge"`, `quantize_model(..., int8_backend=)`): whole-model prefill 1.10x / 1.18x / 1.20x of fp16 for Qwen2.5-0.5B / Llama-3.2-1B / Qwen2.5-1.5B (cuBLASLt route: 0.91-1.08x). q/k/v and gate/up share one activation quantisation and one GEMM (`_Int8Shared`, 1-3 %); `int8_gemm_swizzle`: block rastering only for weights larger than the L2.
 
 * Experimental compiler-generated INT8 GEMM (`quantforge.compiler.e2e.Int8Gemm`, `benchmarks/ops/int8_gemm_probe.py`): `mma.m16n8k32.s8` through the existing pipeline, bit-exact for 129 schedules, 59-65 TOPS on large shapes, 1.1-1.7x cuBLAS fp16.
-  Compiler: `arith.extsi` operands are folded into `vector.contract` (vectorization pass), new `thread-tile-k` pipeline option, `quantforge-overwrite-output` handles i32 accumulators; `quantforge-smem-promotion` recognises a transposed-B tile `[N-tile x K]` (48 of 180 block/warp combinations of the int8 GEMM gave wrong results before).
+    Compiler: `arith.extsi` operands are folded into `vector.contract` (vectorization pass), new `thread-tile-k` pipeline option, `quantforge-overwrite-output` handles i32 accumulators; `quantforge-smem-promotion` recognises a transposed-B tile `[N-tile x K]` (48 of 180 block/warp combinations of the int8 GEMM gave wrong results before).
 
 * `INT8W8A8Linear` / `quantize_model(fmt="int8_w8a8")` (cuBLASLt `_int_mm`) and `benchmarks/ops/mma_peak.cu`: INT8 `mma` is 2.00x fp16 in hardware (88.2 vs 44.1 TOPS), 80-83 TOPS through cuBLASLt with a column-major B, but 0.90-1.07x of fp16
-  for whole-model prefill; perplexity +0.33..0.41. Corrected the FP8 vs fp16 GEMM ratio to 1.9-2.1x (the fp16 baseline had been measured before the GPU reached its sustained clocks).
+    for whole-model prefill; perplexity +0.33..0.41. Corrected the FP8 vs fp16 GEMM ratio to 1.9-2.1x (the fp16 baseline had been measured before the GPU reached its sustained clocks).
 
 * Experimental `split-k=S` pipeline option (`quantforge-tiling{split-k=S}`, `quantforge-gpu-pipeline`): the K reduction cut over a third grid axis with partial results and a reduce kernel. Correct (FileCheck + numerical tests)
-  but off by default: faster only for long-K, narrow-N layers at 32 rows (14-23 %), slower for most shapes at 64 rows, behind K-folding at 16 rows. Results and diagnosis (`ncu`: Marlin uses 20 persistent blocks) in the blog and README.
+    but off by default: faster only for long-K, narrow-N layers at 32 rows (14-23 %), slower for most shapes at 64 rows, behind K-folding at 16 rows. Results and diagnosis (`ncu`: Marlin uses 20 persistent blocks) in the blog and README.
 
 * 32 / 64-row schedules: 32 / 64-column blocks for N <= 2048 (11-52 % faster at kernel level); `benchmarks/ops/sweep_skinny_blocks.py`. K-fold: the epilogue (sum of the diagonal blocks + bias + f16) is one CUDA kernel
-  in the C++ runtime (`kfold_reduce.cu`, op `w4a16_gemm_kfold`), 3 kernels per folded call instead of 5-7. vLLM, QuantForge / Marlin: Qwen2.5-0.5B 0.87-0.96, 1.5B 0.74-0.87 at 1-64 requests.
+    in the C++ runtime (`kfold_reduce.cu`, op `w4a16_gemm_kfold`), 3 kernels per folded call instead of 5-7. vLLM, QuantForge / Marlin: Qwen2.5-0.5B 0.87-0.96, 1.5B 0.74-0.87 at 1-64 requests.
 * A failed build of the C++ runtime now says why in its warning (it used to be cut to the compiler command).
 
 * `docker/Dockerfile`: image with the compiler, torch and the package (optionally vLLM); `quantforge-doctor` and the torch op verified inside it with `--gpus all`.
 * vLLM plugin works on vLLM 0.24.0, 0.25.1 and 0.34.0 (fixes for 0.34: `use_batch_invariant`, the new `is_layer_skipped` keyword); the slow generation test now fails, instead of skipping, when only the plugin fails.
 * vLLM plugin: needs vLLM >= 0.24 (the `auto_gptq` / `auto_awq` classes it extends are in 0.24-0.34.0 and absent before); with an older or missing vLLM it now warns once
-  instead of registering nothing silently.
+    instead of registering nothing silently.
 
 ## 0.3.0 (2026-11-21)
 
 * The op processes inputs of more than 2048 rows in chunks (bounded f32 temporary: Qwen2.5-3B could not start under vLLM on a 6 GB card because of the 8192-token profiling pass). `QUANTFORGE_KFOLD_BUDGET_MB` caps the extra memory of K-folding.
-  Checked in vLLM: TinyLlama-1.1B act-order GPTQ (0.76-0.91 of Marlin), Qwen2.5-3B (0.87-0.88).
+    Checked in vLLM: TinyLlama-1.1B act-order GPTQ (0.76-0.91 of Marlin), Qwen2.5-3B (0.87-0.88).
 
 * vLLM plugin reads GPTQ 8-bit (`quant.from_gptq8`, act-order included) and AWQ 4-bit checkpoints; Qwen2.5-0.5B throughput vs the matching Marlin method: AWQ 0.81-0.89, GPTQ-Int8 0.85-0.93.
 
 * Width-aware default schedules: `_decode_opts` (32 / 64-column blocks for N <= 2048) and `_skinny_opts` (17..64 rows, shape dependent); `torch_ops.default_opts`
-  is shared with `benchmarks/ops/compare_marlin.py` (its non-autotuned mode used an empty schedule for M > 16, not the op's). vLLM, QuantForge / Marlin: 0.80-0.88 at 1-16 requests, 0.73-0.80 at 64.
+    is shared with `benchmarks/ops/compare_marlin.py` (its non-autotuned mode used an empty schedule for M > 16, not the op's). vLLM, QuantForge / Marlin: 0.80-0.88 at 1-16 requests, 0.73-0.80 at 64.
 
 * `quantforge.ops.kfold`: K-folding for long-K, narrow-N decode layers (`QuantLinear.enable_kfold()`, `nn.enable_kfold(model)`, `kfold=` in `quantize_model` / `load_quantized_checkpoint`,
-  on by default in the vLLM plugin): +9 % (Qwen2.5-0.5B) / +15 % (1.5B) vLLM throughput at 1-4 requests, ~0.85x of Marlin there.
+    on by default in the vLLM plugin): +9 % (Qwen2.5-0.5B) / +15 % (1.5B) vLLM throughput at 1-4 requests, ~0.85x of Marlin there.
 
 * vLLM plugin (`quantization="quantforge"`, entry point `vllm.general_plugins`): GPTQ 4-bit checkpoints on the QuantForge kernels; 70-80 % of Marlin's
-  throughput on Qwen2.5-0.5B / 1.5B. `FP8W8A8Linear` / `quantize_model(fmt="fp8_w8a8")` (cuBLASLt FP8 tensor cores; quality good, no whole-model speed-up).
+    throughput on Qwen2.5-0.5B / 1.5B. `FP8W8A8Linear` / `quantize_model(fmt="fp8_w8a8")` (cuBLASLt FP8 tensor cores; quality good, no whole-model speed-up).
 
 * GPTQ: calibration token norms are capped at 10x the median in the Hessian (`token_clip=10`), which removes a failure on models
-  with a massive-activation layer (Llama-3.2-1B: GPTQ was worse than RTN on the whole Wikitext-2 test split, 24.08 against 22.28;
-  now 20.21). A slow regression test (`test/E2E/test_gptq_real_model.py`, `QUANTFORGE_SLOW_TESTS=1`) guards the broken windows.
+    with a massive-activation layer (Llama-3.2-1B: GPTQ was worse than RTN on the whole Wikitext-2 test split, 24.08 against 22.28;
+    now 20.21). A slow regression test (`test/E2E/test_gptq_real_model.py`, `QUANTFORGE_SLOW_TESTS=1`) guards the broken windows.
 * Decode: K tile 32 for 10240 <= N <= 12288 (1 x 4096 x 11008: 149.5 -> 135.7 us, 0.93x Marlin); autotune candidates version 3.
 * Benchmarks: `arc_eval.py`, `decode_repeat.py`, `kernel_repeat.py`, `ppl_per_window.py`; the comparison JSON is now
-  `compare_baselines_rtx4050_sm89.json`.
+    `compare_baselines_rtx4050_sm89.json`.
 
 ## 0.2.0 (2026-11-20)
 
 * `quantforge.integrations.nn`: `QuantLinear`, `quantize_model` (INT4 / INT8 / FP8, RTN), fused q/k/v and SiLU-gated MLP
-  (also Phi-3's stacked `gate_up_proj`), `load_quantized_checkpoint` for AWQ / GPTQ files (incl. act-order).
+    (also Phi-3's stacked `gate_up_proj`), `load_quantized_checkpoint` for AWQ / GPTQ files (incl. act-order).
 * `quantforge.quantize.gptq`: sequential GPTQ producing the kernel layouts.
 * FP8 (E4M3) weights (`qf.dequant {fp8}`, packed f16x2 dequantisation), W8A16 in the torch op.
 * Prefill 3-stage schedule for large weights, 32- / 64-row skinny schedules, autotune cache versioning.
 * `quantforge-doctor`, `pyproject.toml` (installable), benchmarks: `compare_baselines.py` (gemlite, bitsandbytes),
-  `l2_residency_check.py`, `hf_gptq.py`, `hf_load_checkpoint.py`, `vllm_e2e.py`.
+    `l2_residency_check.py`, `hf_gptq.py`, `hf_load_checkpoint.py`, `vllm_e2e.py`.
 * **Correction:** the decode speed against Marlin at 4096 x 4096 is 0.99-1.01x, not the 1.30x reported before (the
-  figure did not reproduce); the Marlin table was regenerated in one run.
+    figure did not reproduce); the Marlin table was regenerated in one run.
 
 ## 0.1.0
 

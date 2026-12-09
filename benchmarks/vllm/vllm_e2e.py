@@ -18,7 +18,9 @@ def main():
     llm.generate([prompt], sp)          # warm-up
     best = 0
     for _ in range(3):
-        t = time.time(); out = llm.generate([prompt], sp); dt = time.time() - t
+        t = time.time()
+        out = llm.generate([prompt], sp)
+        dt = time.time() - t
         best = max(best, len(out[0].outputs[0].token_ids) / dt)
     print(f"RESULT {name} quant={quant}: {best:.1f} tokens/s (batch 1, 256 new tokens)")
 

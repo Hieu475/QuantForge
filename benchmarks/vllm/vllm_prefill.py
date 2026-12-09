@@ -30,12 +30,16 @@ def main():
     llm.generate(short, spd)                                       # warm-up: compiles every kernel bucket
     best = 0.0
     for _ in range(3):
-        t = time.time(); llm.generate(long_prompts, sp1); best = max(best, 16 * ntok / (time.time() - t))
+        t = time.time()
+        llm.generate(long_prompts, sp1)
+        best = max(best, 16 * ntok / (time.time() - t))
     out = [f"prefill:{best:.0f}"]
     for b in (1, 16):
         bd = 0.0
         for _ in range(3):
-            t = time.time(); res = llm.generate(short[:b], spd); dt = time.time() - t
+            t = time.time()
+            res = llm.generate(short[:b], spd)
+            dt = time.time() - t
             bd = max(bd, sum(len(r.outputs[0].token_ids) for r in res) / dt)
         out.append(f"decode{b}:{bd:.0f}")
     print(f"RESULT {name} {quant} prompt_tokens={ntok} " + " ".join(out))

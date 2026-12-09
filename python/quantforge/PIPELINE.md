@@ -84,36 +84,36 @@ group-wise decode kernel from 118 to 83 µs (1 × 4096 × 4096, warm L2) and the
 Measured with `ncu` and a micro-kernel that only reads the packed weights (RTX 4050, 22.5 MB):
 
 * The read ceiling is ~183 GB/s. 64-byte row segments of the row-major `[K, N/2]` layout reach it
-  as soon as a few loads are in flight; **32-byte segments (`block-tile-n=64`) drop to ~75 GB/s**
-  unless the tile is stored contiguously (183 GB/s) — the case for repacking the weights.
+    as soon as a few loads are in flight; **32-byte segments (`block-tile-n=64`) drop to ~75 GB/s**
+    unless the tile is stored contiguously (183 GB/s) — the case for repacking the weights.
 * The kernel is *instruction-bound before it is latency-bound*: at 183 GB/s there are only ~10
-  thread-instructions per weight to spend. A scalar per-weight `I2F` (1 per weight, ~7.7
-  instructions per weight in total) was the dominant cost, which is why deeper load pipelining
-  (`prefetch-distance` ≥ 2), 2-stage buffering, `sink-dequant-stores` and split-K did nothing
-  on their own.
+    thread-instructions per weight to spend. A scalar per-weight `I2F` (1 per weight, ~7.7
+    instructions per weight in total) was the dominant cost, which is why deeper load pipelining
+    (`prefetch-distance` ≥ 2), 2-stage buffering, `sink-dequant-stores` and split-K did nothing
+    on their own.
 * Regression found by that analysis: after `GroupRowOfTile` started folding the group row of a
-  K tile (tile-k > 64 previously never matched), the 8 per-item scale / zero-point scalar loads
-  became identical and only the first was vectorised, so `quantforge-vectorize-dequant` stopped
-  matching 7 of 8 items. Fixing it (all duplicate loads are replaced) restored the packed dequantisation.
-  `test/Transforms/gpu_pipeline_groupwise.mlir` now checks that no `cvt.rn.f16` is left in the PTX.
-  (An earlier version of this note quoted 53 → 38 µs for that fix and "faster than Marlin"; those timings came from
-  development runs that are not reproducible: the same kernels measure 50 µs cold, on par with Marlin's 49.6 µs, see
-  the ablation below.)
+    K tile (tile-k > 64 previously never matched), the 8 per-item scale / zero-point scalar loads
+    became identical and only the first was vectorised, so `quantforge-vectorize-dequant` stopped
+    matching 7 of 8 items. Fixing it (all duplicate loads are replaced) restored the packed dequantisation.
+    `test/Transforms/gpu_pipeline_groupwise.mlir` now checks that no `cvt.rn.f16` is left in the PTX.
+    (An earlier version of this note quoted 53 → 38 µs for that fix and "faster than Marlin"; those timings came from
+    development runs that are not reproducible: the same kernels measure 50 µs cold, on par with Marlin's 49.6 µs, see
+    the ablation below.)
 * **Ablation of the decode kernel, cold L2, 1 × 4096 × 4096 (2026-11-20):** all passes 50 µs; scalar dequantisation
-  (`vectorize-dequant=false`) 58 µs (+16 %); no look-ahead (`prefetch-distance=0`) 61 µs (+22 %); scalar scale / zero-point /
-  weight loads (`vectorize-loads=false`) 156 µs (3.1×). With the weights L2-resident (no flush) the full kernel is 49 µs:
-  it is latency-bound, not bandwidth-bound, at this size.
+    (`vectorize-dequant=false`) 58 µs (+16 %); no look-ahead (`prefetch-distance=0`) 61 µs (+22 %); scalar scale / zero-point /
+    weight loads (`vectorize-loads=false`) 156 µs (3.1×). With the weights L2-resident (no flush) the full kernel is 49 µs:
+    it is latency-bound, not bandwidth-bound, at this size.
 
 * **Wave quantization.** Effective bandwidth by N (K = 4096, `block-tile-n=128`): 183.6 GB/s at
-  N = 8192 (64 blocks), 169 at N = 10240 (80 blocks = 4 resident blocks × 20 SMs), ~151 for every
-  N whose grid exceeds the resident-block count (86, 96, 112 blocks): the tail wave runs with
-  little parallelism. A smaller K tile (`block-tile-k=64`: less shared memory per block) together
-  with `prefetch-distance=1` (which keeps the bytes in flight) moved 1 × 4096 × 11008 from
-  153 to 140 µs; the autotuner now tries it.
+    N = 8192 (64 blocks), 169 at N = 10240 (80 blocks = 4 resident blocks × 20 SMs), ~151 for every
+    N whose grid exceeds the resident-block count (86, 96, 112 blocks): the tail wave runs with
+    little parallelism. A smaller K tile (`block-tile-k=64`: less shared memory per block) together
+    with `prefetch-distance=1` (which keeps the bytes in flight) moved 1 × 4096 × 11008 from
+    153 to 140 µs; the autotuner now tries it.
 * Benchmark pitfall: with the L2 flushed, a harness that happens to copy the activations (the
-  padding path for M < 16) hands the kernel hot A while M = 16 gets cold A (an earlier note quoted 63 vs 38 µs on the
-  same kernel; with the current harness M = 1, 4 and 16 all measure 50 µs). `compare_marlin.py` now re-touches the activations after the flush for every
-  kernel.
+    padding path for M < 16) hands the kernel hot A while M = 16 gets cold A (an earlier note quoted 63 vs 38 µs on the
+    same kernel; with the current harness M = 1, 4 and 16 all measure 50 µs). `compare_marlin.py` now re-touches the activations after the flush for every
+    kernel.
 
 Untried: stream-K / persistent scheduling for the tail wave. Marlin-style offline repacking (contiguous 16-byte-per-thread
 reads, dequantisation straight into the MMA fragment layout, no shared-memory round trip for B) was only prototyped by
@@ -208,19 +208,19 @@ blocks and is the case where it would help.
 ## Constraints
 
 * M, N multiples of the block tile (128, or 16 / 64 with `decode=true`) and K a
-  multiple of `block-tile-k` (and of the group size) — use
-  `W4A16Gemm.build(..., pad=True)` for other shapes (exact zero padding).
+    multiple of `block-tile-k` (and of the group size) — use
+    `W4A16Gemm.build(..., pad=True)` for other shapes (exact zero padding).
 * Accumulator may be f32 (default, exact vs. reference) or f16.
 * The scalar FMA path (`tensor-core=false`) is correct but slow, and
-  `gpu-launch-sink-index-computations` is deliberately not applied to it: with
-  the sunk constants LLVM 18's NVPTX backend miscompiles the vectorised f16
-  shared-memory loads that feed `fpext` (wrong results for `opt-level` ≥ 1,
-  correct at 0; `compute-sanitizer` reports no race/memory error).
+    `gpu-launch-sink-index-computations` is deliberately not applied to it: with
+    the sunk constants LLVM 18's NVPTX backend miscompiles the vectorised f16
+    shared-memory loads that feed `fpext` (wrong results for `opt-level` ≥ 1,
+    correct at 0; `compute-sanitizer` reports no race/memory error).
 * `quantforge-swizzle-load` is **not** in the pipeline: it only rewrites 2-D
-  `memref.load/store`, while the compute stage reads shared memory through
-  `ldmatrix` / `vector.transfer_read`. Mixing would corrupt data, so the pass now
-  skips such buffers with a warning; padding (`smem-pad`) removes the same bank
-  conflicts without changing addressing.
+    `memref.load/store`, while the compute stage reads shared memory through
+    `ldmatrix` / `vector.transfer_read`. Mixing would corrupt data, so the pass now
+    skips such buffers with a warning; padding (`smem-pad`) removes the same bank
+    conflicts without changing addressing.
 
 ## Testing
 
@@ -299,10 +299,10 @@ the S partial results. The block tiling then runs inside it. `mergeSplitKForall`
 `scf.forall (m, n, z)` so that `quantforge-forall-to-gpu` sees a 3-D grid (`quantforge-gpu-mapping` gives it `[y, x, z]`), and changes three things:
 
 * the partial buffer is `P[S, M, N]`, not `[M, N, S]`: the tile of a block must be contiguous, otherwise `convert-vector-to-gpu` does not recognise the accumulator
-  load and the contraction stays a `vector.contract` that cannot be lowered;
+    load and the contraction stays a `vector.contract` that cannot be lowered;
 * blocks read and write their own tile `P[z, m, n]` directly (a whole-slice view `P[z]` makes bufferization copy the full `[M, N]` slice per block, with a device `malloc`);
 * the zero fill of `P` is dropped when the kernel overwrites its output (`split-k-init=false`, set by the pipeline for `accumulate=false`): a fill is vectorised into a
-  host-side `vector<M x N x S x f32>` otherwise. The reduce `linalg.generic` is excluded from vectorisation (`quantforge.no_vectorize`) and becomes a second kernel.
+    host-side `vector<M x N x S x f32>` otherwise. The reduce `linalg.generic` is excluded from vectorisation (`quantforge.no_vectorize`) and becomes a second kernel.
 
 Constraints: `K / S` must be a multiple of `block-tile-k` and of the group size. Result: correct (`test/Transforms/gpu_pipeline_split_k.mlir`, `test/E2E/test_split_k.py`)
 but 14-23 % faster only for long-K, narrow-N layers at 32 rows, and slower for most shapes at 64 rows (second kernel, `S x M x N` extra floats, a device allocation per call that

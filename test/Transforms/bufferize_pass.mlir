@@ -25,15 +25,15 @@
 // CHECK-SAME:      memref<
 
 func.func @matmul_bufferize(
-    %A : tensor<128x128xf16>,
-    %B : tensor<128x128xf16>,
-    %C : tensor<128x128xf16>) -> tensor<128x128xf16>
+        %A : tensor<128x128xf16>,
+        %B : tensor<128x128xf16>,
+        %C : tensor<128x128xf16>) -> tensor<128x128xf16>
 {
-  %result = linalg.matmul
-    ins(%A, %B : tensor<128x128xf16>, tensor<128x128xf16>)
-    outs(%C    : tensor<128x128xf16>)
-    -> tensor<128x128xf16>
-  return %result : tensor<128x128xf16>
+    %result = linalg.matmul
+        ins(%A, %B : tensor<128x128xf16>, tensor<128x128xf16>)
+        outs(%C    : tensor<128x128xf16>)
+        -> tensor<128x128xf16>
+    return %result : tensor<128x128xf16>
 }
 
 // -----------------------------------------------------------------
@@ -44,9 +44,9 @@ func.func @matmul_bufferize(
 // CHECK-NOT:     tensor.extract_slice
 
 func.func @extract_to_subview(
-    %t : tensor<4096x4096xf16>) -> tensor<128x64xf16>
+        %t : tensor<4096x4096xf16>) -> tensor<128x64xf16>
 {
-  %slice = tensor.extract_slice %t[0, 0] [128, 64] [1, 1]
-    : tensor<4096x4096xf16> to tensor<128x64xf16>
-  return %slice : tensor<128x64xf16>
+    %slice = tensor.extract_slice %t[0, 0] [128, 64] [1, 1]
+        : tensor<4096x4096xf16> to tensor<128x64xf16>
+    return %slice : tensor<128x64xf16>
 }

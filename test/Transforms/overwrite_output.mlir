@@ -19,10 +19,10 @@
 // SWIGLU:     ld.global.v4.b32
 // SWIGLU:     ex2.approx.ftz.f32
 func.func @w4a16_gemm(%act: tensor<16x512xf16>, %wp: tensor<512x64xi8>,
-                      %scale: tensor<4x128xf16>, %zp: tensor<4x128xi8>,
-                      %c: tensor<16x128xf32>) -> tensor<16x128xf32> {
-  %w = qf.unpack %wp : tensor<512x64xi8> -> tensor<512x128xi8>
-  %wf = qf.dequant %w, %scale, %zp : tensor<512x128xi8>, tensor<4x128xf16>, tensor<4x128xi8> -> tensor<512x128xf16>
-  %r = linalg.matmul ins(%act, %wf : tensor<16x512xf16>, tensor<512x128xf16>) outs(%c : tensor<16x128xf32>) -> tensor<16x128xf32>
-  return %r : tensor<16x128xf32>
+                                            %scale: tensor<4x128xf16>, %zp: tensor<4x128xi8>,
+                                            %c: tensor<16x128xf32>) -> tensor<16x128xf32> {
+    %w = qf.unpack %wp : tensor<512x64xi8> -> tensor<512x128xi8>
+    %wf = qf.dequant %w, %scale, %zp : tensor<512x128xi8>, tensor<4x128xf16>, tensor<4x128xi8> -> tensor<512x128xf16>
+    %r = linalg.matmul ins(%act, %wf : tensor<16x512xf16>, tensor<512x128xf16>) outs(%c : tensor<16x128xf32>) -> tensor<16x128xf32>
+    return %r : tensor<16x128xf32>
 }

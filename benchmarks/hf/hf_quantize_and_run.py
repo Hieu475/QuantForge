@@ -62,7 +62,9 @@ def quantize_head(lm_head, group_size, bits=4, dense=True):
             q, scale, zero = quant.quantize_groupwise_int8(wc, group_size)
         else:
             q, scale, zero = quant.quantize_groupwise(wc, group_size)
-        qs.append(q if bits == 8 else quant.pack_int4(q)); ss.append(scale); zs.append(zero)
+        qs.append(q if bits == 8 else quant.pack_int4(q))
+        ss.append(scale)
+        zs.append(zero)
         if dense:
             deqs.append(((q.float() - zero.float().repeat_interleave(group_size, 0))
                          * scale.float().repeat_interleave(group_size, 0)).half())

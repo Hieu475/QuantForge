@@ -13,10 +13,10 @@
 // CHECK-NOT:  shl.b16
 // CHECK-NOT:  cvt.rn.f16
 func.func @w8a16_gemm(%act: tensor<16x512xf16>, %wp: tensor<512x256xi8>,
-                      %scale: tensor<4x256xf16>, %zp: tensor<4x256xi8>,
-                      %c: tensor<16x256xf32>) -> tensor<16x256xf32> {
+                                            %scale: tensor<4x256xf16>, %zp: tensor<4x256xi8>,
+                                            %c: tensor<16x256xf32>) -> tensor<16x256xf32> {
   
-  %wf = qf.dequant %wp, %scale, %zp {fp8} : tensor<512x256xi8>, tensor<4x256xf16>, tensor<4x256xi8> -> tensor<512x256xf16>
-  %r = linalg.matmul ins(%act, %wf : tensor<16x512xf16>, tensor<512x256xf16>) outs(%c : tensor<16x256xf32>) -> tensor<16x256xf32>
-  return %r : tensor<16x256xf32>
+    %wf = qf.dequant %wp, %scale, %zp {fp8} : tensor<512x256xi8>, tensor<4x256xf16>, tensor<4x256xi8> -> tensor<512x256xf16>
+    %r = linalg.matmul ins(%act, %wf : tensor<16x512xf16>, tensor<512x256xf16>) outs(%c : tensor<16x256xf32>) -> tensor<16x256xf32>
+    return %r : tensor<16x256xf32>
 }

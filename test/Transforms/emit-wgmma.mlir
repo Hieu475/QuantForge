@@ -14,10 +14,10 @@
 // EMU-NOT: wgmma
 // EMU: ld.shared.u16
 func.func @gemm(%a: tensor<64x32xf16>, %wp: tensor<32x32xi8>, %s: tensor<f16>,
-                %z: tensor<i8>, %c: tensor<64x64xf32>) -> tensor<64x64xf32> {
-  %w = qf.unpack %wp : tensor<32x32xi8> -> tensor<32x64xi8>
-  %wf = qf.dequant %w, %s, %z : tensor<32x64xi8>, tensor<f16>, tensor<i8> -> tensor<32x64xf16>
-  %r = linalg.matmul ins(%a, %wf : tensor<64x32xf16>, tensor<32x64xf16>)
-                     outs(%c : tensor<64x64xf32>) -> tensor<64x64xf32>
-  return %r : tensor<64x64xf32>
+                                %z: tensor<i8>, %c: tensor<64x64xf32>) -> tensor<64x64xf32> {
+    %w = qf.unpack %wp : tensor<32x32xi8> -> tensor<32x64xi8>
+    %wf = qf.dequant %w, %s, %z : tensor<32x64xi8>, tensor<f16>, tensor<i8> -> tensor<32x64xf16>
+    %r = linalg.matmul ins(%a, %wf : tensor<64x32xf16>, tensor<32x64xf16>)
+                                          outs(%c : tensor<64x64xf32>) -> tensor<64x64xf32>
+    return %r : tensor<64x64xf32>
 }

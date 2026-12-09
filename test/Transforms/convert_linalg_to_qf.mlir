@@ -16,14 +16,14 @@
 // CHECK:         linalg.matmul
 // CHECK-SAME:        ins(%{{.*}}, %[[DQ]] : tensor<1x2048xf16>, tensor<2048x4096xf16>)
 func.func @matmul_int8_basic(%act: tensor<1x2048xf16>,
-                              %weight: tensor<2048x4096xi8>)
-                              -> tensor<1x4096xf16> {
-  %cst = arith.constant 0.0 : f16
-  %init = tensor.empty() : tensor<1x4096xf16>
-  %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<1x4096xf16>) -> tensor<1x4096xf16>
-  %result = linalg.matmul ins(%act, %weight : tensor<1x2048xf16>, tensor<2048x4096xi8>)
-                          outs(%filled : tensor<1x4096xf16>) -> tensor<1x4096xf16>
-  return %result : tensor<1x4096xf16>
+                                                            %weight: tensor<2048x4096xi8>)
+                                                            -> tensor<1x4096xf16> {
+    %cst = arith.constant 0.0 : f16
+    %init = tensor.empty() : tensor<1x4096xf16>
+    %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<1x4096xf16>) -> tensor<1x4096xf16>
+    %result = linalg.matmul ins(%act, %weight : tensor<1x2048xf16>, tensor<2048x4096xi8>)
+                                                    outs(%filled : tensor<1x4096xf16>) -> tensor<1x4096xf16>
+    return %result : tensor<1x4096xf16>
 }
 
 // =====================================================================
@@ -41,14 +41,14 @@ func.func @matmul_int8_basic(%act: tensor<1x2048xf16>,
 // CHECK-SAME:        ins(%{{.*}}, %{{.*}} : tensor<32x512xf16>, tensor<512x1024xf16>)
 // CHECK-SAME:        outs(%{{.*}} : tensor<32x1024xf16>)
 func.func @matmul_int8_batch(%act: tensor<32x512xf16>,
-                              %weight: tensor<512x1024xi8>)
-                              -> tensor<32x1024xf16> {
-  %cst = arith.constant 0.0 : f16
-  %init = tensor.empty() : tensor<32x1024xf16>
-  %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<32x1024xf16>) -> tensor<32x1024xf16>
-  %result = linalg.matmul ins(%act, %weight : tensor<32x512xf16>, tensor<512x1024xi8>)
-                          outs(%filled : tensor<32x1024xf16>) -> tensor<32x1024xf16>
-  return %result : tensor<32x1024xf16>
+                                                            %weight: tensor<512x1024xi8>)
+                                                            -> tensor<32x1024xf16> {
+    %cst = arith.constant 0.0 : f16
+    %init = tensor.empty() : tensor<32x1024xf16>
+    %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<32x1024xf16>) -> tensor<32x1024xf16>
+    %result = linalg.matmul ins(%act, %weight : tensor<32x512xf16>, tensor<512x1024xi8>)
+                                                    outs(%filled : tensor<32x1024xf16>) -> tensor<32x1024xf16>
+    return %result : tensor<32x1024xf16>
 }
 
 // =====================================================================
@@ -62,14 +62,14 @@ func.func @matmul_int8_batch(%act: tensor<32x512xf16>,
 // CHECK:         linalg.matmul
 // CHECK-SAME:        ins(%{{.*}}, %{{.*}} : tensor<4x8xf16>, tensor<8x16xf16>)
 func.func @matmul_fp16_noop(%act: tensor<4x8xf16>,
-                             %weight: tensor<8x16xf16>)
-                             -> tensor<4x16xf16> {
-  %cst = arith.constant 0.0 : f16
-  %init = tensor.empty() : tensor<4x16xf16>
-  %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<4x16xf16>) -> tensor<4x16xf16>
-  %result = linalg.matmul ins(%act, %weight : tensor<4x8xf16>, tensor<8x16xf16>)
-                          outs(%filled : tensor<4x16xf16>) -> tensor<4x16xf16>
-  return %result : tensor<4x16xf16>
+                                                          %weight: tensor<8x16xf16>)
+                                                          -> tensor<4x16xf16> {
+    %cst = arith.constant 0.0 : f16
+    %init = tensor.empty() : tensor<4x16xf16>
+    %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<4x16xf16>) -> tensor<4x16xf16>
+    %result = linalg.matmul ins(%act, %weight : tensor<4x8xf16>, tensor<8x16xf16>)
+                                                    outs(%filled : tensor<4x16xf16>) -> tensor<4x16xf16>
+    return %result : tensor<4x16xf16>
 }
 
 // =====================================================================
@@ -84,14 +84,14 @@ func.func @matmul_fp16_noop(%act: tensor<4x8xf16>,
 // CHECK:         linalg.matmul
 // CHECK-SAME:        tensor<1x256xf16>, tensor<256x512xf16>
 func.func @matmul_int8_both(%act: tensor<1x256xi8>,
-                             %weight: tensor<256x512xi8>)
-                             -> tensor<1x512xf16> {
-  %cst = arith.constant 0.0 : f16
-  %init = tensor.empty() : tensor<1x512xf16>
-  %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<1x512xf16>) -> tensor<1x512xf16>
-  %result = linalg.matmul ins(%act, %weight : tensor<1x256xi8>, tensor<256x512xi8>)
-                          outs(%filled : tensor<1x512xf16>) -> tensor<1x512xf16>
-  return %result : tensor<1x512xf16>
+                                                          %weight: tensor<256x512xi8>)
+                                                          -> tensor<1x512xf16> {
+    %cst = arith.constant 0.0 : f16
+    %init = tensor.empty() : tensor<1x512xf16>
+    %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<1x512xf16>) -> tensor<1x512xf16>
+    %result = linalg.matmul ins(%act, %weight : tensor<1x256xi8>, tensor<256x512xi8>)
+                                                    outs(%filled : tensor<1x512xf16>) -> tensor<1x512xf16>
+    return %result : tensor<1x512xf16>
 }
 
 // =====================================================================
@@ -103,14 +103,14 @@ func.func @matmul_int8_both(%act: tensor<1x256xi8>,
 // CHECK:         qf.unpack %{{.*}} : tensor<2x4xi8> -> tensor<2x4xi8>
 // CHECK:         qf.dequant %{{.*}}, %[[SCALE]], %[[ZP]]
 func.func @matmul_with_attrs(%act: tensor<1x2xf16>)
-                              -> tensor<1x4xf16> {
-  %weight = arith.constant {qf.scale = dense<2.000000e+00> : tensor<f16>, qf.zp = dense<5> : tensor<i8>} dense<0> : tensor<2x4xi8>
-  %cst = arith.constant 0.0 : f16
-  %init = tensor.empty() : tensor<1x4xf16>
-  %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<1x4xf16>) -> tensor<1x4xf16>
-  %result = linalg.matmul ins(%act, %weight : tensor<1x2xf16>, tensor<2x4xi8>)
-                          outs(%filled : tensor<1x4xf16>) -> tensor<1x4xf16>
-  return %result : tensor<1x4xf16>
+                                                            -> tensor<1x4xf16> {
+    %weight = arith.constant {qf.scale = dense<2.000000e+00> : tensor<f16>, qf.zp = dense<5> : tensor<i8>} dense<0> : tensor<2x4xi8>
+    %cst = arith.constant 0.0 : f16
+    %init = tensor.empty() : tensor<1x4xf16>
+    %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<1x4xf16>) -> tensor<1x4xf16>
+    %result = linalg.matmul ins(%act, %weight : tensor<1x2xf16>, tensor<2x4xi8>)
+                                                    outs(%filled : tensor<1x4xf16>) -> tensor<1x4xf16>
+    return %result : tensor<1x4xf16>
 }
 
 // =====================================================================
@@ -122,16 +122,16 @@ func.func @matmul_with_attrs(%act: tensor<1x2xf16>)
 // CHECK:         qf.unpack %{{.*}} : tensor<2x4xi8> -> tensor<2x4xi8>
 // CHECK:         qf.dequant %{{.*}}, %[[SCALE2]], %[[ZP2]]
 func.func @matmul_with_matmul_attrs(%act: tensor<1x2xf16>)
-                                       -> tensor<1x4xf16> {
-  %weight = arith.constant dense<0> : tensor<2x4xi8>
-  %cst = arith.constant 0.0 : f16
-  %init = tensor.empty() : tensor<1x4xf16>
-  %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<1x4xf16>) -> tensor<1x4xf16>
-  %result = linalg.matmul {qf.scale = dense<2.000000e+00> : tensor<f16>,
-                           qf.zp    = dense<5>   : tensor<i8>}
-                          ins(%act, %weight : tensor<1x2xf16>, tensor<2x4xi8>)
-                          outs(%filled : tensor<1x4xf16>) -> tensor<1x4xf16>
-  return %result : tensor<1x4xf16>
+                                                                              -> tensor<1x4xf16> {
+    %weight = arith.constant dense<0> : tensor<2x4xi8>
+    %cst = arith.constant 0.0 : f16
+    %init = tensor.empty() : tensor<1x4xf16>
+    %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<1x4xf16>) -> tensor<1x4xf16>
+    %result = linalg.matmul {qf.scale = dense<2.000000e+00> : tensor<f16>,
+                                                      qf.zp    = dense<5>   : tensor<i8>}
+                                                    ins(%act, %weight : tensor<1x2xf16>, tensor<2x4xi8>)
+                                                    outs(%filled : tensor<1x4xf16>) -> tensor<1x4xf16>
+    return %result : tensor<1x4xf16>
 }
 
 // =====================================================================
@@ -142,12 +142,12 @@ func.func @matmul_with_matmul_attrs(%act: tensor<1x2xf16>)
 // BW4:         qf.unpack %{{.*}} : tensor<8x8xi8> -> tensor<8x8xi8>
 // BW4:         qf.dequant
 func.func @matmul_bitwidth4(%act: tensor<2x8xf16>,
-                             %weight: tensor<8x8xi8>)
-                             -> tensor<2x8xf16> {
-  %cst = arith.constant 0.0 : f16
-  %init = tensor.empty() : tensor<2x8xf16>
-  %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<2x8xf16>) -> tensor<2x8xf16>
-  %result = linalg.matmul ins(%act, %weight : tensor<2x8xf16>, tensor<8x8xi8>)
-                          outs(%filled : tensor<2x8xf16>) -> tensor<2x8xf16>
-  return %result : tensor<2x8xf16>
+                                                          %weight: tensor<8x8xi8>)
+                                                          -> tensor<2x8xf16> {
+    %cst = arith.constant 0.0 : f16
+    %init = tensor.empty() : tensor<2x8xf16>
+    %filled = linalg.fill ins(%cst : f16) outs(%init : tensor<2x8xf16>) -> tensor<2x8xf16>
+    %result = linalg.matmul ins(%act, %weight : tensor<2x8xf16>, tensor<8x8xi8>)
+                                                    outs(%filled : tensor<2x8xf16>) -> tensor<2x8xf16>
+    return %result : tensor<2x8xf16>
 }

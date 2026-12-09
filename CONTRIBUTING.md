@@ -13,22 +13,22 @@ QUANTFORGE_BUILD_DIR=$PWD/build python -m pytest -v   # GPU end-to-end
 ## Rules of thumb
 
 * **Every pass gets a lit test** (`test/Transforms/*.mlir`, FileCheck). Test the
-  *behaviour* (what is rewritten, what is left alone), not just that it runs.
+    *behaviour* (what is rewritten, what is left alone), not just that it runs.
 * **Anything that changes generated code must also pass the E2E tests** on a GPU:
-  FileCheck cannot see a wrong result. `test/E2E/test_w4a16_e2e.py` runs the
-  pipeline under many option combinations and compares with PyTorch; add the new
-  option/config to its `CONFIGS` list.
+    FileCheck cannot see a wrong result. `test/E2E/test_w4a16_e2e.py` runs the
+    pipeline under many option combinations and compares with PyTorch; add the new
+    option/config to its `CONFIGS` list.
 * A change that can affect synchronisation or shared-memory layout also needs
-  `scripts/sanitize.sh` to stay clean (racecheck catches missing barriers).
+    `scripts/sanitize.sh` to stay clean (racecheck catches missing barriers).
 * **Performance changes need numbers**: `python python/quantforge/tools/benchmark.py 2048 "" "<new option>"`
-  (best-of, round-robin between configurations — wall-clock timing on laptop
-  GPUs drifts with temperature). Profile with `ncu` before guessing.
-  Update `benchmarks/baselines/baseline_*.json` only when a regression is intentional or an
-  improvement is permanent, and say so in the commit message.
+    (best-of, round-robin between configurations — wall-clock timing on laptop
+    GPUs drifts with temperature). Profile with `ncu` before guessing.
+    Update `benchmarks/baselines/baseline_*.json` only when a regression is intentional or an
+    improvement is permanent, and say so in the commit message.
 * LLVM-version workarounds belong next to a comment that says which LLVM bug they
-  avoid and how to detect that it is fixed.
+    avoid and how to detect that it is fixed.
 * Formatting: LLVM style (`.clang-format`); format only what you touch
-  (`git clang-format <base>`). Python: black-ish, 100 columns.
+    (`git clang-format <base>`). Python: black-ish, 100 columns.
 
 ## Supported toolchain
 
@@ -57,9 +57,9 @@ The `gpu` job of `.github/workflows/ci.yml` runs on a self-hosted runner with th
 
 * cmake >= 3.21, ninja, g++ (the build and the PyTorch C++ extension), `llvm-18-dev libmlir-18-dev mlir-18-tools`
 * an NVIDIA GPU with compute capability >= 8.0, the driver, `CUDA_HOME` (default `/usr/local/cuda`) with
-  `ptxas`, the CUDA headers and `compute-sanitizer`
+    `ptxas`, the CUDA headers and `compute-sanitizer`
 * the `python3` on the runner's PATH with `torch` (CUDA build) and `pytest`; `vllm` and `transformers`
-  are optional (the Marlin comparison, the real-checkpoint test and the Qwen benchmarks skip without them)
+    are optional (the Marlin comparison, the real-checkpoint test and the Qwen benchmarks skip without them)
 * >= 8 GiB of available RAM (`QUANTFORGE_BUILD_JOBS` caps the build parallelism, default 6) and 5 GiB of disk
 
 The job runs: preflight, build (preset `default`), `pytest`, `scripts/sanitize.sh` and, nightly, the three

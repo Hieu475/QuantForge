@@ -20,19 +20,19 @@
 #mm = affine_map<(m, n) -> (m)>
 #mn = affine_map<(m, n) -> (n)>
 func.func @i8_gemm_dq(%a: tensor<256x512xi8>, %bt: tensor<256x512xi8>,
-                      %sx: tensor<256xf32> {quantforge.int8_row_scale}, %sw: tensor<256xf32> {quantforge.int8_col_scale},
-                      %bias: tensor<256xf32> {quantforge.int8_bias}, %y: tensor<256x256xf16> {quantforge.int8_out}) -> tensor<256x256xf16> {
-  %e = tensor.empty() : tensor<256x256xi32>
-  %c = linalg.matmul_transpose_b ins(%a, %bt : tensor<256x512xi8>, tensor<256x512xi8>) outs(%e : tensor<256x256xi32>) -> tensor<256x256xi32>
-  %r = linalg.generic {indexing_maps = [#mmn, #mm, #mn, #mn, #mmn], iterator_types = ["parallel", "parallel"], quantforge.no_tile, quantforge.no_vectorize}
-      ins(%c, %sx, %sw, %bias : tensor<256x256xi32>, tensor<256xf32>, tensor<256xf32>, tensor<256xf32>) outs(%y : tensor<256x256xf16>) {
-    ^bb0(%ci: i32, %s: f32, %w: f32, %b: f32, %o: f16):
-      %f = arith.sitofp %ci : i32 to f32
-      %t = arith.mulf %f, %s : f32
-      %u = arith.mulf %t, %w : f32
-      %v = arith.addf %u, %b : f32
-      %h = arith.truncf %v : f32 to f16
-      linalg.yield %h : f16
-  } -> tensor<256x256xf16>
-  return %r : tensor<256x256xf16>
+                                            %sx: tensor<256xf32> {quantforge.int8_row_scale}, %sw: tensor<256xf32> {quantforge.int8_col_scale},
+                                            %bias: tensor<256xf32> {quantforge.int8_bias}, %y: tensor<256x256xf16> {quantforge.int8_out}) -> tensor<256x256xf16> {
+    %e = tensor.empty() : tensor<256x256xi32>
+    %c = linalg.matmul_transpose_b ins(%a, %bt : tensor<256x512xi8>, tensor<256x512xi8>) outs(%e : tensor<256x256xi32>) -> tensor<256x256xi32>
+    %r = linalg.generic {indexing_maps = [#mmn, #mm, #mn, #mn, #mmn], iterator_types = ["parallel", "parallel"], quantforge.no_tile, quantforge.no_vectorize}
+            ins(%c, %sx, %sw, %bias : tensor<256x256xi32>, tensor<256xf32>, tensor<256xf32>, tensor<256xf32>) outs(%y : tensor<256x256xf16>) {
+        ^bb0(%ci: i32, %s: f32, %w: f32, %b: f32, %o: f16):
+            %f = arith.sitofp %ci : i32 to f32
+            %t = arith.mulf %f, %s : f32
+            %u = arith.mulf %t, %w : f32
+            %v = arith.addf %u, %b : f32
+            %h = arith.truncf %v : f32 to f16
+            linalg.yield %h : f16
+    } -> tensor<256x256xf16>
+    return %r : tensor<256x256xf16>
 }

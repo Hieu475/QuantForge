@@ -10,6 +10,6 @@
 // CHECK-DAG:  ldmatrix.sync.aligned.m8n8.x4.shared.b16
 // K16-DAG:    mma.sync.aligned.m16n8k16.row.col.satfinite.s32.s8.s8.s32
 func.func @i8_gemm(%a: tensor<256x512xi8>, %bt: tensor<256x512xi8>, %c: tensor<256x256xi32>) -> tensor<256x256xi32> {
-  %r = linalg.matmul_transpose_b ins(%a, %bt : tensor<256x512xi8>, tensor<256x512xi8>) outs(%c : tensor<256x256xi32>) -> tensor<256x256xi32>
-  return %r : tensor<256x256xi32>
+    %r = linalg.matmul_transpose_b ins(%a, %bt : tensor<256x512xi8>, tensor<256x512xi8>) outs(%c : tensor<256x256xi32>) -> tensor<256x256xi32>
+    return %r : tensor<256x256xi32>
 }

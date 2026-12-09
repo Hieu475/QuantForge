@@ -52,7 +52,9 @@ def main():
             raise SystemExit(f"unknown variant {v}")
         sec = time.time() - t
         print(f"{ns.model} {v:10s} ppl {perplexity(m, test, 512):7.3f}   quantisation {sec:5.0f} s   GPU {torch.cuda.memory_allocated() / 1e9:.2f} GB", flush=True)
-        del m; gc.collect(); torch.cuda.empty_cache()
+        del m
+        gc.collect()
+        torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":

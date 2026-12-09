@@ -23,7 +23,9 @@ def main():
                                  capture_output=True, text=True).stdout
             m = re.search(rf"{sh}\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)x", out)
             if m:
-                mar.append(float(m.group(1))); qf.append(float(m.group(2))); ratios.append(float(m.group(4)))
+                mar.append(float(m.group(1)))
+                qf.append(float(m.group(2)))
+                ratios.append(float(m.group(4)))
         if len(ratios) > 1:
             print(f"{sh:>18}: Marlin {statistics.mean(mar):7.1f} +- {statistics.stdev(mar):4.1f} us   QuantForge {statistics.mean(qf):7.1f} +- "
                   f"{statistics.stdev(qf):4.1f} us   ratio {statistics.mean(ratios):.3f} +- {statistics.stdev(ratios):.3f}  (n = {len(ratios)})", flush=True)

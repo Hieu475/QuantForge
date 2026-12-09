@@ -63,9 +63,9 @@
 // CHECK:             tensor.insert
 // CHECK:             tensor.insert
 func.func @unpack_nvvm_basic(%packed: tensor<4096x512xi8>)
-                              -> tensor<4096x1024xi8> {
-  %out = qf.unpack %packed : tensor<4096x512xi8> -> tensor<4096x1024xi8>
-  return %out : tensor<4096x1024xi8>
+                                                            -> tensor<4096x1024xi8> {
+    %out = qf.unpack %packed : tensor<4096x512xi8> -> tensor<4096x1024xi8>
+    return %out : tensor<4096x1024xi8>
 }
 
 // -----------------------------------------------------------------
@@ -82,8 +82,8 @@ func.func @unpack_nvvm_basic(%packed: tensor<4096x512xi8>)
 // CHECK:           arith.trunci
 // CHECK:           tensor.insert
 func.func @unpack_nvvm_small(%packed: tensor<2x4xi8>) -> tensor<2x8xi8> {
-  %out = qf.unpack %packed : tensor<2x4xi8> -> tensor<2x8xi8>
-  return %out : tensor<2x8xi8>
+    %out = qf.unpack %packed : tensor<2x4xi8> -> tensor<2x8xi8>
+    return %out : tensor<2x8xi8>
 }
 
 // -----------------------------------------------------------------
@@ -92,8 +92,8 @@ func.func @unpack_nvvm_small(%packed: tensor<2x4xi8>) -> tensor<2x8xi8> {
 // CHECK-LABEL: func.func @unpack_nvvm_same_skip
 // CHECK:         qf.unpack
 func.func @unpack_nvvm_same_skip(%packed: tensor<4x8xi8>) -> tensor<4x8xi8> {
-  %out = qf.unpack %packed : tensor<4x8xi8> -> tensor<4x8xi8>
-  return %out : tensor<4x8xi8>
+    %out = qf.unpack %packed : tensor<4x8xi8> -> tensor<4x8xi8>
+    return %out : tensor<4x8xi8>
 }
 
 // -----------------------------------------------------------------
@@ -104,7 +104,7 @@ func.func @unpack_nvvm_same_skip(%packed: tensor<4x8xi8>) -> tensor<4x8xi8> {
 // CHECK-LABEL: func.func @unpack_nvvm_skip_non_aligned
 // CHECK:         qf.unpack
 func.func @unpack_nvvm_skip_non_aligned(%packed: tensor<4x6xi8>)
-                                         -> tensor<4x12xi8> {
-  %out = qf.unpack %packed : tensor<4x6xi8> -> tensor<4x12xi8>
-  return %out : tensor<4x12xi8>
+                                                                                  -> tensor<4x12xi8> {
+    %out = qf.unpack %packed : tensor<4x6xi8> -> tensor<4x12xi8>
+    return %out : tensor<4x12xi8>
 }

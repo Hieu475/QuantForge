@@ -368,7 +368,8 @@ def test_int8_weights_through_the_op_eager_compile_graph():
     qt.w4a16_linear(x, q8, scale, zero, G)
     with torch.cuda.graph(graph):
         y = qt.w4a16_linear(x, q8, scale, zero, G)
-    graph.replay(); torch.cuda.synchronize()
+    graph.replay()
+    torch.cuda.synchronize()
     assert _close(y, x.float() @ deq)
     import pytest
     with pytest.raises(Exception):
@@ -422,7 +423,8 @@ def test_fp8_weights_through_the_op_eager_compile_graph():
     qt.w4a16_linear(x, w8, scale, zero, G)
     with torch.cuda.graph(graph):
         y = qt.w4a16_linear(x, w8, scale, zero, G)
-    graph.replay(); torch.cuda.synchronize()
+    graph.replay()
+    torch.cuda.synchronize()
     assert _close(y, x.float() @ deq)
     with pytest.raises(Exception):
         qt.w4a16_linear(x, w8, scale, zero, G, activation="swiglu")

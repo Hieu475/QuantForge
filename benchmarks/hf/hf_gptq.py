@@ -59,7 +59,9 @@ def main():
     if ns.fp16:
         m = load().cuda()
         print(f"  fp16 perplexity {perplexity(m, test, ns.seqlen):.3f}", flush=True)
-        del m; gc.collect(); torch.cuda.empty_cache()
+        del m
+        gc.collect()
+        torch.cuda.empty_cache()
 
     def evaluate(label, m, seconds):
         rows.append((label, perplexity(m, test, ns.seqlen), graph_run(m, tok, prompt, 48)[0], seconds,
@@ -71,7 +73,9 @@ def main():
         qnn.quantize_model(m, "int4", ns.group_size)
         qnn.quantize_model(m, "int8", only=("lm_head",), fuse=False)
         evaluate("RTN", m, time.time() - t)
-        del m; gc.collect(); torch.cuda.empty_cache()
+        del m
+        gc.collect()
+        torch.cuda.empty_cache()
 
     m = load()
     t = time.time()

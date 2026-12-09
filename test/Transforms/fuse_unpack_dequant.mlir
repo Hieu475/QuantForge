@@ -30,12 +30,12 @@
 // CHECK:         tensor.collapse_shape %[[GEN]] {{\[}}[0], [1, 2]{{\]}}
 // CHECK-SAME:        : tensor<4096x2048x2xf16> into tensor<4096x4096xf16>
 func.func @fuse_basic(%packed: tensor<4096x2048xi8>,
-                       %scale: tensor<f16>,
-                       %zp: tensor<i8>) -> tensor<4096x4096xf16> {
-  %unpacked = qf.unpack %packed : tensor<4096x2048xi8> -> tensor<4096x4096xi8>
-  %output = qf.dequant %unpacked, %scale, %zp :
-      tensor<4096x4096xi8>, tensor<f16>, tensor<i8> -> tensor<4096x4096xf16>
-  return %output : tensor<4096x4096xf16>
+                                              %scale: tensor<f16>,
+                                              %zp: tensor<i8>) -> tensor<4096x4096xf16> {
+    %unpacked = qf.unpack %packed : tensor<4096x2048xi8> -> tensor<4096x4096xi8>
+    %output = qf.dequant %unpacked, %scale, %zp :
+            tensor<4096x4096xi8>, tensor<f16>, tensor<i8> -> tensor<4096x4096xf16>
+    return %output : tensor<4096x4096xf16>
 }
 
 // =====================================================================
@@ -54,12 +54,12 @@ func.func @fuse_basic(%packed: tensor<4096x2048xi8>,
 // CHECK:           arith.mulf
 // CHECK:         tensor.collapse_shape {{.*}} : tensor<2x2x2xf16> into tensor<2x4xf16>
 func.func @fuse_small(%packed: tensor<2x2xi8>,
-                       %scale: tensor<f16>,
-                       %zp: tensor<i8>) -> tensor<2x4xf16> {
-  %unpacked = qf.unpack %packed : tensor<2x2xi8> -> tensor<2x4xi8>
-  %output = qf.dequant %unpacked, %scale, %zp :
-      tensor<2x4xi8>, tensor<f16>, tensor<i8> -> tensor<2x4xf16>
-  return %output : tensor<2x4xf16>
+                                              %scale: tensor<f16>,
+                                              %zp: tensor<i8>) -> tensor<2x4xf16> {
+    %unpacked = qf.unpack %packed : tensor<2x2xi8> -> tensor<2x4xi8>
+    %output = qf.dequant %unpacked, %scale, %zp :
+            tensor<2x4xi8>, tensor<f16>, tensor<i8> -> tensor<2x4xf16>
+    return %output : tensor<2x4xf16>
 }
 
 // =====================================================================
@@ -69,11 +69,11 @@ func.func @fuse_small(%packed: tensor<2x2xi8>,
 // CHECK-LABEL: func.func @no_fuse_standalone_dequant
 // CHECK:         qf.dequant
 func.func @no_fuse_standalone_dequant(%input: tensor<4x8xi8>,
-                                       %scale: tensor<f16>,
-                                       %zp: tensor<i8>) -> tensor<4x8xf16> {
-  %output = qf.dequant %input, %scale, %zp :
-      tensor<4x8xi8>, tensor<f16>, tensor<i8> -> tensor<4x8xf16>
-  return %output : tensor<4x8xf16>
+                                                                              %scale: tensor<f16>,
+                                                                              %zp: tensor<i8>) -> tensor<4x8xf16> {
+    %output = qf.dequant %input, %scale, %zp :
+            tensor<4x8xi8>, tensor<f16>, tensor<i8> -> tensor<4x8xf16>
+    return %output : tensor<4x8xf16>
 }
 
 // =====================================================================
@@ -83,8 +83,8 @@ func.func @no_fuse_standalone_dequant(%input: tensor<4x8xi8>,
 // CHECK-LABEL: func.func @no_fuse_standalone_unpack
 // CHECK:         qf.unpack
 func.func @no_fuse_standalone_unpack(%packed: tensor<4x4xi8>) -> tensor<4x8xi8> {
-  %unpacked = qf.unpack %packed : tensor<4x4xi8> -> tensor<4x8xi8>
-  return %unpacked : tensor<4x8xi8>
+    %unpacked = qf.unpack %packed : tensor<4x4xi8> -> tensor<4x8xi8>
+    return %unpacked : tensor<4x8xi8>
 }
 
 // =====================================================================
@@ -112,12 +112,12 @@ func.func @no_fuse_standalone_unpack(%packed: tensor<4x4xi8>) -> tensor<4x8xi8> 
 // CHECK:           linalg.yield
 // CHECK-NOT:     tensor.collapse_shape
 func.func @fuse_same_shape(%packed: tensor<4096x4096xi8>,
-                            %scale: tensor<f16>,
-                            %zp: tensor<i8>) -> tensor<4096x4096xf16> {
-  %unpacked = qf.unpack %packed : tensor<4096x4096xi8> -> tensor<4096x4096xi8>
-  %output = qf.dequant %unpacked, %scale, %zp :
-      tensor<4096x4096xi8>, tensor<f16>, tensor<i8> -> tensor<4096x4096xf16>
-  return %output : tensor<4096x4096xf16>
+                                                        %scale: tensor<f16>,
+                                                        %zp: tensor<i8>) -> tensor<4096x4096xf16> {
+    %unpacked = qf.unpack %packed : tensor<4096x4096xi8> -> tensor<4096x4096xi8>
+    %output = qf.dequant %unpacked, %scale, %zp :
+            tensor<4096x4096xi8>, tensor<f16>, tensor<i8> -> tensor<4096x4096xf16>
+    return %output : tensor<4096x4096xf16>
 }
 
 // =====================================================================
@@ -135,10 +135,10 @@ func.func @fuse_same_shape(%packed: tensor<4096x4096xi8>,
 // CHECK:           arith.subf
 // CHECK:           arith.mulf
 func.func @fuse_same_shape_small(%packed: tensor<2x4xi8>,
-                                  %scale: tensor<f16>,
-                                  %zp: tensor<i8>) -> tensor<2x4xf16> {
-  %unpacked = qf.unpack %packed : tensor<2x4xi8> -> tensor<2x4xi8>
-  %output = qf.dequant %unpacked, %scale, %zp :
-      tensor<2x4xi8>, tensor<f16>, tensor<i8> -> tensor<2x4xf16>
-  return %output : tensor<2x4xf16>
+                                                                    %scale: tensor<f16>,
+                                                                    %zp: tensor<i8>) -> tensor<2x4xf16> {
+    %unpacked = qf.unpack %packed : tensor<2x4xi8> -> tensor<2x4xi8>
+    %output = qf.dequant %unpacked, %scale, %zp :
+            tensor<2x4xi8>, tensor<f16>, tensor<i8> -> tensor<2x4xf16>
+    return %output : tensor<2x4xf16>
 }

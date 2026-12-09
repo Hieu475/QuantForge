@@ -18,18 +18,18 @@
 #mmn = affine_map<(m, n) -> (m, n)>
 #mn = affine_map<(m, n) -> (n)>
 func.func @w4a16_f16(%act: tensor<16x512xf16>, %wp: tensor<512x128xi8>, %scale: tensor<4x256xf16>, %zp: tensor<4x256xi8>,
-                     %bias: tensor<256xf16> {quantforge.int8_bias}, %y: tensor<16x256xf16> {quantforge.int8_out}) -> tensor<16x256xf16> {
-  %w = qf.unpack %wp : tensor<512x128xi8> -> tensor<512x256xi8>
-  %wf = qf.dequant %w, %scale, %zp : tensor<512x256xi8>, tensor<4x256xf16>, tensor<4x256xi8> -> tensor<512x256xf16>
-  %e = tensor.empty() : tensor<16x256xf32>
-  %c = linalg.matmul ins(%act, %wf : tensor<16x512xf16>, tensor<512x256xf16>) outs(%e : tensor<16x256xf32>) -> tensor<16x256xf32>
-  %r = linalg.generic {indexing_maps = [#mmn, #mn, #mmn], iterator_types = ["parallel", "parallel"], quantforge.no_tile, quantforge.no_vectorize}
-      ins(%c, %bias : tensor<16x256xf32>, tensor<256xf16>) outs(%y : tensor<16x256xf16>) {
-    ^bb0(%ci: f32, %b: f16, %o: f16):
-      %bf = arith.extf %b : f16 to f32
-      %v = arith.addf %ci, %bf : f32
-      %h = arith.truncf %v : f32 to f16
-      linalg.yield %h : f16
-  } -> tensor<16x256xf16>
-  return %r : tensor<16x256xf16>
+                                          %bias: tensor<256xf16> {quantforge.int8_bias}, %y: tensor<16x256xf16> {quantforge.int8_out}) -> tensor<16x256xf16> {
+    %w = qf.unpack %wp : tensor<512x128xi8> -> tensor<512x256xi8>
+    %wf = qf.dequant %w, %scale, %zp : tensor<512x256xi8>, tensor<4x256xf16>, tensor<4x256xi8> -> tensor<512x256xf16>
+    %e = tensor.empty() : tensor<16x256xf32>
+    %c = linalg.matmul ins(%act, %wf : tensor<16x512xf16>, tensor<512x256xf16>) outs(%e : tensor<16x256xf32>) -> tensor<16x256xf32>
+    %r = linalg.generic {indexing_maps = [#mmn, #mn, #mmn], iterator_types = ["parallel", "parallel"], quantforge.no_tile, quantforge.no_vectorize}
+            ins(%c, %bias : tensor<16x256xf32>, tensor<256xf16>) outs(%y : tensor<16x256xf16>) {
+        ^bb0(%ci: f32, %b: f16, %o: f16):
+            %bf = arith.extf %b : f16 to f32
+            %v = arith.addf %ci, %bf : f32
+            %h = arith.truncf %v : f32 to f16
+            linalg.yield %h : f16
+    } -> tensor<16x256xf16>
+    return %r : tensor<16x256xf16>
 }

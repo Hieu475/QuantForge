@@ -20,7 +20,10 @@ def warm_time(g, n=40):
         for _ in range(2):
             g.replay()
         a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-        a.record(); g.replay(); b.record(); torch.cuda.synchronize()
+        a.record()
+        g.replay()
+        b.record()
+        torch.cuda.synchronize()
         ts.append(a.elapsed_time(b) * 1000)
     return statistics.median(ts)
 
@@ -59,7 +62,8 @@ def main():
                         assert err < 5e-3, (v, S, err)
                         sides[f"bir{'rasm'[v]}{S}"] = f
             for f in sides.values():
-                for _ in range(3): f()
+                for _ in range(3):
+                    f()
             gs = {k: graph_of(f) for k, f in sides.items()}
             cold, hot = {k: [] for k in gs}, {k: [] for k in gs}
             for r in range(a.rounds):

@@ -19,18 +19,18 @@
 // CHECK-NOT:     arith.sitofp
 // CHECK:         linalg.yield
 func.func @dequant_fp8(%w: tensor<256x128xi8>, %scale: tensor<2x128xf16>,
-                       %zp: tensor<2x128xi8>) -> tensor<256x128xf16> {
-  %o = qf.dequant %w, %scale, %zp {fp8} :
-      tensor<256x128xi8>, tensor<2x128xf16>, tensor<2x128xi8> -> tensor<256x128xf16>
-  return %o : tensor<256x128xf16>
+                                              %zp: tensor<2x128xi8>) -> tensor<256x128xf16> {
+    %o = qf.dequant %w, %scale, %zp {fp8} :
+            tensor<256x128xi8>, tensor<2x128xf16>, tensor<2x128xi8> -> tensor<256x128xf16>
+    return %o : tensor<256x128xf16>
 }
 
 // The attribute survives printing / parsing.
 // RT-LABEL: func.func @roundtrip
 // RT:         qf.dequant {{.*}} {fp8} :
 func.func @roundtrip(%w: tensor<256x128xi8>, %scale: tensor<2x128xf16>,
-                     %zp: tensor<2x128xi8>) -> tensor<256x128xf16> {
-  %o = qf.dequant %w, %scale, %zp {fp8} :
-      tensor<256x128xi8>, tensor<2x128xf16>, tensor<2x128xi8> -> tensor<256x128xf16>
-  return %o : tensor<256x128xf16>
+                                          %zp: tensor<2x128xi8>) -> tensor<256x128xf16> {
+    %o = qf.dequant %w, %scale, %zp {fp8} :
+            tensor<256x128xi8>, tensor<2x128xf16>, tensor<2x128xi8> -> tensor<256x128xf16>
+    return %o : tensor<256x128xf16>
 }

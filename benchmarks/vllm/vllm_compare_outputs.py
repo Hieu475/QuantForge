@@ -28,18 +28,22 @@ def run(model, quant, out):
 def main():
     model = sys.argv[1]
     if len(sys.argv) > 3 and sys.argv[2] == "--child":
-        run(model, sys.argv[3], sys.argv[4]); return
+        run(model, sys.argv[3], sys.argv[4])
+        return
     ref = sys.argv[2] if len(sys.argv) > 2 else "gptq_marlin"
     outs = {}
     for q in (ref, "quantforge"):
         outs[q] = f"/tmp/vllm_cmp_{q}.json"
         subprocess.run([sys.executable, __file__, model, "--child", q, outs[q]], check=True, capture_output=True)
     a, b = (json.load(open(outs[q])) for q in (ref, "quantforge"))
-    same = 0; total = 0; diffs = []
+    same = 0
+    total = 0
+    diffs = []
     for x, y in zip(a, b):
         n = min(len(x["tokens"]), len(y["tokens"]))
         k = next((i for i in range(n) if x["tokens"][i] != y["tokens"][i]), n)      # length of the common prefix
-        same += k; total += n
+        same += k
+        total += n
         diffs += [abs(p - q) for p, q in zip(x["logprobs"][:k], y["logprobs"][:k])]
         print(f"  prompt: common prefix {k}/{n} tokens")
     print(f"identical prefix tokens: {same}/{total}; |logprob difference| on them: max {max(diffs):.4f}, mean {sum(diffs) / len(diffs):.5f}")

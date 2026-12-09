@@ -46,123 +46,123 @@ using namespace mlir::quantforge;
 namespace {
 
 static bool isGlobalLoad(Operation *op) {
-  auto l = dyn_cast<vector::LoadOp>(op);
-  return l && !l.getMemRefType().getMemorySpace();
+    auto l = dyn_cast<vector::LoadOp>(op);
+    return l && !l.getMemRefType().getMemorySpace();
 }
 
 static bool isSharedStore(Operation *op) {
-  auto s = dyn_cast<vector::StoreOp>(op);
-  return s && s.getMemRefType().getMemorySpace();
+    auto s = dyn_cast<vector::StoreOp>(op);
+    return s && s.getMemRefType().getMemorySpace();
 }
 
 struct SinkDequantStoresPass
     : public PassWrapper<SinkDequantStoresPass, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SinkDequantStoresPass)
-  StringRef getArgument() const override {
-    return "quantforge-sink-dequant-stores";
-  }
-  StringRef getDescription() const override {
-    return "Move the dequantisation + shared-memory stores of the next B tile "
-           "behind the MMA loop of the current tile (loads stay first).";
-  }
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<vector::VectorDialect, nvgpu::NVGPUDialect>();
-  }
-
-  void processLoop(scf::ForOp forOp) {
-    Block *body = forOp.getBody();
-
-    // The compute loop: the first nested scf.for after a global load.
-    Operation *firstLoad = nullptr, *computeLoop = nullptr;
-    for (Operation &op : body->without_terminator()) {
-      if (!firstLoad && isGlobalLoad(&op))
-        firstLoad = &op;
-      else if (firstLoad && isa<scf::ForOp>(&op)) {
-        computeLoop = &op;
-        break;
-      }
+    MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SinkDequantStoresPass)
+    StringRef getArgument() const override {
+        return "quantforge-sink-dequant-stores";
     }
-    if (!firstLoad || !computeLoop)
-      return;
-    // Only the double-buffered schedule: there the stores target the *next*
-    // stage and nothing synchronises between the copy and the MMA loop. With a
-    // single buffer a barrier separates them (the stores feed the tile the MMAs
-    // are about to read), and sinking would be a race.
-    for (Operation *op = firstLoad; op && op != computeLoop; op = op->getNextNode())
-      if (isa<gpu::BarrierOp, nvgpu::DeviceAsyncWaitOp>(op))
-        return;
-
-    // End-of-iteration sync point after the compute loop.
-    Operation *sync = nullptr;
-    for (Operation *op = computeLoop->getNextNode(); op; op = op->getNextNode())
-      if (isa<nvgpu::DeviceAsyncCreateGroupOp, gpu::BarrierOp>(op)) {
-        sync = op;
-        break;
-      }
-    if (!sync)
-      return;
-
-    // Forward closure of the global loads' results (ops before the compute loop).
-    llvm::SetVector<Operation *> moved;
-    SmallVector<Operation *> work;
-    for (Operation &op : body->without_terminator()) {
-      if (&op == computeLoop)
-        break;
-      if (isGlobalLoad(&op))
-        work.push_back(&op);
+    StringRef getDescription() const override {
+        return "Move the dequantisation + shared-memory stores of the next B tile "
+               "behind the MMA loop of the current tile (loads stay first).";
     }
-    while (!work.empty()) {
-      Operation *op = work.pop_back_val();
-      for (Value r : op->getResults())
-        for (Operation *user : r.getUsers()) {
-          if (user->getBlock() != body || !user->isBeforeInBlock(computeLoop) ||
-              moved.contains(user))
-            continue;
-          if (!isSharedStore(user) && (!isMemoryEffectFree(user) ||
-                                       user->getNumRegions() != 0))
-            return; // something we cannot move: leave the loop alone
-          moved.insert(user);
-          work.push_back(user);
+    void getDependentDialects(DialectRegistry &registry) const override {
+        registry.insert<vector::VectorDialect, nvgpu::NVGPUDialect>();
+    }
+
+    void processLoop(scf::ForOp forOp) {
+        Block *body = forOp.getBody();
+
+        // The compute loop: the first nested scf.for after a global load.
+        Operation *firstLoad = nullptr, *computeLoop = nullptr;
+        for (Operation &op : body->without_terminator()) {
+            if (!firstLoad && isGlobalLoad(&op))
+                firstLoad = &op;
+            else if (firstLoad && isa<scf::ForOp>(&op)) {
+                computeLoop = &op;
+                break;
+            }
         }
-    }
-    moved.remove_if([](Operation *op) { return isGlobalLoad(op); });
-    if (moved.empty() || !llvm::any_of(moved, isSharedStore))
-      return;
+        if (!firstLoad || !computeLoop)
+            return;
+        // Only the double-buffered schedule: there the stores target the *next*
+        // stage and nothing synchronises between the copy and the MMA loop. With a
+        // single buffer a barrier separates them (the stores feed the tile the MMAs
+        // are about to read), and sinking would be a race.
+        for (Operation *op = firstLoad; op && op != computeLoop; op = op->getNextNode())
+            if (isa<gpu::BarrierOp, nvgpu::DeviceAsyncWaitOp>(op))
+                return;
 
-    // The moved ops must only feed each other (or things after the sync).
-    for (Operation *op : moved)
-      for (Value r : op->getResults())
-        for (Operation *user : r.getUsers())
-          if (!moved.contains(user) && user->getBlock() == body &&
-              user->isBeforeInBlock(sync))
+        // End-of-iteration sync point after the compute loop.
+        Operation *sync = nullptr;
+        for (Operation *op = computeLoop->getNextNode(); op; op = op->getNextNode())
+            if (isa<nvgpu::DeviceAsyncCreateGroupOp, gpu::BarrierOp>(op)) {
+                sync = op;
+                break;
+            }
+        if (!sync)
             return;
 
-    SmallVector<Operation *> ordered(moved.begin(), moved.end());
-    llvm::sort(ordered, [](Operation *a, Operation *b) {
-      return a->isBeforeInBlock(b);
-    });
-    // Operands of moved ops that are defined by NOT-moved ops after... all
-    // operands are defined before the originals, hence before `sync`.
-    for (Operation *op : ordered)
-      op->moveBefore(sync);
-  }
+        // Forward closure of the global loads' results (ops before the compute loop).
+        llvm::SetVector<Operation *> moved;
+        SmallVector<Operation *> work;
+        for (Operation &op : body->without_terminator()) {
+            if (&op == computeLoop)
+                break;
+            if (isGlobalLoad(&op))
+                work.push_back(&op);
+        }
+        while (!work.empty()) {
+            Operation *op = work.pop_back_val();
+            for (Value r : op->getResults())
+                for (Operation *user : r.getUsers()) {
+                    if (user->getBlock() != body || !user->isBeforeInBlock(computeLoop) ||
+                        moved.contains(user))
+                        continue;
+                    if (!isSharedStore(user) && (!isMemoryEffectFree(user) ||
+                                                 user->getNumRegions() != 0))
+                        return; // something we cannot move: leave the loop alone
+                    moved.insert(user);
+                    work.push_back(user);
+                }
+        }
+        moved.remove_if([](Operation *op) { return isGlobalLoad(op); });
+        if (moved.empty() || !llvm::any_of(moved, isSharedStore))
+            return;
 
-  void runOnOperation() override {
-    SmallVector<scf::ForOp> loops;
-    getOperation().walk([&](scf::ForOp op) {
-      if (op->getParentOfType<gpu::LaunchOp>())
-        loops.push_back(op);
-    });
-    for (scf::ForOp op : loops)
-      processLoop(op);
-  }
+        // The moved ops must only feed each other (or things after the sync).
+        for (Operation *op : moved)
+            for (Value r : op->getResults())
+                for (Operation *user : r.getUsers())
+                    if (!moved.contains(user) && user->getBlock() == body &&
+                        user->isBeforeInBlock(sync))
+                        return;
+
+        SmallVector<Operation *> ordered(moved.begin(), moved.end());
+        llvm::sort(ordered, [](Operation *a, Operation *b) {
+            return a->isBeforeInBlock(b);
+        });
+        // Operands of moved ops that are defined by NOT-moved ops after... all
+        // operands are defined before the originals, hence before `sync`.
+        for (Operation *op : ordered)
+            op->moveBefore(sync);
+    }
+
+    void runOnOperation() override {
+        SmallVector<scf::ForOp> loops;
+        getOperation().walk([&](scf::ForOp op) {
+            if (op->getParentOfType<gpu::LaunchOp>())
+                loops.push_back(op);
+        });
+        for (scf::ForOp op : loops)
+            processLoop(op);
+    }
 };
 
 } // namespace
 
 std::unique_ptr<Pass> mlir::quantforge::createSinkDequantStoresPass() {
-  return std::make_unique<SinkDequantStoresPass>();
+    return std::make_unique<SinkDequantStoresPass>();
 }
 void mlir::quantforge::registerSinkDequantStoresPass() {
-  PassRegistration<SinkDequantStoresPass>();
+    PassRegistration<SinkDequantStoresPass>();
 }

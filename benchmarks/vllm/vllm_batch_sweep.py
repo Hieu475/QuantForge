@@ -25,7 +25,9 @@ def main():
     for b in batches:
         best = 0.0
         for _ in range(3):
-            t = time.time(); res = llm.generate(prompts[:b], sp); dt = time.time() - t
+            t = time.time()
+            res = llm.generate(prompts[:b], sp)
+            dt = time.time() - t
             best = max(best, sum(len(r.outputs[0].token_ids) for r in res) / dt)
         out.append((b, best))
     print("RESULT " + quant + " " + " ".join(f"{b}:{t:.0f}" for b, t in out))

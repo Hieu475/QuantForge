@@ -61,29 +61,29 @@
 // CHECK-NEXT:    }
 
 func.func @smem_promotion_kloop(
-    %A : memref<4096x4096xf16>,
-    %B : memref<4096x4096xf16>) {
-  %c0 = arith.constant 0 : index
-  %c64 = arith.constant 64 : index
-  %c4096 = arith.constant 4096 : index
+        %A : memref<4096x4096xf16>,
+        %B : memref<4096x4096xf16>) {
+    %c0 = arith.constant 0 : index
+    %c64 = arith.constant 64 : index
+    %c4096 = arith.constant 4096 : index
 
-  scf.forall (%bm, %bn) in (32, 32) {
-    scf.for %k = %c0 to %c4096 step %c64 {
-      // Tile A: 128x64
-      %tileA = memref.subview %A[%bm, %k] [128, 64] [1, 1]
-        : memref<4096x4096xf16> to memref<128x64xf16, strided<[4096, 1], offset: ?>>
-      // Tile B: 64x128
-      %tileB = memref.subview %B[%k, %bn] [64, 128] [1, 1]
-        : memref<4096x4096xf16> to memref<64x128xf16, strided<[4096, 1], offset: ?>>
+    scf.forall (%bm, %bn) in (32, 32) {
+        scf.for %k = %c0 to %c4096 step %c64 {
+            // Tile A: 128x64
+            %tileA = memref.subview %A[%bm, %k] [128, 64] [1, 1]
+                : memref<4096x4096xf16> to memref<128x64xf16, strided<[4096, 1], offset: ?>>
+            // Tile B: 64x128
+            %tileB = memref.subview %B[%k, %bn] [64, 128] [1, 1]
+                : memref<4096x4096xf16> to memref<64x128xf16, strided<[4096, 1], offset: ?>>
 
-      // Compute: load from tiles
-      %v = memref.load %tileA[%c0, %c0]
-        : memref<128x64xf16, strided<[4096, 1], offset: ?>>
+            // Compute: load from tiles
+            %v = memref.load %tileA[%c0, %c0]
+                : memref<128x64xf16, strided<[4096, 1], offset: ?>>
 
-      scf.yield
+            scf.yield
+        }
+        scf.forall.in_parallel {
+        }
     }
-    scf.forall.in_parallel {
-    }
-  }
-  return
+    return
 }

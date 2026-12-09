@@ -15,10 +15,10 @@
 // OVERRIDE-DAG: .maxntid 32, 4, 1
 // OVERRIDE-DAG: cp.async.wait_group
 func.func @w4a16_gemm(%act: tensor<16x256xf16>, %wp: tensor<256x128xi8>,
-                      %scale: tensor<f16>, %zp: tensor<i8>,
-                      %c: tensor<16x256xf32>) -> tensor<16x256xf32> {
-  %w = qf.unpack %wp : tensor<256x128xi8> -> tensor<256x256xi8>
-  %wf = qf.dequant %w, %scale, %zp : tensor<256x256xi8>, tensor<f16>, tensor<i8> -> tensor<256x256xf16>
-  %r = linalg.matmul ins(%act, %wf : tensor<16x256xf16>, tensor<256x256xf16>) outs(%c : tensor<16x256xf32>) -> tensor<16x256xf32>
-  return %r : tensor<16x256xf32>
+                                            %scale: tensor<f16>, %zp: tensor<i8>,
+                                            %c: tensor<16x256xf32>) -> tensor<16x256xf32> {
+    %w = qf.unpack %wp : tensor<256x128xi8> -> tensor<256x256xi8>
+    %wf = qf.dequant %w, %scale, %zp : tensor<256x256xi8>, tensor<f16>, tensor<i8> -> tensor<256x256xf16>
+    %r = linalg.matmul ins(%act, %wf : tensor<16x256xf16>, tensor<256x256xf16>) outs(%c : tensor<16x256xf32>) -> tensor<16x256xf32>
+    return %r : tensor<16x256xf32>
 }

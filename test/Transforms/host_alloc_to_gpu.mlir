@@ -9,9 +9,9 @@
 // CHECK:         gpu.dealloc  %[[B]] : memref<16xf32>
 // CHECK-NEXT:    return
 func.func @local_buffer(%v: f32, %i: index) {
-  %b = memref.alloc() : memref<16xf32>
-  memref.store %v, %b[%i] : memref<16xf32>
-  return
+    %b = memref.alloc() : memref<16xf32>
+    memref.store %v, %b[%i] : memref<16xf32>
+    return
 }
 
 // An aliasing view that is returned means the buffer escapes: no dealloc.
@@ -20,9 +20,9 @@ func.func @local_buffer(%v: f32, %i: index) {
 // CHECK-NOT:     gpu.dealloc
 // CHECK:         return
 func.func @escaping_buffer() -> memref<4x4xf32> {
-  %b = memref.alloc() : memref<16xf32>
-  %e = memref.expand_shape %b [[0, 1]] : memref<16xf32> into memref<4x4xf32>
-  return %e : memref<4x4xf32>
+    %b = memref.alloc() : memref<16xf32>
+    %e = memref.expand_shape %b [[0, 1]] : memref<16xf32> into memref<4x4xf32>
+    return %e : memref<4x4xf32>
 }
 
 // Allocations inside device code are not touched.
@@ -30,11 +30,11 @@ func.func @escaping_buffer() -> memref<4x4xf32> {
 // CHECK:         gpu.launch
 // CHECK:           memref.alloc
 func.func @device_alloc() {
-  %c1 = arith.constant 1 : index
-  gpu.launch blocks(%bx, %by, %bz) in (%gx = %c1, %gy = %c1, %gz = %c1)
-             threads(%tx, %ty, %tz) in (%sx = %c1, %sy = %c1, %sz = %c1) {
-    %b = memref.alloc() : memref<4xf32>
-    gpu.terminator
-  }
-  return
+    %c1 = arith.constant 1 : index
+    gpu.launch blocks(%bx, %by, %bz) in (%gx = %c1, %gy = %c1, %gz = %c1)
+                          threads(%tx, %ty, %tz) in (%sx = %c1, %sy = %c1, %sz = %c1) {
+        %b = memref.alloc() : memref<4xf32>
+        gpu.terminator
+    }
+    return
 }

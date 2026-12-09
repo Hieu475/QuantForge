@@ -36,30 +36,30 @@
 // SINGLE:           memref.alloc() : memref<64x40xf16, #gpu.address_space<workgroup>>
 // BUDGET: promoted tiles need {{[0-9]+}} bytes of shared memory
 func.func @pipelined(%A: memref<64x128xf16>, %B: memref<128x64xf16>,
-                     %out: memref<16x16xf16>) {
-  %c0 = arith.constant 0 : index
-  %c1 = arith.constant 1 : index
-  %c32 = arith.constant 32 : index
-  %c128 = arith.constant 128 : index
-  %zero = arith.constant 0.0 : f16
-  gpu.launch blocks(%bx, %by, %bz) in (%gx = %c1, %gy = %c1, %gz = %c1)
-             threads(%tx, %ty, %tz) in (%sx = %c32, %sy = %c1, %sz = %c1) {
-    scf.for %k = %c0 to %c128 step %c32 {
-      %tA = memref.subview %A[0, %k] [64, 32] [1, 1]
-        : memref<64x128xf16> to memref<64x32xf16, strided<[128, 1], offset: ?>>
-      %tB = memref.subview %B[%k, 0] [32, 64] [1, 1]
-        : memref<128x64xf16> to memref<32x64xf16, strided<[64, 1], offset: ?>>
-      gpu.barrier
-      %a = vector.transfer_read %tA[%c0, %c0], %zero {in_bounds = [true, true]}
-        : memref<64x32xf16, strided<[128, 1], offset: ?>>, vector<16x16xf16>
-      %b = vector.transfer_read %tB[%c0, %c0], %zero {in_bounds = [true, true]}
-        : memref<32x64xf16, strided<[64, 1], offset: ?>>, vector<16x16xf16>
-      %s = arith.addf %a, %b : vector<16x16xf16>
-      vector.transfer_write %s, %out[%c0, %c0] {in_bounds = [true, true]}
-        : vector<16x16xf16>, memref<16x16xf16>
-      gpu.barrier
+                                          %out: memref<16x16xf16>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %c128 = arith.constant 128 : index
+    %zero = arith.constant 0.0 : f16
+    gpu.launch blocks(%bx, %by, %bz) in (%gx = %c1, %gy = %c1, %gz = %c1)
+                          threads(%tx, %ty, %tz) in (%sx = %c32, %sy = %c1, %sz = %c1) {
+        scf.for %k = %c0 to %c128 step %c32 {
+            %tA = memref.subview %A[0, %k] [64, 32] [1, 1]
+                : memref<64x128xf16> to memref<64x32xf16, strided<[128, 1], offset: ?>>
+            %tB = memref.subview %B[%k, 0] [32, 64] [1, 1]
+                : memref<128x64xf16> to memref<32x64xf16, strided<[64, 1], offset: ?>>
+            gpu.barrier
+            %a = vector.transfer_read %tA[%c0, %c0], %zero {in_bounds = [true, true]}
+                : memref<64x32xf16, strided<[128, 1], offset: ?>>, vector<16x16xf16>
+            %b = vector.transfer_read %tB[%c0, %c0], %zero {in_bounds = [true, true]}
+                : memref<32x64xf16, strided<[64, 1], offset: ?>>, vector<16x16xf16>
+            %s = arith.addf %a, %b : vector<16x16xf16>
+            vector.transfer_write %s, %out[%c0, %c0] {in_bounds = [true, true]}
+                : vector<16x16xf16>, memref<16x16xf16>
+            gpu.barrier
+        }
+        gpu.terminator
     }
-    gpu.terminator
-  }
-  return
+    return
 }

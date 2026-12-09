@@ -45,9 +45,9 @@
 // CHECK:         tensor.insert_slice %{{.*}} into %{{.*}}[0, 0] [4096, 2048] [1, 2]
 // CHECK:         tensor.insert_slice %{{.*}} into %{{.*}}[0, 1] [4096, 2048] [1, 2]
 func.func @unpack_2d_bf(%packed: tensor<4096x2048xi8>)
-                         -> tensor<4096x4096xi8> {
-  %out = qf.unpack %packed : tensor<4096x2048xi8> -> tensor<4096x4096xi8>
-  return %out : tensor<4096x4096xi8>
+                                                  -> tensor<4096x4096xi8> {
+    %out = qf.unpack %packed : tensor<4096x2048xi8> -> tensor<4096x4096xi8>
+    return %out : tensor<4096x4096xi8>
 }
 
 // -----------------------------------------------------------------
@@ -63,8 +63,8 @@ func.func @unpack_2d_bf(%packed: tensor<4096x2048xi8>)
 // CHECK:       tensor.insert_slice %{{.*}} into %{{.*}}[0, 0] [2, 2] [1, 2]
 // CHECK:       tensor.insert_slice %{{.*}} into %{{.*}}[0, 1] [2, 2] [1, 2]
 func.func @unpack_small_bf(%packed: tensor<2x2xi8>) -> tensor<2x4xi8> {
-  %out = qf.unpack %packed : tensor<2x2xi8> -> tensor<2x4xi8>
-  return %out : tensor<2x4xi8>
+    %out = qf.unpack %packed : tensor<2x2xi8> -> tensor<2x4xi8>
+    return %out : tensor<2x4xi8>
 }
 
 // -----------------------------------------------------------------
@@ -76,9 +76,9 @@ func.func @unpack_small_bf(%packed: tensor<2x2xi8>) -> tensor<2x4xi8> {
 // CHECK:       tensor.insert_slice {{.*}} [1, 2]
 // CHECK:       tensor.insert_slice {{.*}} [1, 2]
 func.func @unpack_gemv_bf(%packed: tensor<2048x4096xi8>)
-                           -> tensor<2048x8192xi8> {
-  %out = qf.unpack %packed : tensor<2048x4096xi8> -> tensor<2048x8192xi8>
-  return %out : tensor<2048x8192xi8>
+                                                      -> tensor<2048x8192xi8> {
+    %out = qf.unpack %packed : tensor<2048x4096xi8> -> tensor<2048x8192xi8>
+    return %out : tensor<2048x8192xi8>
 }
 
 // -----------------------------------------------------------------
@@ -90,9 +90,9 @@ func.func @unpack_gemv_bf(%packed: tensor<2048x4096xi8>)
 // CHECK-LABEL: func.func @unpack_same_shape_bf_skip
 // CHECK:         qf.unpack
 func.func @unpack_same_shape_bf_skip(%packed: tensor<4x8xi8>)
-                                      -> tensor<4x8xi8> {
-  %out = qf.unpack %packed : tensor<4x8xi8> -> tensor<4x8xi8>
-  return %out : tensor<4x8xi8>
+                                                                            -> tensor<4x8xi8> {
+    %out = qf.unpack %packed : tensor<4x8xi8> -> tensor<4x8xi8>
+    return %out : tensor<4x8xi8>
 }
 
 // -----------------------------------------------------------------
@@ -111,10 +111,10 @@ func.func @unpack_same_shape_bf_skip(%packed: tensor<4x8xi8>)
 // FUSE:       tensor.insert_slice {{.*}}[0, 0]{{.*}}[1, 2]
 // FUSE:       tensor.insert_slice {{.*}}[0, 1]{{.*}}[1, 2]
 func.func @fuse_bf(%packed: tensor<4096x2048xi8>,
-                   %scale: tensor<f16>,
-                   %zp: tensor<i8>) -> tensor<4096x4096xf16> {
-  %unp = qf.unpack %packed : tensor<4096x2048xi8> -> tensor<4096x4096xi8>
-  %out = qf.dequant %unp, %scale, %zp :
-      tensor<4096x4096xi8>, tensor<f16>, tensor<i8> -> tensor<4096x4096xf16>
-  return %out : tensor<4096x4096xf16>
+                                      %scale: tensor<f16>,
+                                      %zp: tensor<i8>) -> tensor<4096x4096xf16> {
+    %unp = qf.unpack %packed : tensor<4096x2048xi8> -> tensor<4096x4096xi8>
+    %out = qf.dequant %unp, %scale, %zp :
+            tensor<4096x4096xi8>, tensor<f16>, tensor<i8> -> tensor<4096x4096xf16>
+    return %out : tensor<4096x4096xf16>
 }

@@ -44,10 +44,10 @@
 // FMA-NOT:    mma.sync
 // FMA-NOT:    ldmatrix
 func.func @w4a16_gemm(%act: tensor<128x128xf16>, %wp: tensor<128x64xi8>,
-                      %scale: tensor<f16>, %zp: tensor<i8>,
-                      %c: tensor<128x128xf16>) -> tensor<128x128xf16> {
-  %w = qf.unpack %wp : tensor<128x64xi8> -> tensor<128x128xi8>
-  %wf = qf.dequant %w, %scale, %zp : tensor<128x128xi8>, tensor<f16>, tensor<i8> -> tensor<128x128xf16>
-  %r = linalg.matmul ins(%act, %wf : tensor<128x128xf16>, tensor<128x128xf16>) outs(%c : tensor<128x128xf16>) -> tensor<128x128xf16>
-  return %r : tensor<128x128xf16>
+                                            %scale: tensor<f16>, %zp: tensor<i8>,
+                                            %c: tensor<128x128xf16>) -> tensor<128x128xf16> {
+    %w = qf.unpack %wp : tensor<128x64xi8> -> tensor<128x128xi8>
+    %wf = qf.dequant %w, %scale, %zp : tensor<128x128xi8>, tensor<f16>, tensor<i8> -> tensor<128x128xf16>
+    %r = linalg.matmul ins(%act, %wf : tensor<128x128xf16>, tensor<128x128xf16>) outs(%c : tensor<128x128xf16>) -> tensor<128x128xf16>
+    return %r : tensor<128x128xf16>
 }

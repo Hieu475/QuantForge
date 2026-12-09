@@ -22,10 +22,10 @@
 // BLK-LABEL: func.func @mapped_forall
 // BLK:         threads(%{{[^,]*}}, %{{[^,]*}}, %{{[^)]*}}) in (%{{[^=]*}}= %c32{{[_0-9]*}}, %{{[^=]*}}= %c4{{[_0-9]*}}, %{{[^=]*}}= %c1
 func.func @mapped_forall(%buf: memref<256x128xf32>, %v: f32) {
-  scf.forall (%i, %j) = (0, 0) to (256, 128) step (64, 32) {
-    memref.store %v, %buf[%i, %j] : memref<256x128xf32>
-  } {mapping = [#gpu.block<y>, #gpu.block<x>]}
-  return
+    scf.forall (%i, %j) = (0, 0) to (256, 128) step (64, 32) {
+        memref.store %v, %buf[%i, %j] : memref<256x128xf32>
+    } {mapping = [#gpu.block<y>, #gpu.block<x>]}
+    return
 }
 
 // Without a mapping the last dimension maps to x.
@@ -33,10 +33,10 @@ func.func @mapped_forall(%buf: memref<256x128xf32>, %v: f32) {
 // CHECK-NOT:     scf.forall
 // CHECK:         gpu.launch
 func.func @unmapped_forall(%buf: memref<8x8xf32>, %v: f32) {
-  scf.forall (%i, %j) in (8, 8) {
-    memref.store %v, %buf[%i, %j] : memref<8x8xf32>
-  }
-  return
+    scf.forall (%i, %j) in (8, 8) {
+        memref.store %v, %buf[%i, %j] : memref<8x8xf32>
+    }
+    return
 }
 
 // A forall nested in a gpu.launch is left alone.
@@ -44,13 +44,13 @@ func.func @unmapped_forall(%buf: memref<8x8xf32>, %v: f32) {
 // CHECK:         gpu.launch
 // CHECK:           scf.forall
 func.func @already_launched(%buf: memref<8xf32>, %v: f32) {
-  %c1 = arith.constant 1 : index
-  gpu.launch blocks(%bx, %by, %bz) in (%gx = %c1, %gy = %c1, %gz = %c1)
-             threads(%tx, %ty, %tz) in (%sx = %c1, %sy = %c1, %sz = %c1) {
-    scf.forall (%i) in (8) {
-      memref.store %v, %buf[%i] : memref<8xf32>
+    %c1 = arith.constant 1 : index
+    gpu.launch blocks(%bx, %by, %bz) in (%gx = %c1, %gy = %c1, %gz = %c1)
+                          threads(%tx, %ty, %tz) in (%sx = %c1, %sy = %c1, %sz = %c1) {
+        scf.forall (%i) in (8) {
+            memref.store %v, %buf[%i] : memref<8xf32>
+        }
+        gpu.terminator
     }
-    gpu.terminator
-  }
-  return
+    return
 }
