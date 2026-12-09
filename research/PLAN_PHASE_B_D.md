@@ -270,3 +270,22 @@ Nguyên tắc dừng: mỗi hạng mục có *cổng quyết định* (con số 
 
 - **B5 planner prefill: xong** (`planners/bir_plan.plan_prefill`, op `bir_pf_plan`, test `test_pf_plan_is_measured_cached_and_used`). Ứng viên: tile 1 (64×128), 2 (128×256, cần N % 256 == 0), 3 (64×128, 2 stage, tối đa 168 register → 3 block/SM, 12 warp/SM). Tile 3 thắng 4–8 % ở các bucket M ≤ 1536 trên cả bốn shape đo (RTX 4050); tile 2 thắng ở M ≥ 2048. Kernel-level cải thiện nhưng vLLM Qwen 1.5B prefill (chunk 4096 token) không đổi trong nhiễu (10,4k tok/s; Marlin 11,9k = 0,88×), vì phần lớn thời gian ở M=4096 nơi tile 3 không giúp. Lợi ích sẽ thấy với chunk nhỏ hơn / batch hỗn hợp và layer lớn (7B); chưa đo trên 3090.
 - **Chưa làm:** B3 (pipeline sâu, warp specialization) và B4 (persistent/Stream-K). Dữ liệu hiện có: ở M=2048 tile 2 có tensor pipe 77 % so với 87 % của Marlin (persistent, 1 block/SM, ít hơn 30 % lệnh); thí nghiệm giảm lệnh cho thấy ≤ 4 %, nên khoảng cách còn lại nằm ở khoảng trống tensor pipe giữa các chunk, đó là chỗ B3/B4 phải đánh vào.
+
+## Cập nhật 3 (2026-12-10): D2, prototype kernel 3-bit — qua cổng
+
+`benchmarks/proto/bir_bits.cu` (build: `nvcc -arch=sm_89 -O3 -std=c++17 bir_bits.cu`, chạy `./bir_bits K N rows`): cùng kernel register-B của `bir_warm.cu`, thêm `BITS=3`. Định dạng: mỗi thread mỗi bước k16 có 96 bit = 3 word — hai word giữ 2 bit thấp của 16 cặp giá trị (cặp lo/hi cách nhau 16 bit để dùng chung mẹo `0x6400` của dequant), một word giữ bit cao; 4 bước k16 = 12 word = 3 lần nạp `uint4` thẳng hàng, nên đọc vẫn coalesced. Unpack tốn 2 shift + 2 lop3 + hsub + hmul mỗi cặp (4-bit: 1 shift + 1 lop3 + hsub + hmul). Kết quả đúng (sai số 1e-4, như 4-bit).
+
+RTX 4050, thời gian 3-bit / 4-bit, weight đọc từ DRAM (cold, giống decode thật) và từ L2 (warm, bị giới hạn bởi ALU):
+
+| rows | shape | cold | warm |
+|---|---|---|---|
+| 16 | 4096×4096 | 0,71 | 1,12 |
+| 16 | 4096×12288 | 0,78 | — (weight 25 MB > L2) |
+| 16 | 11008×4096 | 0,78 | 1,20 |
+| 16 | 1536×8960 | 0,80 | 1,12 |
+| 32 | 4096×4096 | 0,85 | 1,06 |
+| 64 | 4096×4096 | 1,01 | 1,03 |
+
+Kết luận: tỉ lệ byte lý tưởng là 0,75; ở 16 hàng đạt 0,71–0,80 (unpack đắt hơn 12–20 % khi ALU là giới hạn nhưng decode thật bị chặn bởi DRAM nên không thấy), ở 32 hàng còn 0,85, ở 64 hàng hết lợi (ALU/tensor là giới hạn). Cổng của D2 ("≥ 1,1× ở decode") đạt: 1,25–1,4× ở ≤ 16 hàng với toàn bộ layer 3-bit. Kết hợp bảng PPL mixed-bit (gate/up 3-bit: 3,41 bit trung bình, +0,9 PPL) thì mức tăng tốc thực chỉ khoảng 4/3,41 ≈ 1,15–1,17× cho decode nếu chỉ hạ một phần layer, trước chi phí scale/zero metadata (không đổi).
+
+**Bước tiếp theo (chưa làm, cần quyết định):** (1) định dạng đóng gói + repack 3-bit trong `bir_repack` (variant mới) và kernel `bir_gemm_sw`/`bir_gemm_mk` template theo BITS; (2) quantizer GPTQ 3-bit theo layer (`gptq.py`, `research/gptq_bits.py`) và định dạng checkpoint có bits mỗi layer; (3) plugin vLLM đọc bits mỗi layer và chọn kernel qua shape tensor; (4) PPL thật + tokens/s end-to-end. vLLM loader chuẩn không đọc GPTQ 3-bit trộn bit nên cần checkpoint riêng.
