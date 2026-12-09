@@ -83,7 +83,7 @@ void launch_pf(const __half *xa, const uint4 *bp, const uint4 *sp, const uint2 *
 template <int WK, int PF>
 void launch_mk(int mt, dim3 grid, int dev, cudaStream_t stream, const __half *xa, const uint4 *bp, const uint4 *sp, const uint2 *zp, float *pp,
                unsigned *cnt, const __half *bb, __half *yy, int m, int k, int n, int kl) {
-    const size_t sm = std::max(static_cast<size_t>(STAGES) * mt * 16 * G * 2, static_cast<size_t>(WK - 1) * 4096);
+    const size_t sm = std::max(static_cast<size_t>(STAGES) * mt * 16 * G * 2, static_cast<size_t>(WK - 1) * mt * 4096);
     static std::atomic<bool> raised[4][64];                              // per mt (one kernel each) and device
     auto go = [&](auto kernel) {
         if (sm >= 32 * 1024 && (dev >= 64 || !raised[mt - 1][dev].load())) {      // + the static shared memory of split_reduce

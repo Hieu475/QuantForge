@@ -133,22 +133,26 @@ bir_gemm_mk(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
     __syncthreads();
 
     // the MK_WK partial sums of a 16-row tile are added in shared memory, then warp 0 writes y (one slice) or its partials (S slices)
-    float *red = reinterpret_cast<float *>(smem);                  // [MK_WK - 1][32 values][32 lanes]
+    // all MT row tiles at once: one pair of barriers instead of MT (the buffer is [MT][MK_WK - 1][32 values][32 lanes], <= the staged activations)
+    float *red = reinterpret_cast<float *>(smem);
     float *out = gridDim.y == 1 ? nullptr : part + static_cast<size_t>(blockIdx.y) * MK_ROWS * N;
+    if (wk > 0) {
 #pragma unroll
-    for (int mt = 0; mt < MT; ++mt) {
-        if (wk > 0) {
-            float *dst = red + static_cast<size_t>(wk - 1) * 32 * 32 + lane;
+        for (int mt = 0; mt < MT; ++mt) {
+            float *dst = red + (static_cast<size_t>(mt) * (MK_WK - 1) + wk - 1) * 32 * 32 + lane;
 #pragma unroll
             for (int jj = 0; jj < 8; ++jj)
 #pragma unroll
                 for (int e = 0; e < 4; ++e) dst[(jj * 4 + e) * 32] = acc[mt][jj][e];
         }
-        __syncthreads();
-        if (wk == 0) {
+    }
+    __syncthreads();
+    if (wk == 0) {
+#pragma unroll
+        for (int mt = 0; mt < MT; ++mt) {
 #pragma unroll
             for (int r = 0; r < MK_WK - 1; ++r) {
-                const float *src = red + static_cast<size_t>(r) * 32 * 32 + lane;
+                const float *src = red + (static_cast<size_t>(mt) * (MK_WK - 1) + r) * 32 * 32 + lane;
 #pragma unroll
                 for (int jj = 0; jj < 8; ++jj)
 #pragma unroll
@@ -171,8 +175,8 @@ bir_gemm_mk(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
                 }
             }
         }
-        __syncthreads();
     }
+    __syncthreads();
     if (out != nullptr) split_reduce<64, MK_ROWS, MK_WK * 32>(part, cnt, bias, y, rows, N);
 }
 
