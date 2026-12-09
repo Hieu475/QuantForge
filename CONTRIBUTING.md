@@ -37,8 +37,10 @@ LLVM/MLIR 18.1.x only. Moving to a newer MLIR is a deliberate port (the
 
 ## Commit messages
 
-`area: what changed` + a body explaining *why* and how it was verified, e.g.
-`smem: double-buffer the K loop (+5% at 2048³)`.
+A short subject (70 characters at most, imperative: `Add ...`, `Fix ...`) and a body explaining *why* and how it was verified.
+Measured numbers go in the body and in `CHANGELOG.md`, not in the subject. One change per commit, with its tests and its
+measurements; do not add a separate commit for "results" of the same change. Example:
+`Double-buffer the K loop in shared memory`, body: `+5 % at 2048³ on an RTX 4050 (benchmarks/ops/...)`.
 
 By contributing you agree that your contribution is licensed under the project's
 license (Apache-2.0 with LLVM Exceptions, see `LICENSE`).

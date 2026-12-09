@@ -6,6 +6,8 @@
 
 First release since 0.4.0 (0.5.0 below was never tagged or published).
 
+* The blog's sources moved out of this repository to the site repository (`Hieu475.github.io`, `_source/quantforge-notes/`); the site itself is unchanged. `blog/` is in the history up to commit `9660b70`.
+
 * Release binaries no longer carry the build machine's directories or account name: `-ffile-prefix-map` for kernels and the C++ runtime, anonymous owners in pack archives. The 0.4.0 pack contains them.
 
 * Kernel pack checked in a bare container (wheel + `pack build` / `ext` / `install`, JIT off): `quantforge-doctor` and `pack check` pass without any toolchain, vLLM generates. `doctor` no longer prints `[FAIL]` for a missing `nvcc` / `ptxas` (a pack does not need them); README says what vLLM itself still needed there.
