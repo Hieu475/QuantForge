@@ -40,6 +40,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..runtime import path_maps
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 RUNTIME_SRC = Path(__file__).resolve().parents[1] / "runtime" / "mgpu_cuda_runtime.c"
 
@@ -439,7 +441,7 @@ def _compile_ir_uncached(ir: str, workdir, chip: str, opts: str) -> Compiled:
     cuda = Path(os.environ.get("CUDA_HOME", "/usr/local/cuda"))
     _run(
         [
-            "gcc", "-O2", "-fPIC", "-shared", str(obj), str(RUNTIME_SRC), "-o", str(lib),
+            "gcc", "-O2", "-fPIC", "-shared", *path_maps(), str(obj), str(RUNTIME_SRC), "-o", str(lib),
             f"-I{cuda / 'include'}", "-L/usr/lib/x86_64-linux-gnu", f"-L{cuda / 'lib64'}", "-lcuda",
         ]
     )

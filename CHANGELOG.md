@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-09
+
+First release since 0.4.0 (0.5.0 below was never tagged or published).
+
+* Release binaries no longer carry the build machine's directories or account name: `-ffile-prefix-map` for kernels and the C++ runtime, anonymous owners in pack archives. The 0.4.0 pack contains them.
+
 * Kernel pack checked in a bare container (wheel + `pack build` / `ext` / `install`, JIT off): `quantforge-doctor` and `pack check` pass without any toolchain, vLLM generates. `doctor` no longer prints `[FAIL]` for a missing `nvcc` / `ptxas` (a pack does not need them); README says what vLLM itself still needed there.
 
 * **Hopper backend, first version (never executed on Hopper)**: `--quantforge-gpu-pipeline='chip=sm_90a wgmma=native'` lowers the W4A16 GEMM (4-bit, per-tensor or group scales, f32 accumulate) to `wgmma.m64n64k16` (pass `quantforge-emit-wgmma`; one warpgroup per 64x64 tile, no TMA, no pipelining, so no speed claim). Checked without a Hopper GPU: operand and register layouts and the descriptor fields (not the start address) equal CUTLASS/CuTe on the host; the PTX assembles with ptxas 12.8 for sm_90a without spills; `wgmma=emulate` (the same kernel with the instruction computed in software) matches PyTorch on an RTX 4050. `test/E2E/test_wgmma.py::test_native_matches_torch` runs the real instruction and is skipped except on sm_90. Not wired into the vLLM plugin or the planner.

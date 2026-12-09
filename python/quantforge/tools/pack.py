@@ -309,11 +309,16 @@ def cmd_ext(a) -> None:
 def cmd_archive(a) -> None:
     import tarfile
 
+    def anonymous(info):                       # a shipped archive must not name the account that built it
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        return info
+
     src = Path(a.pack).resolve()
     with tarfile.open(a.out, "w:gz") as tf:
         for sub in ("kernels", "ext", "plans.json", "meta.json"):
             if (src / sub).exists():
-                tf.add(src / sub, arcname=sub)
+                tf.add(src / sub, arcname=sub, filter=anonymous)
     print(f"{a.out}: {Path(a.out).stat().st_size / 2 ** 20:.1f} MiB")
 
 

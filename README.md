@@ -14,7 +14,7 @@ to a single PTX kernel that reads the **packed** weights from HBM, dequantizes
 them while staging tiles into shared memory, and feeds Tensor Cores
 (`mma.sync.m16n8k16` + `ldmatrix`), with `cp.async` + double buffering.
 
-> **Status: alpha (v0.5).** Beyond the compiler this repository ships what is needed to *use* the kernels: a **vLLM plugin** (`quantization="quantforge"` for 4-bit GPTQ / AWQ
+> **Status: alpha (v0.6).** Beyond the compiler this repository ships what is needed to *use* the kernels: a **vLLM plugin** (`quantization="quantforge"` for 4-bit GPTQ / AWQ
 > checkpoints, **including mixture-of-experts models**, `quantization="quantforge_w4a8"` for INT4 weights with INT8 activations), PyTorch integration (`quantize_model`, GPTQ, `torch.ops.quantforge.*`,
 > `save_gptq` to write a standard GPTQ checkpoint), and **kernel packs**, ready-made kernels that run without LLVM or `nvcc`. NVIDIA sm_80+, Linux, measured mostly on an
 > RTX 4050 laptop GPU, plus [one set of runs on an RTX 3090](#rtx-3090-sm_86-82-sms), where the ratios against Marlin differ. See [Limitations](#limitations).
@@ -22,7 +22,8 @@ them while staging tiles into shared memory, and feeds Tensor Cores
 ## Quick start
 
 ```bash
-pip install quantforge-llm                  # (import name `quantforge`) + a CUDA build of torch, and vLLM for the plugin
+# download the wheel and the kernel pack from https://github.com/Hieu475/QuantForge/releases
+pip install quantforge_llm-*.whl            # (import name `quantforge`) + a CUDA build of torch, and vLLM for the plugin
 quantforge-pack install <pack.tar.gz>       # ready-made kernels (or build them, see "Kernel packs"); without a pack the first call compiles them (needs the toolchain)
 quantforge-doctor                           # GPU, toolchain, packs; runs a kernel against a reference
 quantforge-dashboard --serve 8765           # one page over the compiler, planners, runtime and benchmarks of this machine
@@ -265,7 +266,7 @@ python -m quantforge.tools.pack build --out ./qwen15-pack --model Qwen/Qwen2.5-1
 python -m quantforge.tools.pack ext   --out ./qwen15-pack                                                 # the C++ runtime for this torch (no nvcc needed to load it)
 python -m quantforge.tools.pack check ./qwen15-pack --model Qwen/Qwen2.5-1.5B-Instruct-GPTQ-Int4          # every row count 1..300 and up to 8192 with JIT off: fails on any gap
 
-python -m quantforge.tools.pack archive ./qwen15-pack qwen15-pack.tar.gz                                 # one file to ship: the release pack (nine dense models, three mixture-of-experts configs, 23 extensions for torch 2.8-2.15 x Python 3.10-3.13) is 37.7 MiB
+python -m quantforge.tools.pack archive ./qwen15-pack qwen15-pack.tar.gz                                 # one file to ship: the release pack (the layer shapes of Qwen2.5 0.5B-7B, Llama-3.2 1B / 3B, Llama-3.1 8B, Mistral-7B and Phi-3.5-mini, with the C++ runtime for torch 2.11 / CUDA 12.8 / Python 3.12)
 
 # on the machine that serves (pip install the package, no compiler, no LLVM)
 quantforge-pack install qwen15-pack.tar.gz                                                       # file or https URL -> ~/.cache/quantforge/pack (or --dest DIR + QUANTFORGE_PACK=DIR)
@@ -287,7 +288,7 @@ A shape the pack does not hold is not an error:
 the op warns once and serves it with a dense torch path (dequantise + cuBLAS: correct, several times slower), so a model never fails to load because of a missing kernel; `quantforge.ops.torch_ops.DENSE_FALLBACKS` counts those calls.
 vLLM has build needs of its own that a pack does not remove: in a bare `ubuntu:24.04` container (vLLM 0.25.1, 2026-12-09) QuantForge ran from the pack with no LLVM and no `quantforge-opt`, but vLLM's dependencies asked for `gcc`, `g++`, `libGL` and, for FlashInfer's sampler, a CUDA toolkit with `nvcc`.
 `QUANTFORGE_PACK` takes several directories; `~/.cache/quantforge/pack` and the package's own `kernel_pack` are always searched. Limits: the tile rules and plans were measured on one RTX 4050 (a pack built on another GPU
-carries that GPU's plans; the plans of another GPU model are not used without the compiler), the C++ extension is tied to the torch major.minor / CUDA / Python it was built for (`ext/torchX.Y-cuZ.W-abi1-pyNNN/`): a pack can carry several (`scripts/build_ext_matrix.sh` builds a matrix of torch 2.8-2.15 and Python 3.10-3.13 from throwaway venvs; the release ships them), and `quantforge-pack install --build-ext` / `quantforge-pack ext` builds the missing one (`--cuda-home` picks the toolkit), otherwise it is built on first use if `nvcc` exists, else the slower, equally correct Python op runs (measured on torch 2.15, 36 instead of 21 us per call). The kernels themselves are PTX and do not depend on torch: a pack built with torch 2.11 runs under torch 2.15 once the extension exists.
+carries that GPU's plans; the plans of another GPU model are not used without the compiler), the C++ extension is tied to the torch major.minor / CUDA / Python it was built for (`ext/torchX.Y-cuZ.W-abi1-pyNNN/`): a pack can carry several (`scripts/build_ext_matrix.sh` builds a matrix of torch 2.8-2.15 and Python 3.10-3.13 from throwaway venvs), and `quantforge-pack install --build-ext` / `quantforge-pack ext` builds the missing one (`--cuda-home` picks the toolkit), otherwise it is built on first use if `nvcc` exists, else the slower, equally correct Python op runs (measured on torch 2.15, 36 instead of 21 us per call). The kernels themselves are PTX and do not depend on torch: a pack built with torch 2.11 runs under torch 2.15 once the extension exists.
 
 ### Docker (no toolchain on the host)
 
