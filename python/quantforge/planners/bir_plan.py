@@ -65,3 +65,47 @@ def plan(K: int, N: int, weights: torch.Tensor, measure: bool = True) -> Optiona
         at._remember(cache, key, ",".join(map(str, splits)), sure=not drifted)
     torch.ops.quantforge.bir_mk_plan(device, K, N, splits)
     return splits
+
+
+PF_ROWS = (256, 512, 1024, 2048, 4096)       # a row count in each bucket of the C++ op: <= 384, <= 768, <= 1536, <= 3072, more
+_PF_KEY_VERSION = 1
+
+
+def plan_prefill(K: int, N: int, weights: torch.Tensor, measure: bool = True) -> Optional[list[int]]:
+    """The tile of the prefill kernel (``bir_gemm_pf``: 1 = 64 x 128, 2 = 128 x 256, the latter needs N % 256 == 0) for each row bucket of a K x N layer
+    whose repacked weights are ``weights``; handed to ``quantforge::bir_pf_plan``. Cached like :func:`plan`. The best tile moves with the shape (RTX 4050:
+    4096 x 4096 prefers 64 x 128 up to 1024 rows, 4096 x 12288 already prefers 128 x 256 at 512)."""
+    if os.environ.get("QUANTFORGE_NO_BIR_PLAN") or not hasattr(torch.ops.quantforge, "bir_pf_plan"):
+        return None
+    from . import autotune as at
+    from .tile_plan import _time_two_passes
+
+    device = weights.device.index if weights.device.index is not None else torch.cuda.current_device()
+    key = f"birpf{_PF_KEY_VERSION}|{torch.cuda.get_device_name(device).replace(' ', '_')}|K{K}|N{N}"
+    cache = at._load()
+    if key in cache:
+        cfgs = [int(v) for v in cache[key].split(",")]
+    elif not measure:
+        return None
+    else:
+        ops = torch.ops.quantforge
+        cand = [1, 2] if N % 256 == 0 else [1]
+        g = torch.Generator(device=weights.device).manual_seed(0)
+        cfgs, drifted = [], False
+        for rows in PF_ROWS:
+            x = (torch.rand(rows, K, device=weights.device, generator=g) * 2 - 1).half()
+            if len(cand) == 1:
+                cfgs.append(cand[0])
+                continue
+            runs = [(lambda c=c, x=x: ops.bir_decode(x, weights, K, N, c, None, 4)) for c in cand]
+            for f in runs:
+                f()
+            times = _time_two_passes(runs, hot=(x,))
+            drifted |= bool(getattr(times, "drifted", False))
+            cfgs.append(cand[min(range(len(cand)), key=lambda i: times[i])])
+            if os.environ.get("QUANTFORGE_PLAN_VERBOSE"):
+                print(f"bir pf plan K={K} N={N} rows={rows}: " + "  ".join(f"T{c} {t * 1e6:.0f}" for c, t in zip(cand, times)), flush=True)
+            del x
+        at._remember(cache, key, ",".join(map(str, cfgs)), sure=not drifted)
+    torch.ops.quantforge.bir_pf_plan(device, K, N, cfgs)
+    return cfgs

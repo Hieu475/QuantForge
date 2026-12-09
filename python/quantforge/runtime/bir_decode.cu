@@ -64,6 +64,18 @@ int64_t mk_choose(int device, int64_t K, int64_t N, int64_t M) {
 
 #include "bir/prefill.cuh"
 
+// Tile of bir_gemm_pf (1: 64 x 128, 2: 128 x 256) per layer shape and row bucket, measured by planners/bir_plan.py (`bir_pf_plan`); without a plan
+// the rule of bir_prefill decides. Buckets of the row count: <= 384, <= 768, <= 1536, <= 3072, more.
+constexpr int PF_BUCKETS = 5;
+std::map<std::tuple<int, int64_t, int64_t>, std::array<int64_t, PF_BUCKETS>> pf_plans;       // (device, K, N) -> cfg per bucket, 0: none
+int pf_bucket(int64_t M) { return M <= 384 ? 0 : M <= 768 ? 1 : M <= 1536 ? 2 : M <= 3072 ? 3 : 4; }
+
+int64_t pf_choose(int device, int64_t K, int64_t N, int64_t M) {
+    std::lock_guard<std::mutex> lock(mk_mu);
+    auto it = pf_plans.find({device, K, N});
+    return it == pf_plans.end() ? 0 : it->second[pf_bucket(M)];
+}
+
 template <int MT, int WN, int PS>
 void launch_pf(const __half *xa, const uint4 *bp, const uint4 *sp, const uint2 *zp, const __half *bb, __half *yy, int m, int k, int n,
                int dev, cudaStream_t stream) {
@@ -194,6 +206,8 @@ at::Tensor bir_prefill(const at::Tensor &x, const at::Tensor &weights, int64_t K
     cudaStream_t st = at::cuda::getCurrentCUDAStream().stream();
     // cfg 1: 64 x 128 tiles, 2: 128 x 256; 0: the second from 2048 rows (RTX 4050: it wins at 2048 rows on all four shapes measured, the
     // first below 1024 on all but one)
+    if (cfg == 0) cfg = pf_choose(x.device().index(), K, N, M);
+    if (cfg == 2 && N % 256) cfg = 1;
     if (cfg == 2 || (cfg == 0 && M >= 2048 && N % 256 == 0)) launch_pf<4, 4, 3>(xa, bp, sp, zp, bb, yy, m, k, n, dev, st);
     else launch_pf<2, 2, 3>(xa, bp, sp, zp, bb, yy, m, k, n, dev, st);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -261,4 +275,16 @@ void bir_mk_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef spli
     TORCH_CHECK(splits.size() == 4, "bir_mk_plan: 4 splits (16 / 32 / 48 / 64 rows)");
     std::lock_guard<std::mutex> lock(mk_mu);
     mk_plans[{static_cast<int>(device), K, N}] = {splits[0], splits[1], splits[2], splits[3]};
+}
+
+// The tile of bir_gemm_pf for a layer shape on a device, per row bucket (see pf_bucket; 0 = no plan): planners/bir_plan.py.
+void bir_pf_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef cfgs) {
+    TORCH_CHECK(cfgs.size() == PF_BUCKETS, "bir_pf_plan: one tile per row bucket");
+    std::array<int64_t, PF_BUCKETS> a{};
+    for (int i = 0; i < PF_BUCKETS; ++i) {
+        TORCH_CHECK(cfgs[i] >= 0 && cfgs[i] <= 2, "bir_pf_plan: tile 0..2");
+        a[i] = cfgs[i];
+    }
+    std::lock_guard<std::mutex> lock(mk_mu);
+    pf_plans[{static_cast<int>(device), K, N}] = a;
 }

@@ -230,3 +230,33 @@ def test_error_stays_at_the_f16_weight_floor(rows):
     floor = ((x.double() @ w.float().half().double()).float().half().double() - ref).pow(2).mean().sqrt()
     y = ops.w4a16_gemm_dec(x, pack_int4(q), scale, zero, *kfold.no_fold(x.device), bir.for_op(pack_int4(q), scale, zero, 2), 128)
     assert (y.double() - ref).pow(2).mean().sqrt() <= 1.1 * floor
+
+
+def test_pf_plan_is_measured_cached_and_used(tmp_path, monkeypatch):
+    """planners/bir_plan.py: the prefill tile per row bucket, measured once, cached, handed to the op; the op (cfg 0) gives the same result for every plan,
+    and a plan asking for the 128 x 256 tile on a layer that cannot take it falls back to 64 x 128."""
+    from quantforge.compiler.e2e import dequant_reference, pack_int4
+    from quantforge.ops import bir
+    from quantforge.planners import bir_plan
+
+    ops = _ops()
+    if not hasattr(ops, "bir_pf_plan"):
+        pytest.skip("runtime without bir_pf_plan")
+    monkeypatch.setenv("QUANTFORGE_TUNE_CACHE", str(tmp_path / "tune.json"))
+    g = torch.Generator(device="cuda").manual_seed(6)
+    for K, N in ((512, 512), (512, 384)):
+        q = torch.randint(0, 16, (K, N), device="cuda", dtype=torch.int8, generator=g)
+        scale = (torch.rand(K // 128, N, device="cuda", generator=g) * 0.1 + 0.01).half()
+        zero = torch.randint(0, 16, (K // 128, N), device="cuda", dtype=torch.int8, generator=g)
+        rb = bir.for_op(pack_int4(q), scale, zero, 1)
+        assert bir_plan.plan_prefill(K, N, rb, measure=False) is None
+        cfgs = bir_plan.plan_prefill(K, N, rb)
+        assert len(cfgs) == 5 and all(c in ((1, 2) if N % 256 == 0 else (1,)) for c in cfgs)
+        assert bir_plan.plan_prefill(K, N, rb, measure=False) == cfgs
+        for plan in ([1] * 5, [2] * 5):                      # even an impossible tile is replaced, never launched
+            ops.bir_pf_plan(torch.cuda.current_device(), K, N, plan)
+            for rows in (100, 600, 2100):
+                x = (torch.rand(rows, K, device="cuda", generator=g) * 2 - 1).half()
+                ref = x.float() @ dequant_reference(q, scale, zero).float()
+                y = ops.bir_decode(x, rb, K, N, 0, None, 4)
+                assert (y.float() - ref).abs().max() <= 2e-3 * ref.abs().max() + 1e-2

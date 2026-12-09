@@ -31,6 +31,7 @@ at::Tensor pad_rows_cuda(const at::Tensor &x, int64_t Mp); // act_quant.cu (one 
 
 at::Tensor bir_repack_cuda(const at::Tensor &packed, const at::Tensor &scale, const at::Tensor &zero, int64_t variant); // bir_decode.cu (experimental decode kernel)
 void bir_mk_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef splits);  // bir_decode.cu
+void bir_pf_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef cfgs);    // bir_decode.cu
 at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t S, const c10::optional<at::Tensor> &bias,
                            int64_t variant);
 
@@ -398,6 +399,7 @@ TORCH_LIBRARY_FRAGMENT(quantforge, m) {
     m.def("bir_repack(Tensor packed, Tensor scale, Tensor zero_point, int variant=0) -> Tensor");
     m.def("bir_decode(Tensor x, Tensor weights, int K, int N, int S, Tensor? bias=None, int variant=0) -> Tensor");
     m.def("bir_mk_plan(int device, int K, int N, int[] splits) -> ()", &bir_mk_plan_cuda);   // no tensor argument: catch-all kernel
+    m.def("bir_pf_plan(int device, int K, int N, int[] cfgs) -> ()", &bir_pf_plan_cuda);
     m.def("w4a16_gemm_dec(Tensor x, Tensor packed, Tensor scale, Tensor zero_point, Tensor packed_f, Tensor scale_f, "
                 "Tensor zero_f, Tensor bir, int group_size, Tensor? bias=None) -> Tensor");
 }

@@ -124,6 +124,8 @@ if HAVE_VLLM:
                 from ..planners import bir_plan
 
                 bir_plan.plan(packed.shape[0], scale.shape[1], rb)
+                if one_copy:                                                  # the prefill tile too (that kernel runs every call past the row limit)
+                    bir_plan.plan_prefill(packed.shape[0], scale.shape[1], rb)
             except Exception:  # noqa: BLE001 - the op falls back to its rule
                 pass
             if S > 1:                                                         # no folded copy after all
