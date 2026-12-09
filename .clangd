@@ -1,0 +1,53 @@
+# clangd settings. The C++ passes need compile_commands.json (CMake writes it into the build directory):
+#   ln -s <build dir>/compile_commands.json .      # git-ignored; without it clangd cannot find the include paths
+# GCC-only flags from that file are dropped, clangd does not know them.
+CompileFlags:
+    Remove:
+        - -fno-lifetime-dse
+---
+# clangd settings for the CUDA sources (.cu / .cuh): without them clangd parses
+# them as plain C++ and reports "invalid AST".
+If:
+    PathMatch: .*\.cuh?
+CompileFlags:
+    Add:
+        - -xcuda
+        - --cuda-path=/usr/local/cuda
+        - --cuda-gpu-arch=sm_89
+        - -std=c++17
+        - -Wno-unknown-cuda-version
+        - -Wno-unused-command-line-argument
+    Remove:
+        - -arch=*
+        - -gencode*
+        - --generate-code*
+        - -Xcompiler*
+        - -ccbin*
+        - --expt-*
+---
+# These headers are pieces of bir_decode.cu (WARPS, ROWS, __half ... come from the file that includes them),
+# so on their own they cannot resolve those names.
+If:
+    PathMatch: python/quantforge/runtime/bir/.*\.cuh
+Diagnostics:
+    Suppress:
+        - unknown_typename
+        - undeclared_var_use
+        - undeclared_var_use_suggest
+        - ovl_no_viable_function_in_call   # clang 18 has no __ldcg(float4 *) for the CUDA 13 headers, nvcc is fine
+CompileFlags:
+    Add:
+        - -ferror-limit=0
+---
+# the PyTorch extension is built with exceptions on, the LLVM flags in compile_commands.json turn them off
+If:
+    PathMatch: python/quantforge/runtime/.*\.cpp
+CompileFlags:
+    Add:
+        - -fexceptions
+---
+If:
+    PathMatch: python/quantforge/runtime/bir_decode\.cu
+Diagnostics:
+    Suppress:
+        - ovl_no_viable_function_in_call
