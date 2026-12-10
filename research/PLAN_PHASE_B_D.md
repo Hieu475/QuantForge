@@ -310,3 +310,18 @@ Kết luận: q/k/v/o 3-bit tốt hơn gate/up 3-bit (PPL thấp hơn 0.6, nhanh
 và batch 64 chậm hơn 2%. Lợi ích chính là bộ nhớ (-25% các layer đó), không phải tốc độ. Chưa chạy `vllm_greedy_check` cho checkpoint mixed:
 NVML của máy lỗi "Driver/library version mismatch" (userspace 595.112, kernel module 595.99), vLLM không nhận platform cho đến khi reboot/nạp lại driver.
 Việc còn lại: kernel prefill 3-bit (bỏ dequant + cuBLAS ở M > 64), greedy check sau khi sửa driver, thử trên RTX 3090.
+
+### Đo lại sau reboot (driver 595.112.07, 2 vòng đảo thứ tự, trung bình)
+
+PPL giống hệt: 12.606 / 13.846 / 13.235. tok/s batch 1/4/16/32/64:
+
+| cấu hình | tok/s | so với 4-bit |
+|---|---|---|
+| tất cả 4-bit | 142 / 552 / 2058 / 3562 / 5009 | - |
+| gate/up 3-bit | 154 / 598 / 2182 / 3680 / 4824 | +8 / +8 / +6 / +3 / -4 % |
+| q/k/v/o 3-bit | 144 / 558 / 2059 / 3549 / 4904 | +1 / +1 / 0 / 0 / -2 % |
+
+Thay cho nhận định ở trên: q/k/v/o 3-bit gần như KHÔNG nhanh hơn 4-bit (lần đo đầu +3-7% không lặp lại được); chỉ gate/up 3-bit có tăng tốc thật, giá +1.24 PPL.
+
+Greedy check (18 prompt x 64 token), mỗi checkpoint chạy hai đường (mặc định `mk` và `QUANTFORGE_BIR_MAX_ROWS=8`, tức dequant + cuBLAS cho 3-bit):
+giống hệt 14/18 (4-bit), 16/18 (gate/up), 16/18 (q/k/v/o); mọi chỗ lệch có khoảng cách top-2 <= 0.0156 (gần hòa). Đạt. Test: 507 passed, 12 skipped.
