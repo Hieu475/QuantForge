@@ -337,3 +337,16 @@ So với Marlin (2 vòng đảo thứ tự): 64: 0.91, 128: 0.89, 256: 0.88. Gre
 
 Còn lại: khoảng cách đều 10-20% mỗi layer ở 128+ hàng (không phải do số CTA); ở 49..64 hàng `pf` nhanh hơn `mk` trên gate_up 1536x17920 (110 vs 117 us),
 planner của `mk` có thể chọn `pf` cho shape đó.
+
+## Cập nhật 6 (2026-12-10): profile kernel prefill bằng ncu
+
+1536x1536, 128 hàng, `pf` (MT=2) so với Marlin: 32.96 / 26.88 us, lệnh 1.14M / 0.69M, tensor pipe 46% / 61%. Trên mỗi `hmma`, `pf` dùng 1.00 hmul2
+(Marlin 0.52), 1.37 lop3 (0.66), 1.62 imad (0.38; 1.07 là `IMAD.MOV` xếp toán hạng). Stall: `pf` chờ ở lop3 đầu của dequant và ở ldg nạp B.
+
+Đã thử và đo:
+- Thêm tile MT=4 64x256 (cfg 4): +2-3% mỗi layer ở >= 256 hàng; vLLM batch 256 6830 -> 7090 tok/s (+3.8%), 128 không đổi, greedy 18/18 giống hệt. GIỮ.
+- Tile MT=4 128x128, tile 64x256 8 warp: chậm hơn ở mọi shape, bỏ (giảm số lệnh hay thêm warp đều không phải nút thắt).
+- Khoảng cách nạp trước B 6 / 8 / 12 bước thay cho 4: không đổi, bỏ.
+
+Kết luận: khoảng cách còn lại 0.80-0.90x mỗi layer không sửa được bằng chỉnh tham số tile; cần đổi cấu trúc (nạp A bằng ldmatrix để bỏ IMAD.MOV,
+đã đo trước đây <= 4%; hoặc kernel persistent như Marlin).

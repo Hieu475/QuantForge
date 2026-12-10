@@ -65,12 +65,12 @@ __device__ __noinline__ void pf_split_reduce(const float *__restrict__ part, uns
 
 // SPLIT: gridDim.z blocks per tile, each over an equal share of the 128-groups of K (fp32 partials in `part`, the last one adds them): narrow layers have
 // too few column x row tiles to fill the GPU at small row counts.
-template <int MT, int WN, int PS, int MB = 1, bool SPLIT = false>
-__global__ void __launch_bounds__(PF_WM * WN * 32, MB)
+template <int MT, int WN, int PS, int MB = 1, bool SPLIT = false, int WM = PF_WM>
+__global__ void __launch_bounds__(WM * WN * 32, MB)
 bir_gemm_pf(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const uint4 *__restrict__ Sp, const uint2 *__restrict__ Zp,
             const __half *__restrict__ bias, __half *__restrict__ y, int rows, int K, int N, float *__restrict__ part, unsigned *__restrict__ cnt) {
     extern __shared__ __align__(16) uint8_t smem[];
-    constexpr int NW = PF_WM * WN, BM = PF_WM * MT * 16, STAGE_BYTES = BM * G * 2;
+    constexpr int NW = WM * WN, BM = WM * MT * 16, STAGE_BYTES = BM * G * 2;
     static_assert(NW % 4 == 0, "the staging keeps row & 3 fixed per thread");
     const int w = threadIdx.x / 32, lane = threadIdx.x % 32, wm = w / WN, wn = w % WN;
     const int nblocks64 = N / 64, nb = blockIdx.x * WN + wn, row0 = blockIdx.y * BM;
@@ -197,5 +197,5 @@ bir_gemm_pf(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
             }
         }
     }
-    if constexpr (SPLIT) pf_split_reduce<64 * WN, PF_WM * WN * 32>(part, cnt, bias, y, row0, brows, rows, N);
+    if constexpr (SPLIT) pf_split_reduce<64 * WN, WM * WN * 32>(part, cnt, bias, y, row0, brows, rows, N);
 }

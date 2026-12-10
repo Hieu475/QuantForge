@@ -68,7 +68,7 @@ int64_t mk_choose(int device, int64_t K, int64_t N, int64_t M, bool b3 = false) 
 // the rule of bir_prefill decides. Buckets of the row count: <= 96, <= 192, <= 384, <= 768, <= 1536, <= 3072, more.
 constexpr int PF_BUCKETS = 7;
 // a plan entry (and the cfg of variant 4): tile 0..3 + 8 * K split (0: no split)
-bool pf_cfg_ok(int64_t c) { return c >= 0 && (c & 7) <= 3 && (c >> 3) <= 16; }
+bool pf_cfg_ok(int64_t c) { return c >= 0 && (c & 7) <= 4 && (c >> 3) <= 16; }
 std::map<std::tuple<int, int64_t, int64_t>, std::array<int64_t, PF_BUCKETS>> pf_plans;       // (device, K, N) -> cfg per bucket, 0: none
 int pf_bucket(int64_t M) { return M <= 96 ? 0 : M <= 192 ? 1 : M <= 384 ? 2 : M <= 768 ? 3 : M <= 1536 ? 4 : M <= 3072 ? 5 : 6; }
 
@@ -78,18 +78,18 @@ int64_t pf_choose(int device, int64_t K, int64_t N, int64_t M) {
     return it == pf_plans.end() ? 0 : it->second[pf_bucket(M)];
 }
 
-template <int MT, int WN, int PS, int MB = 1, bool SPLIT = false>
+template <int MT, int WN, int PS, int MB = 1, bool SPLIT = false, int WM = PF_WM>
 void launch_pf(const __half *xa, const uint4 *bp, const uint4 *sp, const uint2 *zp, const __half *bb, __half *yy, int m, int k, int n,
                int dev, cudaStream_t stream, int splits = 1, float *part = nullptr, unsigned *cnt = nullptr) {
-    constexpr int BM = PF_WM * MT * 16;
+    constexpr int BM = WM * MT * 16;
     const size_t sm = static_cast<size_t>(PS) * BM * G * 2;
     static std::atomic<bool> raised[64];
     if (sm >= 32 * 1024 && (dev >= 64 || !raised[dev].load())) {
-        C10_CUDA_CHECK(cudaFuncSetAttribute(bir_gemm_pf<MT, WN, PS, MB, SPLIT>, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(sm)));
+        C10_CUDA_CHECK(cudaFuncSetAttribute(bir_gemm_pf<MT, WN, PS, MB, SPLIT, WM>, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(sm)));
         if (dev < 64) raised[dev].store(true);
     }
     const dim3 grid(static_cast<unsigned>(n / (64 * WN)), static_cast<unsigned>((m + BM - 1) / BM), static_cast<unsigned>(splits));
-    bir_gemm_pf<MT, WN, PS, MB, SPLIT><<<grid, PF_WM * WN * 32, sm, stream>>>(xa, bp, sp, zp, bb, yy, m, k, n, part, cnt);
+    bir_gemm_pf<MT, WN, PS, MB, SPLIT, WM><<<grid, WM * WN * 32, sm, stream>>>(xa, bp, sp, zp, bb, yy, m, k, n, part, cnt);
 }
 
 // bir_gemm_mk for mt 16-row tiles with WK warps per block and prefetch distance PF. Shared memory: the staged activations, at least the
@@ -192,8 +192,8 @@ at::Tensor bir_repack_cuda(const at::Tensor &packed, const at::Tensor &scale, co
 at::Tensor bir_prefill(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t cfg, const c10::optional<at::Tensor> &bias) {
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.is_contiguous() && x.dim() == 2 && x.size(1) == K && x.size(0) >= 1,
                 "bir_decode variant 4: x must be a contiguous f16 [M, K] CUDA tensor");
-    TORCH_CHECK(K % G == 0 && N % 128 == 0 && pf_cfg_ok(cfg) && ((cfg & 7) != 2 || N % 256 == 0),
-                "bir_decode variant 4: K % 128 and N % 128 (tile 2: 256) must be 0, cfg = tile 0..3 + 8 * K split (0..16)");
+    TORCH_CHECK(K % G == 0 && N % 128 == 0 && pf_cfg_ok(cfg) && (((cfg & 7) != 2 && (cfg & 7) != 4) || N % 256 == 0),
+                "bir_decode variant 4: K % 128 and N % 128 (tile 2: 256) must be 0, cfg = tile 0..4 + 8 * K split (0..16)");
     const int64_t nb64 = N / 64, nB = (K / 16) * nb64 * 32, nS = (K / G) * nb64 * 8;
     TORCH_CHECK(weights.is_cuda() && weights.is_contiguous() && weights.numel() >= nB * 16 + nS * 24, "bir_decode: weights are not those of bir_repack for this K, N");
     TORCH_CHECK((reinterpret_cast<uintptr_t>(x.data_ptr()) & 15) == 0 && (reinterpret_cast<uintptr_t>(weights.data_ptr()) & 15) == 0, "bir_decode: unaligned");
@@ -216,16 +216,18 @@ at::Tensor bir_prefill(const at::Tensor &x, const at::Tensor &weights, int64_t K
     int splits = static_cast<int>(cfg >> 3);
     cfg &= 7;
     if (splits < 2 || splits > K / G) splits = 1;
-    if (cfg == 2 && N % 256) cfg = 1;
+    if ((cfg == 2 || cfg == 4) && N % 256) cfg = 1;
     const bool big = cfg == 2 || (cfg == 0 && M >= 2048 && N % 256 == 0);
     if (splits > 1) {
         const at::Tensor part = at::empty({splits, M, N}, x.options().dtype(at::kFloat));
         float *pp = part.data_ptr<float>();
         unsigned *cnt = counters(dev, st, (N / 64) * ((M + 63) / 64));
-        if (cfg == 3) launch_pf<2, 2, 2, 3, true>(xa, bp, sp, zp, bb, yy, m, k, n, dev, st, splits, pp, cnt);
+        if (cfg == 4) launch_pf<4, 4, 3, 1, true, 1>(xa, bp, sp, zp, bb, yy, m, k, n, dev, st, splits, pp, cnt);
+        else if (cfg == 3) launch_pf<2, 2, 2, 3, true>(xa, bp, sp, zp, bb, yy, m, k, n, dev, st, splits, pp, cnt);
         else if (big) launch_pf<4, 4, 3, 1, true>(xa, bp, sp, zp, bb, yy, m, k, n, dev, st, splits, pp, cnt);
         else launch_pf<2, 2, 3, 1, true>(xa, bp, sp, zp, bb, yy, m, k, n, dev, st, splits, pp, cnt);
-    } else if (cfg == 3) launch_pf<2, 2, 2, 3>(xa, bp, sp, zp, bb, yy, m, k, n, dev, st);   // 64 x 128, 2 stages, 3 blocks per SM (<= 168 registers)
+    } else if (cfg == 4) launch_pf<4, 4, 3, 1, false, 1>(xa, bp, sp, zp, bb, yy, m, k, n, dev, st);      // 64 x 256
+    else if (cfg == 3) launch_pf<2, 2, 2, 3>(xa, bp, sp, zp, bb, yy, m, k, n, dev, st);   // 64 x 128, 2 stages, 3 blocks per SM (<= 168 registers)
     else if (big) launch_pf<4, 4, 3>(xa, bp, sp, zp, bb, yy, m, k, n, dev, st);
     else launch_pf<2, 2, 3>(xa, bp, sp, zp, bb, yy, m, k, n, dev, st);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -324,7 +326,7 @@ void bir_pf_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef cfgs
     TORCH_CHECK(cfgs.size() == PF_BUCKETS, "bir_pf_plan: one tile per row bucket");
     std::array<int64_t, PF_BUCKETS> a{};
     for (int i = 0; i < PF_BUCKETS; ++i) {
-        TORCH_CHECK(pf_cfg_ok(cfgs[i]), "bir_pf_plan: tile 0..3 + 8 * K split (0..16)");
+        TORCH_CHECK(pf_cfg_ok(cfgs[i]), "bir_pf_plan: tile 0..4 + 8 * K split (0..16)");
         a[i] = cfgs[i];
     }
     std::lock_guard<std::mutex> lock(mk_mu);

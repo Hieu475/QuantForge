@@ -251,7 +251,7 @@ def test_pf_plan_is_measured_cached_and_used(tmp_path, monkeypatch):
         rb = bir.for_op(pack_int4(q), scale, zero, 1)
         assert bir_plan.plan_prefill(K, N, rb, measure=False) is None
         cfgs = bir_plan.plan_prefill(K, N, rb)
-        assert len(cfgs) == 7 and all(c % 8 in ((1, 2, 3) if N % 256 == 0 else (1, 3)) and c // 8 <= 8 for c in cfgs)
+        assert len(cfgs) == 7 and all(c % 8 in ((1, 2, 3, 4) if N % 256 == 0 else (1, 3)) and c // 8 <= 8 for c in cfgs)
         assert bir_plan.plan_prefill(K, N, rb, measure=False) == cfgs
         for plan in ([1] * 7, [2] * 7, [3] * 7, [1 + 8 * 3] * 7):                      # even an impossible tile is replaced, never launched
             ops.bir_pf_plan(torch.cuda.current_device(), K, N, plan)
@@ -304,7 +304,7 @@ def test_3bit_prefill_matches_the_reference(rows):
     assert (y.float() - ref).abs().max() <= 3e-3 * ref.abs().max() + 1e-2
 
 
-@pytest.mark.parametrize("tile", [1, 2, 3])
+@pytest.mark.parametrize("tile", [1, 2, 3, 4])
 @pytest.mark.parametrize("splits", [2, 3, 5, 8])
 @pytest.mark.parametrize("rows", [1, 65, 130, 300])
 def test_prefill_k_split_matches_unsplit(tile, splits, rows):
