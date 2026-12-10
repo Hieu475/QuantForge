@@ -374,10 +374,25 @@ PPL (wikitext-2, 40 cửa sổ x 512; W4A8 là GPTQ của repo, calibration 128 
 | Qwen2.5-3B | 11.604 (HF) | 11.839 | 11.149 |
 | Llama-3.2-3B | 16.405 (GPTQ của repo) | 16.537 | 16.377 |
 
-tok/s vLLM, W4A8 + rotation so với Marlin (cùng phiên, 2 vòng), 16 / 64 / 128 / 256 request:
-0.5B 0.95 / 0.98 / 1.03 / 1.10; 1.5B 0.94 / 0.98 / 1.02 / 1.17; 3B 0.95 / 1.04 / 0.92 / 0.95 (128: hai vòng 2924 và 3241, nhiễu lớn).
-Llama-3.2-3B: không so tốc độ được trên card 6 GB (KV cache còn 0.3 GiB, ~3000 token: đo hàng đợi chứ không đo kernel).
-Lưu ý: `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` làm sweep Llama-3.2-3B không ra kết quả; bỏ biến này thì chạy.
+tok/s vLLM so với Marlin (cùng phiên, 2 vòng đảo thứ tự), 16 / 64 / 128 / 256 request:
 
-Kết luận D1: W4A8 + rotation cho PPL tốt nhất ở cả 4 model (Llama: ngang), nhanh hơn Marlin ở 128-256 request với model 0.5B/1.5B, ngang với 3B.
-Còn lại: output agreement, đo trên GPU nhiều bộ nhớ hơn (3090) cho 3B/8B.
+| model | W4A8 + rotation | W4A16 |
+|---|---|---|
+| Qwen2.5-0.5B | 0.95 / 0.98 / 1.03 / 1.10 | |
+| Qwen2.5-1.5B | 0.94 / 0.98 / 1.02 / 1.17 | |
+| Qwen2.5-3B | 0.92 / 1.01 / 1.03 / 1.25 | 0.99 / 0.84 / 0.86 / 0.88 |
+| Llama-3.2-3B | 0.91 / 0.97 / 1.02 / 1.06 | 1.00 / 0.85 / 0.85 / 0.85 |
+
+tok/s tuyệt đối (Marlin; W4A16; W4A8): 3B 1208/3559/4168/4392; 1193/2999/3594/3861; 1114/3606/4304/5481.
+Llama 1105/3252/3711/2910; 1101/2752/3164/2459; 1000/3156/3785/3083.
+
+Sửa số cũ: 3B và Llama trước đây đo ở `gpu_memory_utilization=0.55`, KV cache không đủ (Llama chỉ ~3500 token, tức ~24 request), nên các mốc
+đông request đo hàng đợi chứ không đo kernel. Số trên dùng `QF_GPU_UTIL=0.66 QF_KV=fp8 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` cho cả ba bên.
+Llama ở 0.66 có ~19k token KV nên mốc 256 vẫn chỉ chạy ~135 request cùng lúc.
+- 0.72 trở lên: hết VRAM lúc khởi tạo. 0.66 không có expandable_segments: W4A16/W4A8 hết VRAM lúc chạy (611 MiB bị phân mảnh), Marlin chạy được.
+- Ghi chú cũ nói `expandable_segments` làm sweep Llama không ra kết quả là sai (không tái hiện được).
+- Marlin trong vLLM 0.25.1 không nạp GPTQ 4-bit bất đối xứng, nên Llama dùng checkpoint `--sym` (chưa đo PPL của bản này).
+
+Kết luận D1: W4A8 + rotation cho PPL tốt nhất ở cả 4 model (Llama: ngang). tok/s: chậm hơn Marlin 5-9% ở 16 request, ngang ở 64-128, nhanh hơn 6-25% ở 256.
+W4A16 trên hai model 3B còn chậm hơn Marlin 12-15% ở 64-256 request.
+Còn lại: output agreement, đo trên GPU nhiều bộ nhớ hơn (3090).
