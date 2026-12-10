@@ -409,3 +409,24 @@ Thu hẹp khoảng cách này cần viết lại vòng lặp trong, không phả
 Lỗi chọn tile đã sửa: nhóm 97..192 hàng đo ở 160 hàng, nên ở 128 hàng chọn nhầm. Tách thành 97..128 (đo 128) và 129..192 (đo 160).
 Ở 128 hàng: 3072x3072 0.66x -> 0.84x, 3072x16384 0.79x -> 0.85x, 1536x1536 0.81x -> 0.89x, không shape nào chậm đi (112..192 hàng, 12 shape).
 vLLM 128 request, A/B 2 vòng: Llama-3.2-3B +2.2% (3245 -> 3316 tok/s); Qwen 3B và 1.5B không đổi (trong +-1.5%).
+
+## Cập nhật 10 (2026-12-10): một kernel register-B duy nhất (nhánh dev/w4a16-kernel-v2)
+
+Viết lại vòng lặp trong (`runtime/bir/gemm.cuh`) và dùng nó cho mọi số hàng, 4-bit và 3-bit, thay 4 kernel cũ.
+Mỗi block: 2 dải cột 64 x 2 warp chia K; trọng số theo thứ tự K tự nhiên; activation nạp một lần qua L1 (`cp.async.ca`); scale và zero point
+đóng gói 2 giá trị trên một thanh ghi, lấy nửa bằng operand selector; nibble lẻ không dịch bit (một FMA). Planner chỉ còn chọn số lát K.
+
+Nguyên nhân gốc của khoảng cách ở Cập nhật 9: kernel cũ dùng 226-249 / 255 thanh ghi, phải tính lại hằng và MOV liên tục.
+Dùng `.cg` cho activation (bỏ qua L1) làm chậm hẳn: mọi block cùng SM đọc lại cùng dữ liệu.
+
+So Marlin, RTX 4050, trọng số lạnh, 6 shape 3B (3072x3072/5120/16384, 8192x3072, 2048x22016, 11008x2048):
+
+| Số hàng | 1-32 | 48-64 | 80 / 160 | 96-128 | 256-4096 |
+|---|---|---|---|---|---|
+| Tỉ lệ (Marlin = 1) | 0.93-1.06 | 0.84-1.00 | 0.79-1.11 | 0.76-1.18 | 0.89-0.96 |
+
+Bảng gộp hai lần đo: 1-32 và 256-4096 đo trước khi thêm chia K không đều, 48-256 đo sau.
+Yếu nhất còn lại: 80 và 160 hàng (khối chia theo tile 16 hàng nên thừa chỗ).
+3-bit / 4-bit trên kernel mới: 0.80-0.85 ở 1-16 hàng, 1.00-1.08 ở 64-256 hàng.
+vLLM 0.25.1, greedy check so với main (18 prompt x 64 token): Llama-3.2-3B 18/18 giống hệt, Qwen2.5-1.5B 18/18, Qwen2.5-3B 17/18
+(1 prompt lệch từ token 41). Tok/s: CHƯA có kết quả cho kernel mới (lượt đo bị dừng do máy thiếu RAM, một lượt trước đó thoát lỗi, chưa rõ nguyên nhân).
