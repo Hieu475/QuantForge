@@ -68,8 +68,8 @@ def plan(K: int, N: int, weights: torch.Tensor, measure: bool = True) -> Optiona
     return splits
 
 
-PF_ROWS = (80, 160, 256, 512, 1024, 2048, 4096)      # a row count in each bucket of the C++ op: <= 96, <= 192, <= 384, <= 768, <= 1536, <= 3072, more
-_PF_KEY_VERSION = 9
+PF_ROWS = (80, 128, 160, 256, 512, 1024, 2048, 4096)     # one per bucket of the C++ op: <= 96, <= 128, <= 192, <= 384, <= 768, <= 1536, <= 3072, more
+_PF_KEY_VERSION = 11
 PF_SPLIT_ROWS = 384                             # K splits of the prefill kernel are tried up to this row count (past it the row tiles fill the GPU)
 
 

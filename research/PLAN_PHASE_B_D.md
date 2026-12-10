@@ -396,3 +396,16 @@ Llama ở 0.66 có ~19k token KV nên mốc 256 vẫn chỉ chạy ~135 request 
 Kết luận D1: W4A8 + rotation cho PPL tốt nhất ở cả 4 model (Llama: ngang). tok/s: chậm hơn Marlin 5-9% ở 16 request, ngang ở 64-128, nhanh hơn 6-25% ở 256.
 W4A16 trên hai model 3B còn chậm hơn Marlin 12-15% ở 64-256 request.
 Còn lại: output agreement, đo trên GPU nhiều bộ nhớ hơn (3090).
+
+## Cập nhật 9 (2026-12-10): W4A16 chậm ở đâu trên model 3B
+
+Theo từng lớp (shape của Llama-3.2-3B và Qwen2.5-3B, so Marlin): 16 hàng ngang; 64 hàng (`mk`) 0.72-0.81x ở lớp lớn; 128-256 hàng (`pf`) 0.79-0.87x.
+
+`mk`, ncu 64x3072x16384: 12.5 triệu lệnh so với 6.1 triệu của Marlin, cùng số warp và cùng DRAM; Marlin bị chặn bởi tensor core, `mk` bởi số lệnh.
+Đã thử, không giữ: nạp toán hạng A bằng 4 LDS.32 (bỏ 32 MOV mỗi chunk) chậm đi 0-4%; giữ hằng 0x64006400 trong thanh ghi tối đa +1%;
+2 / 8 warp hoặc chia đôi cột đều không hơn bản 4 warp. Mẹo dequant của Marlin (nibble lẻ không dịch bit) cần zero point cố định.
+Thu hẹp khoảng cách này cần viết lại vòng lặp trong, không phải chỉnh lẻ.
+
+Lỗi chọn tile đã sửa: nhóm 97..192 hàng đo ở 160 hàng, nên ở 128 hàng chọn nhầm. Tách thành 97..128 (đo 128) và 129..192 (đo 160).
+Ở 128 hàng: 3072x3072 0.66x -> 0.84x, 3072x16384 0.79x -> 0.85x, 1536x1536 0.81x -> 0.89x, không shape nào chậm đi (112..192 hàng, 12 shape).
+vLLM 128 request, A/B 2 vòng: Llama-3.2-3B +2.2% (3245 -> 3316 tok/s); Qwen 3B và 1.5B không đổi (trong +-1.5%).

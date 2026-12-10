@@ -251,11 +251,11 @@ def test_pf_plan_is_measured_cached_and_used(tmp_path, monkeypatch):
         rb = bir.for_op(pack_int4(q), scale, zero, 1)
         assert bir_plan.plan_prefill(K, N, rb, measure=False) is None
         cfgs = bir_plan.plan_prefill(K, N, rb)
-        assert len(cfgs) == 7 and all(c % 8 in ((1, 2, 3, 4, 5, 6) if N % 256 == 0 else (1, 3, 5, 6)) and c // 8 <= 8 for c in cfgs)
+        assert len(cfgs) == 8 and all(c % 8 in ((1, 2, 3, 4, 5, 6) if N % 256 == 0 else (1, 3, 5, 6)) and c // 8 <= 8 for c in cfgs)
         assert bir_plan.plan_prefill(K, N, rb, measure=False) == cfgs
-        for plan in ([1] * 7, [2] * 7, [3] * 7, [1 + 8 * 3] * 7):                      # even an impossible tile is replaced, never launched
+        for plan in ([1] * 8, [2] * 8, [3] * 8, [1 + 8 * 3] * 8):                      # even an impossible tile is replaced, never launched
             ops.bir_pf_plan(torch.cuda.current_device(), K, N, plan)
-            for rows in (100, 600, 2100):
+            for rows in (100, 128, 129, 600, 2100):
                 x = (torch.rand(rows, K, device="cuda", generator=g) * 2 - 1).half()
                 ref = x.float() @ dequant_reference(q, scale, zero).float()
                 y = ops.bir_decode(x, rb, K, N, 0, None, 4)

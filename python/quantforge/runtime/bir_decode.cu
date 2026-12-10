@@ -65,12 +65,12 @@ int64_t mk_choose(int device, int64_t K, int64_t N, int64_t M, bool b3 = false) 
 #include "bir/prefill.cuh"
 
 // Tile of bir_gemm_pf (1: 64 x 128, 2: 128 x 256, 3: 64 x 128 with 2 stages and 3 blocks per SM) per layer shape and row bucket, measured by planners/bir_plan.py (`bir_pf_plan`); without a plan
-// the rule of bir_prefill decides. Buckets of the row count: <= 96, <= 192, <= 384, <= 768, <= 1536, <= 3072, more.
-constexpr int PF_BUCKETS = 7;
+// the rule of bir_prefill decides. Buckets of the row count: <= 96, <= 128, <= 192, <= 384, <= 768, <= 1536, <= 3072, more.
+constexpr int PF_BUCKETS = 8;
 // a plan entry (and the cfg of variant 4): tile 0..3 + 8 * K split (0: no split)
 bool pf_cfg_ok(int64_t c) { return c >= 0 && (c & 7) <= 6 && (c >> 3) <= 16; }
 std::map<std::tuple<int, int64_t, int64_t>, std::array<int64_t, PF_BUCKETS>> pf_plans;       // (device, K, N) -> cfg per bucket, 0: none
-int pf_bucket(int64_t M) { return M <= 96 ? 0 : M <= 192 ? 1 : M <= 384 ? 2 : M <= 768 ? 3 : M <= 1536 ? 4 : M <= 3072 ? 5 : 6; }
+int pf_bucket(int64_t M) { return M <= 96 ? 0 : M <= 128 ? 1 : M <= 192 ? 2 : M <= 384 ? 3 : M <= 768 ? 4 : M <= 1536 ? 5 : M <= 3072 ? 6 : 7; }
 
 int64_t pf_choose(int device, int64_t K, int64_t N, int64_t M) {
     std::lock_guard<std::mutex> lock(mk_mu);
