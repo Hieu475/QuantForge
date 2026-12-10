@@ -350,3 +350,12 @@ planner của `mk` có thể chọn `pf` cho shape đó.
 
 Kết luận: khoảng cách còn lại 0.80-0.90x mỗi layer không sửa được bằng chỉnh tham số tile; cần đổi cấu trúc (nạp A bằng ldmatrix để bỏ IMAD.MOV,
 đã đo trước đây <= 4%; hoặc kernel persistent như Marlin).
+
+## Cập nhật 7 (2026-12-10): thử hướng cấu trúc cho kernel prefill
+
+- Kernel persistent (kiểu Marlin, để cân bằng tải): KHÔNG làm. Đo trước: ở shape có đúng 20 tile (1 CTA mỗi SM) `pf` chỉ đạt 0.75x Marlin, thấp nhất bảng;
+  shape có số tile là bội của 20 không tốt hơn. Mất cân bằng tải không phải nguyên nhân.
+- Nạp B vào shared memory bằng cp.async như Marlin (cfg 5 / 6 = tile 1 / 3 có staging): ở shape ít tile nhanh hơn nhiều (1536x1280, 128 hàng:
+  27.5 -> 21.7 us; 896x1152, 256 hàng: 1.14x Marlin). Với 4 shape của Qwen2.5-1.5B gần như không đổi. Bản 8 warp (64x256) không thắng ở đâu, đã bỏ.
+- vLLM, A/B cùng phiên: Qwen2.5-0.5B batch 128 14007 -> 14440 tok/s (+3%), 64 và 256 không đổi; 1.5B không đổi. Marlin: 0.5B 11741 / 15373 / 16984,
+  1.5B 5822 / 7194 / 7776. Greedy 0.5B: 18/18 giống hệt.

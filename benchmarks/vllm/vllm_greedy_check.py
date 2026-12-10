@@ -16,9 +16,11 @@ warnings.filterwarnings("ignore")
 
 def compare(a_path, b_path):
     a, b = json.load(open(a_path)), json.load(open(b_path))
-    first = sorted(next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), len(x)) for x, y in zip(a["tokens"], b["tokens"]))
-    same = sum(f == len(x) for f, x in zip(first, a["tokens"]))
-    print(f"GREEDY identical {same}/{len(first)} first-difference {first}")
+    pairs = list(zip(a["tokens"], b["tokens"]))
+    # per prompt: the first differing token (the length if there is none)
+    first = [next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y))) for x, y in pairs]
+    same = sum(x == y for x, y in pairs)
+    print(f"GREEDY identical {same}/{len(first)} first-difference {sorted(first)}")
     for i, (x, y) in enumerate(zip(a["tokens"], b["tokens"])):
         j = next((j for j, (p, q) in enumerate(zip(x, y)) if p != q), None)
         if j is not None and "margin" in a and "margin" in b:

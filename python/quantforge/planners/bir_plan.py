@@ -69,12 +69,12 @@ def plan(K: int, N: int, weights: torch.Tensor, measure: bool = True) -> Optiona
 
 
 PF_ROWS = (80, 160, 256, 512, 1024, 2048, 4096)      # a row count in each bucket of the C++ op: <= 96, <= 192, <= 384, <= 768, <= 1536, <= 3072, more
-_PF_KEY_VERSION = 7
+_PF_KEY_VERSION = 9
 PF_SPLIT_ROWS = 384                             # K splits of the prefill kernel are tried up to this row count (past it the row tiles fill the GPU)
 
 
 def plan_prefill(K: int, N: int, weights: torch.Tensor, measure: bool = True) -> Optional[list[int]]:
-    """The tile of the prefill kernel (``bir_gemm_pf``: 1 = 64 x 128, 2 = 128 x 256 (needs N % 256 == 0), 3 = 64 x 128 with 2 stages, 3 blocks per SM; 4 = 64 x 256 with 4 row tiles per warp; plus 8 * the K split, for narrow layers at few rows) for each row bucket of a K x N layer
+    """The tile of the prefill kernel (``bir_gemm_pf``: 1 = 64 x 128, 2 = 128 x 256 (needs N % 256 == 0), 3 = 64 x 128 with 2 stages, 3 blocks per SM; 4 = 64 x 256 with 4 row tiles per warp; 5 / 6 = tiles 1 / 3 with the weights staged in shared memory; plus 8 * the K split, for narrow layers at few rows) for each row bucket of a K x N layer
     whose repacked weights are ``weights``; handed to ``quantforge::bir_pf_plan``. Cached like :func:`plan`. The best tile moves with the shape (RTX 4050:
     4096 x 4096 prefers 64 x 128 up to 1024 rows, 4096 x 12288 already prefers 128 x 256 at 512)."""
     if os.environ.get("QUANTFORGE_NO_BIR_PLAN") or not hasattr(torch.ops.quantforge, "bir_pf_plan"):
@@ -91,7 +91,7 @@ def plan_prefill(K: int, N: int, weights: torch.Tensor, measure: bool = True) ->
         return None
     else:
         ops = torch.ops.quantforge
-        cand = [1, 2, 3, 4] if N % 256 == 0 else [1, 3]
+        cand = [1, 2, 3, 4, 5, 6] if N % 256 == 0 else [1, 3, 5, 6]
         g = torch.Generator(device=weights.device).manual_seed(0)
         cfgs, drifted = [], False
         for rows in PF_ROWS:
