@@ -429,4 +429,14 @@ Bảng gộp hai lần đo: 1-32 và 256-4096 đo trước khi thêm chia K khô
 Yếu nhất còn lại: 80 và 160 hàng (khối chia theo tile 16 hàng nên thừa chỗ).
 3-bit / 4-bit trên kernel mới: 0.80-0.85 ở 1-16 hàng, 1.00-1.08 ở 64-256 hàng.
 vLLM 0.25.1, greedy check so với main (18 prompt x 64 token): Llama-3.2-3B 18/18 giống hệt, Qwen2.5-1.5B 18/18, Qwen2.5-3B 17/18
-(1 prompt lệch từ token 41). Tok/s: CHƯA có kết quả cho kernel mới (lượt đo bị dừng do máy thiếu RAM, một lượt trước đó thoát lỗi, chưa rõ nguyên nhân).
+(1 prompt lệch từ token 41).
+
+Tok/s, 16 / 64 / 128 / 256 request, W4A16, cùng một phiên (main và kernel mới: trung bình 2 lượt xen kẽ, riêng 1.5B 1 lượt; Marlin 1 lượt):
+
+| Model | main | kernel mới | Marlin | kernel mới / Marlin |
+|---|---|---|---|---|
+| Llama-3.2-3B | 1087 / 2798 / 3311 / 2635 | 1104 / 3025 / 3554 / 2811 | 1107 / 3291 / 3823 / 3005 | 1.00 / 0.92 / 0.93 / 0.94 |
+| Qwen2.5-3B | 1129 / 2934 / 3487 / 3789 | 1173 / 3526 / 3887 / 4137 | 1211 / 3612 / 4242 / 4524 | 0.97 / 0.98 / 0.92 / 0.91 |
+| Qwen2.5-1.5B | 2053 / 5468 / 6815 / 7546 | 2043 / 6043 / 7178 / 7791 | 2081 / 6003 / 7597 / 8301 | 0.98 / 1.01 / 0.94 / 0.94 |
+
+Một lượt kernel mới trước đó (Llama) thoát lỗi, log bị ghi đè; 5 lượt sau có kernel mới đều chạy trọn, chưa tái hiện được.
