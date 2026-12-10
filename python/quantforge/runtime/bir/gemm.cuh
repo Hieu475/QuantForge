@@ -11,7 +11,7 @@
 // fragment with one ldmatrix. The WK partial sums of a strip are added in shared memory at the end.
 //
 // gridDim.x = column blocks (N / (64 NC)), gridDim.y = K slices (each writes f32 partials; the last block of a column block adds them; the
-// slices differ by at most one 128-deep chunk), gridDim.z = row blocks of MT * 16 rows (the caller picks MT so that they are about equally full).
+// slices differ by at most one 128-deep chunk), gridDim.z = row blocks of MT * 16 rows (the caller picks MT: planned per layer shape and row count, see bir_plan).
 //
 // Against Marlin per layer shape (RTX 4050, Llama-3.2-3B and Qwen2.5-3B shapes): see research/PLAN_PHASE_B_D.md. Two things that cost time to
 // find: the scales and zeros must stay packed two per register (the kernel is register-bound, and operand selectors take either half for free),
@@ -32,12 +32,12 @@ bir_gemm(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const uint4
     static_assert(8 % WK == 0 && SPW % BIR_PF == 0, "WK must divide 8 and BIR_PF the steps of a warp per chunk");
     static_assert(M % RR == 0, "whole copy rounds");
     static_assert(BITS == 3 || BITS == 4, "BITS");
-    // the row block: its own activations, output rows, partials (BIR_ROWS rows apart, see split_reduce) and arrival counters
+    // the row block: its own activations, output rows, partials and arrival counters
     const int row0 = blockIdx.z * M;
     A += static_cast<size_t>(row0) * K;
     y += static_cast<size_t>(row0) * N;
     if (gridDim.y > 1) {
-        part += static_cast<size_t>(blockIdx.z) * gridDim.y * BIR_ROWS * N;
+        part += static_cast<size_t>(blockIdx.z) * gridDim.y * M * N;
         cnt += static_cast<size_t>(blockIdx.z) * gridDim.x;
     }
     rows = rows - row0 < M ? rows - row0 : M;
@@ -158,7 +158,7 @@ bir_gemm(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const uint4
     // the WK partial sums of a tile are added in shared memory by the warps with wk == 0, which write y (one slice) or the partials (S
     // slices); all tiles at once: one pair of barriers (buffer [NC * MT][WK - 1][NJ * 4 values][32 lanes] f32, <= the staged activations)
     float *red = reinterpret_cast<float *>(smem);
-    float *out = gridDim.y == 1 ? nullptr : part + static_cast<size_t>(blockIdx.y) * BIR_ROWS * N;
+    float *out = gridDim.y == 1 ? nullptr : part + static_cast<size_t>(blockIdx.y) * M * N;
     if (wk > 0) {
 #pragma unroll
         for (int mt = 0; mt < MT; ++mt) {
@@ -203,5 +203,5 @@ bir_gemm(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const uint4
         }
     }
     __syncthreads();
-    if (out != nullptr) split_reduce<64 * NC, BIR_ROWS, NT>(part, cnt, bias, y, rows, N);
+    if (out != nullptr) split_reduce<64 * NC, M, NT>(part, cnt, bias, y, rows, N);
 }

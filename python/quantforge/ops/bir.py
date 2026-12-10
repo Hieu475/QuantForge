@@ -53,8 +53,9 @@ def none(device) -> torch.Tensor:
     return torch.empty(0, 0, dtype=torch.uint8, device=device)
 
 
-def decode(x: torch.Tensor, weights: torch.Tensor, K: int, N: int, S: int = 0, bias: Optional[torch.Tensor] = None) -> torch.Tensor:
-    """f16 ``x`` [..., K] @ the repacked weights (+ f16 bias): f16 [..., N]. ``S``: the K split; 0 = the planned one of the shape and row count."""
+def decode(x: torch.Tensor, weights: torch.Tensor, K: int, N: int, S: int = 0, bias: Optional[torch.Tensor] = None, tiles: int = 0) -> torch.Tensor:
+    """f16 ``x`` [..., K] @ the repacked weights (+ f16 bias): f16 [..., N]. ``S``: the K split; ``tiles``: 16-row tiles per row block (1..4); 0 = the planned
+    value of the shape and row count."""
     lead = x.shape[:-1]
-    y = torch.ops.quantforge.bir_decode(x.reshape(-1, K).contiguous(), weights, K, N, S, bias)
+    y = torch.ops.quantforge.bir_decode(x.reshape(-1, K).contiguous(), weights, K, N, S, bias, tiles)
     return y.reshape(*lead, N)

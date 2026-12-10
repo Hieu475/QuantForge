@@ -1,5 +1,5 @@
 // The register-B GEMM kernel of W4A16 / W3A16 layers with group size 128, for any number of rows (bir/gemm.cuh), and the ops around it:
-// bir_repack (weights into the order of the mma fragments), bir_decode (x @ weights) and bir_plan (the K split per layer shape and row count).
+// bir_repack (weights into the order of the mma fragments), bir_decode (x @ weights) and bir_plan (the grid per layer shape and row count).
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <cuda_fp16.h>
@@ -22,24 +22,31 @@ namespace {
 
 #include "bir/repack.cuh"
 
-// K split of bir_gemm per layer shape and row bucket, measured by planners/bir_plan.py, which hands the answer over with `bir_plan`. The upper
-// edge of each bucket is the row count it was measured at; past the last one the row blocks alone fill the GPU (S = 1).
-constexpr int BUCKETS = 11;
-constexpr int64_t BUCKET_ROWS[BUCKETS] = {8, 16, 32, 48, 64, 96, 128, 192, 256, 384, 512};
+// The grid of bir_gemm per layer shape and row bucket: the K split S and the height of a row block (T tiles of 16 rows), both measured by
+// planners/bir_plan.py, which hands over S + 64 T per bucket with `bir_plan`. The upper edge of a bucket is the row count it was measured at; past the last
+// one the row blocks alone fill the GPU (S = 1, T = 4).
+constexpr int BUCKETS = 14;
+constexpr int64_t BUCKET_ROWS[BUCKETS] = {8, 16, 32, 48, 64, 80, 96, 112, 128, 160, 192, 256, 384, 512};
 constexpr double TARGET_BLOCKS_PER_SM = 3.0;             // what the rule without a plan aims at
 constexpr int64_t PART_MAX_BYTES = int64_t(1) << 26;     // f32 partials of one split call
 
 std::mutex plan_mu;
-std::map<std::tuple<int, int64_t, int64_t>, std::array<int64_t, BUCKETS>> plans;       // (device, K, N) -> S per bucket, 0: none
+std::map<std::tuple<int, int64_t, int64_t>, std::array<int64_t, BUCKETS>> plans;       // (device, K, N) -> S + 64 T per bucket, 0: none
+
+// without a plan: as many row blocks as BIR_ROWS-row blocks would need, about equally full (96 rows: 48 + 48, not 64 + 32)
+int64_t tiles_rule(int64_t M) {
+    const int64_t zb = (M + BIR_ROWS - 1) / BIR_ROWS;
+    return ((M + 15) / 16 + zb - 1) / zb;
+}
 
 // the slice count (two or more 128-deep chunks per slice) whose grid is nearest, in ratio, to TARGET_BLOCKS_PER_SM blocks per SM
-int64_t split_rule(int64_t K, int64_t N, int64_t zb, int sms) {
+int64_t split_rule(int64_t K, int64_t N, int64_t zb, int64_t rows, int sms) {
     const int64_t chunks = K / G, per_slice = (N / (64 * BIR_NC)) * zb;
     const double want = TARGET_BLOCKS_PER_SM * sms;
     int64_t best = 1;
     double best_d = 1e30;
     for (int64_t s = 1; s <= chunks; ++s) {
-        if (s > 1 && (chunks / s < 2 || s * zb * BIR_ROWS * N * 4 > PART_MAX_BYTES)) continue;
+        if (s > 1 && (chunks / s < 2 || s * zb * rows * N * 4 > PART_MAX_BYTES)) continue;
         const double blocks = static_cast<double>(per_slice * s), d = std::max(blocks / want, want / blocks);
         if (d < best_d) {
             best = s;
@@ -49,21 +56,32 @@ int64_t split_rule(int64_t K, int64_t N, int64_t zb, int sms) {
     return best;
 }
 
-int64_t choose_split(int device, int64_t K, int64_t N, int64_t M, bool b3) {
-    if (M > BUCKET_ROWS[BUCKETS - 1]) return 1;
-    {
-        std::lock_guard<std::mutex> lock(plan_mu);
-        auto it = plans.find({device + (b3 ? 1000 : 0), K, N});          // plans of 3-bit layers are filed under device + 1000
-        if (it != plans.end()) {
-            int i = 0;
-            while (M > BUCKET_ROWS[i]) ++i;
-            const int64_t s = it->second[i];
-            if (s > 0 && s <= K / G) return s;
+// S and T of a call; a value the caller fixed (> 0) is kept
+void choose_grid(int device, int64_t K, int64_t N, int64_t M, bool b3, int64_t &S, int64_t &T) {
+    const int64_t rows16 = (M + 15) / 16;
+    if (M > BUCKET_ROWS[BUCKETS - 1]) {
+        if (S == 0) S = 1;
+        if (T == 0) T = 4;
+    } else {
+        int64_t planned = 0;
+        {
+            std::lock_guard<std::mutex> lock(plan_mu);
+            auto it = plans.find({device + (b3 ? 1000 : 0), K, N});          // plans of 3-bit layers are filed under device + 1000
+            if (it != plans.end()) {
+                int i = 0;
+                while (M > BUCKET_ROWS[i]) ++i;
+                planned = it->second[i];
+            }
         }
+        if (T == 0) T = planned / 64 > 0 ? planned / 64 : tiles_rule(M);
+        if (S == 0 && planned % 64 > 0 && planned % 64 <= K / G) S = planned % 64;
     }
-    int sms = 0;
-    C10_CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
-    return split_rule(K, N, (M + BIR_ROWS - 1) / BIR_ROWS, sms);
+    T = std::min<int64_t>({T, rows16, BIR_ROWS / 16});
+    if (S == 0) {
+        int sms = 0;
+        C10_CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+        S = split_rule(K, N, (rows16 + T - 1) / T, T * 16, sms);
+    }
 }
 
 // Arrival counters of the split-K epilogue, one per column strip: zero when allocated and put back to zero by every call. A call and the
@@ -162,13 +180,14 @@ at::Tensor bir_repack_cuda(const at::Tensor &packed, const at::Tensor &scale, co
     return out;
 }
 
-// x [M, K] f16 @ the repacked weights of `bir_repack_cuda` (any shape, may be padded at the end): f16 [M, N], + bias [N] f16 when given. S > 1:
-// K in S <= K / 128 slices; S = 0: the planned split of the shape and row count (the rule when there is no plan).
-at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t S, const c10::optional<at::Tensor> &bias) {
+// x [M, K] f16 @ the repacked weights of `bir_repack_cuda` (any shape, may be padded at the end): f16 [M, N], + bias [N] f16 when given. S: K in S <= K / 128
+// slices; tiles: row blocks of 16 * tiles <= 64 rows; 0 = the planned value for the shape and row count (the rules when there is no plan).
+at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t S, const c10::optional<at::Tensor> &bias,
+                           int64_t tiles) {
     const int bits = weights.scalar_type() == at::kChar ? 3 : 4;
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.is_contiguous() && x.dim() == 2 && x.size(1) == K && x.size(0) >= 1,
                 "bir_decode: x must be a contiguous f16 [M, K] CUDA tensor");
-    TORCH_CHECK(K % G == 0 && N % (64 * BIR_NC) == 0 && S >= 0, "bir_decode: bad K / N / S");
+    TORCH_CHECK(K % G == 0 && N % (64 * BIR_NC) == 0 && S >= 0 && tiles >= 0, "bir_decode: bad K / N / S / tiles");
     const int64_t nb64 = N / 64, nB = (K / 16) * nb64 * 32, nS = (K / G) * nb64 * 8;
     const int64_t bB = bits == 3 ? nB * 12 : nB * 16;
     TORCH_CHECK(weights.is_cuda() && weights.is_contiguous() && weights.numel() >= bB + nS * 24, "bir_decode: weights are not those of bir_repack for this K, N");
@@ -176,14 +195,15 @@ at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64
     const at::Tensor b = bias.has_value() ? bias->contiguous() : at::Tensor();
     TORCH_CHECK(!bias.has_value() || (b.scalar_type() == at::kHalf && b.numel() == N), "bir_decode: bias must be f16 [N]");
     c10::cuda::CUDAGuard guard(x.device());
-    // rows: blocks of 16 * mt <= BIR_ROWS rows, as many as BIR_ROWS-row blocks would need but about equally full (96 rows: 48 + 48, not 64 + 32)
-    const int64_t M = x.size(0), zb = (M + BIR_ROWS - 1) / BIR_ROWS;
-    const int mt = static_cast<int>(((M + 15) / 16 + zb - 1) / zb);
+    const int64_t M = x.size(0);
     const int dev = x.device().index();
-    if (S == 0) S = choose_split(dev, K, N, M, bits == 3);
+    int64_t T = tiles;
+    choose_grid(dev, K, N, M, bits == 3, S, T);
     TORCH_CHECK(S <= K / G, "bir_decode: bad K / N / S");
+    const int mt = static_cast<int>(T);
+    const int64_t zb = ((M + 15) / 16 + T - 1) / T;
     at::Tensor y = at::empty({M, N}, x.options());
-    at::Tensor part = S > 1 ? at::empty({S * zb, BIR_ROWS, N}, x.options().dtype(at::kFloat)) : at::Tensor();
+    at::Tensor part = S > 1 ? at::empty({S * zb, T * 16, N}, x.options().dtype(at::kFloat)) : at::Tensor();
     cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
     unsigned *cnt = S > 1 ? counters(dev, stream, (N / (64 * BIR_NC)) * zb) : nullptr;
     const uint8_t *base = reinterpret_cast<const uint8_t *>(weights.data_ptr());
@@ -203,11 +223,11 @@ at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64
     return y;
 }
 
-// The K splits of a layer shape on a device, one per row bucket (see BUCKET_ROWS; 0 = no plan): planners/bir_plan.py.
-void bir_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef splits) {
-    TORCH_CHECK(splits.size() == BUCKETS, "bir_plan: one split per row bucket");
+// The grids of a layer shape on a device, S + 64 T per row bucket (see BUCKET_ROWS; 0 = no plan): planners/bir_plan.py.
+void bir_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef grids) {
+    TORCH_CHECK(grids.size() == BUCKETS, "bir_plan: one S + 64 T per row bucket");
     std::array<int64_t, BUCKETS> a{};
-    std::copy(splits.begin(), splits.end(), a.begin());
+    std::copy(grids.begin(), grids.end(), a.begin());
     std::lock_guard<std::mutex> lock(plan_mu);
     plans[{static_cast<int>(device), K, N}] = a;
 }

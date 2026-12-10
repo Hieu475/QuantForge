@@ -16,6 +16,7 @@ def _ops():
 @pytest.mark.parametrize("rows", [1, 5, 8, 9, 16, 17, 31, 33, 49, 64, 65, 128, 129, 200, 2051])
 @pytest.mark.parametrize("K,N,S", [(256, 128, 1), (1024, 640, 3), (3584, 384, 5), (11008, 128, 7)])
 def test_matches_the_dequantised_reference(rows, K, N, S):
+    """Also with every block height (16 * tiles rows per block)."""
     from quantforge.compiler.e2e import dequant_reference, pack_int4
     from quantforge.ops import bir
 
@@ -34,6 +35,9 @@ def test_matches_the_dequantised_reference(rows, K, N, S):
         r = ref if b is not None else ref - bias.float()
         assert y.shape == (rows, N) and y.dtype == torch.half
         assert (y.float() - r).abs().max() <= 2e-3 * r.abs().max() + 1e-2, b is not None
+    for tiles in (1, 2, 3, 4):
+        y = ops.bir_decode(x, w, K, N, S, bias, tiles)
+        assert (y.float() - ref).abs().max() <= 2e-3 * ref.abs().max() + 1e-2, tiles
 
 
 @pytest.mark.parametrize("rows", [0, 1, 3, 16, 17, 40, 64, 65, 300])
@@ -118,10 +122,10 @@ def test_plan_is_measured_cached_and_used(tmp_path, monkeypatch):
     rb = bir.for_op(pack_int4(q), scale, zero)
     assert bir_plan.plan(K, N, rb, measure=False) is None
     splits = bir_plan.plan(K, N, rb)
-    assert len(splits) == len(bir_plan.ROWS) and all(1 <= s <= K // 128 for s in splits)
-    assert "birgemm2|" in (tmp_path / "tune.json").read_text()
+    assert len(splits) == len(bir_plan.ROWS) and all(1 <= v % 64 <= K // 128 and 1 <= v // 64 <= 4 for v in splits)
+    assert "birgemm3|" in (tmp_path / "tune.json").read_text()
     assert bir_plan.plan(K, N, rb, measure=False) == splits
-    for plan in ([8] * 11, [3, 5, 7, 8, 4, 2, 1, 3, 5, 7, 2], [100] * 11):             # uneven slices, and a split past K / 128 (not used)
+    for plan in ([8 + 64] * 14, [3 + 64 * 2, 5 + 64 * 3, 7 + 64 * 4, 8, 4 + 64, 2 + 64 * 2, 64 * 3, 3, 5 + 64, 7 + 64 * 2, 2 + 64 * 3, 4, 1 + 64, 6 + 64 * 4], [50 + 64 * 9] * 14):             # uneven slices, every block height, a split past K / 128 (not used)
         ops.bir_plan(torch.cuda.current_device(), K, N, plan)
         for rows in (5, 30, 64, 100, 300, 520):
             x = (torch.rand(rows, K, device="cuda", generator=g) * 2 - 1).half()

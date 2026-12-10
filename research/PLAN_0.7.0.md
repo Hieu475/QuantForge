@@ -5,11 +5,13 @@ Trọng tâm: một kernel register-B duy nhất cho W4A16 / W3A16 (`runtime/bir
 
 ## Đã xong
 
-- Một kernel thay bốn kernel cũ, mọi số hàng, 4-bit và 3-bit; planner chỉ chọn số lát K.
+- Một kernel thay bốn kernel cũ, mọi số hàng, 4-bit và 3-bit; planner chọn số lát K và chiều cao block (16-64 hàng).
 - Mục 1 (độ ổn định): stress test 138 nghìn lượt không sai; sweep vLLM Qwen 3B / 1.5B 3 lượt, Llama 8 lượt liên tiếp không lỗi. Lỗi đã gặp trước đó
   là hết bộ nhớ trên card 6 GB do bỏ bước chép trọng số trong `bir.for_op` (đổi thứ tự cấp phát); đã khôi phục bước chép.
 - Mục 2: greedy check đạt với trộn 3/4-bit, `ONE_COPY=0` (Qwen 1.5B; Llama 3B không đủ bộ nhớ cho 2 bản trên 6 GB), `BIR=0`.
 - vLLM trên RTX 4050, 64-256 request: nhanh hơn `main` 3-20 %, bằng 0.91-1.01 lần Marlin (`PLAN_PHASE_B_D.md`, Cập nhật 10).
+- Mục 3: so Marlin trên 6 shape 3B, mọi số hàng đo (1-1024) đều từ 0.84 trở lên, trung bình 0.92-1.01; ngoại lệ duy nhất 80 hàng ở 3072x5120 (0.80).
+  Planner mất khoảng 17 s mỗi shape ở lần nạp đầu (sau đó dùng cache). Trong vLLM (Llama, A/B 2 vòng) tok/s không đổi so với chỉ chọn số lát K.
 
 ## Phải xong trước khi merge
 

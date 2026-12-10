@@ -30,8 +30,9 @@ at::Tensor kfold_reduce_cuda(const at::Tensor &acc, int64_t M, int64_t S, int64_
 at::Tensor pad_rows_cuda(const at::Tensor &x, int64_t Mp); // act_quant.cu (one kernel: the rows, then zeros)
 
 at::Tensor bir_repack_cuda(const at::Tensor &packed, const at::Tensor &scale, const at::Tensor &zero, int64_t bits); // bir_decode.cu
-void bir_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef splits);  // bir_decode.cu
-at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t S, const c10::optional<at::Tensor> &bias);
+void bir_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef grids);   // bir_decode.cu
+at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t S, const c10::optional<at::Tensor> &bias,
+                           int64_t tiles);
 
 namespace {
 
@@ -352,7 +353,7 @@ at::Tensor w4a16_gemm_dec(const at::Tensor &x, const at::Tensor &packed, const a
         std::vector<int64_t> shape(x.sizes().begin(), x.sizes().end());
         shape.back() = N;
         const c10::optional<at::Tensor> b = bias.has_value() ? c10::optional<at::Tensor>(bias->to(at::kHalf)) : c10::nullopt;
-        return bir_decode_cuda(x2, bir, K, N, 0, b).reshape(shape);        // the planned K split of this row count
+        return bir_decode_cuda(x2, bir, K, N, 0, b, 0).reshape(shape);     // the planned grid of this row count
     }
     if (one_copy) {                                       // no rows
         std::vector<int64_t> shape(x.sizes().begin(), x.sizes().end());
@@ -391,8 +392,8 @@ TORCH_LIBRARY_FRAGMENT(quantforge, m) {
 
 TORCH_LIBRARY_FRAGMENT(quantforge, m) {
     m.def("bir_repack(Tensor packed, Tensor scale, Tensor zero_point, int bits=4) -> Tensor");
-    m.def("bir_decode(Tensor x, Tensor weights, int K, int N, int S=0, Tensor? bias=None) -> Tensor");
-    m.def("bir_plan(int device, int K, int N, int[] splits) -> ()", &bir_plan_cuda);       // no tensor argument: catch-all kernel
+    m.def("bir_decode(Tensor x, Tensor weights, int K, int N, int S=0, Tensor? bias=None, int tiles=0) -> Tensor");
+    m.def("bir_plan(int device, int K, int N, int[] grids) -> ()", &bir_plan_cuda);       // no tensor argument: catch-all kernel
     m.def("w4a16_gemm_dec(Tensor x, Tensor packed, Tensor scale, Tensor zero_point, Tensor packed_f, Tensor scale_f, "
                 "Tensor zero_f, Tensor bir, int group_size, Tensor? bias=None) -> Tensor");
 }

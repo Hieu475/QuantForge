@@ -210,7 +210,7 @@ _PLANNERS = {
     "atomic1": ("atomic_plan", "atomic split-K slices for 17..64 rows (empty = plain kernel wins)"),
     "kfold1": ("kfold", "K-fold factor for decode (copy of the weights)"),
     "kfold2": ("kfold", "K-fold factor, v2"),
-    "birgemm2": ("bir_plan", "K slices of the register-B kernel per row bucket (8 .. 512 rows)"),
+    "birgemm3": ("bir_plan", "S + 64 T (K slices, 16-row tiles per block) of the register-B kernel per row bucket (8 .. 512 rows)"),
 }
 
 
