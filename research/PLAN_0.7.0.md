@@ -1,0 +1,27 @@
+# QuantForge 0.7.0: phạm vi và điều kiện merge
+
+Nhánh `dev/v0.7.0`. Chỉ merge vào `main` khi bản này hoàn chỉnh và người dùng đồng ý; chưa push gì.
+Trọng tâm: một kernel register-B duy nhất cho W4A16 / W3A16 (`runtime/bir/gemm.cuh`).
+
+## Đã xong
+
+- Một kernel thay bốn kernel cũ, mọi số hàng, 4-bit và 3-bit; planner chỉ chọn số lát K.
+- Mục 1 (độ ổn định): stress test 138 nghìn lượt không sai; sweep vLLM Qwen 3B / 1.5B 3 lượt, Llama 8 lượt liên tiếp không lỗi. Lỗi đã gặp trước đó
+  là hết bộ nhớ trên card 6 GB do bỏ bước chép trọng số trong `bir.for_op` (đổi thứ tự cấp phát); đã khôi phục bước chép.
+- Mục 2: greedy check đạt với trộn 3/4-bit, `ONE_COPY=0` (Qwen 1.5B; Llama 3B không đủ bộ nhớ cho 2 bản trên 6 GB), `BIR=0`.
+- vLLM trên RTX 4050, 64-256 request: nhanh hơn `main` 3-20 %, bằng 0.91-1.01 lần Marlin (`PLAN_PHASE_B_D.md`, Cập nhật 10).
+
+## Phải xong trước khi merge
+
+| # | Việc | Điều kiện đạt |
+|---|---|---|
+| 1 | Độ ổn định | stress test ở mức op (shape, số hàng, K split, graph, nhiều stream ngẫu nhiên) không sai; mỗi model 3 lượt sweep vLLM không thoát lỗi |
+| 2 | Các đường vLLM còn lại | greedy check đạt với 3-bit, trộn 3/4-bit, `QUANTFORGE_BIR_ONE_COPY=0`, `QUANTFORGE_BIR=0` |
+| 3 | Hiệu năng 64-256 hàng | từng lớp trên 6 shape 3B không dưới 0.85 lần Marlin; riêng 80 / 160 hàng hiện còn 0.79 |
+| 4 | RTX 3090 | build, test và sweep trên máy server (cần người dùng chạy) |
+| 5 | Dọn dẹp và tài liệu | mục Register-B của README, `ENVIRONMENT.md`, `ROADMAP.md` đúng với kernel mới; không còn tham chiếu tới kernel cũ |
+| 6 | Phát hành | version 0.7.0, CHANGELOG, build wheel / pack, kiểm artifact không chứa tên tài khoản |
+
+## Để sau 0.7.0
+
+D3 (thưa 2:4), Phase C, backend Hopper trên phần cứng thật.

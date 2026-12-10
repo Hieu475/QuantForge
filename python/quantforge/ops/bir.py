@@ -43,7 +43,9 @@ def repack(packed: torch.Tensor, scale: torch.Tensor, zero: torch.Tensor, bits: 
 
 def for_op(packed: torch.Tensor, scale: torch.Tensor, zero: torch.Tensor, bits: int = 4) -> torch.Tensor:
     """The repacked weights as the ``bir`` argument of ``quantforge::w4a16_gemm_dec``: [1, L] (the op tells "repacked" from "not repacked" by it)."""
-    return repack(packed, scale, zero, bits).view(1, -1)
+    # The copy is deliberate. It moves the weights to a block allocated after the repacking's temporaries; without it the allocator's free blocks end up laid
+    # out so that vLLM runs out of memory on a full card (Llama-3.2-3B on 6 GB, gpu_memory_utilization 0.66: 7 of 12 sweeps failed, 8 of 8 passed with it).
+    return repack(packed, scale, zero, bits).view(1, -1).clone()
 
 
 def none(device) -> torch.Tensor:
