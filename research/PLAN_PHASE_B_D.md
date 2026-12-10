@@ -325,3 +325,15 @@ Thay cho nhận định ở trên: q/k/v/o 3-bit gần như KHÔNG nhanh hơn 4-
 
 Greedy check (18 prompt x 64 token), mỗi checkpoint chạy hai đường (mặc định `mk` và `QUANTFORGE_BIR_MAX_ROWS=8`, tức dequant + cuBLAS cho 3-bit):
 giống hệt 14/18 (4-bit), 16/18 (gate/up), 16/18 (q/k/v/o); mọi chỗ lệch có khoảng cách top-2 <= 0.0156 (gần hòa). Đạt. Test: 507 passed, 12 skipped.
+
+## Cập nhật 5 (2026-12-10): split-K cho kernel prefill
+
+`bir_gemm_pf` trước đây không chia K: ở 65..256 hàng, layer hẹp chỉ có 8-24 CTA (down_proj 8960x1536 ở 128 hàng: 159 us, Marlin 87). Thêm biến thể SPLIT
+(lưới z = S, lát K không cần đều, block cuối cộng fp32), cfg = tile + 8 * S, planner đo S trong {2,3,4,5,6,8} tới 384 hàng, bucket hàng 5 -> 7.
+down_proj ở 128 hàng: 159 -> 109 us. Mọi layer prefill giờ đạt 0.80-0.90x Marlin (`benchmarks/ops/bir_vs_marlin.py`).
+
+vLLM, Qwen2.5-1.5B GPTQ sym, A/B cùng phiên (bật/tắt thay đổi): batch 128 5876 -> 6411 tok/s (+9%), 256 6803 -> 6880 (+1%), 64 không đổi.
+So với Marlin (2 vòng đảo thứ tự): 64: 0.91, 128: 0.89, 256: 0.88. Greedy check đạt (15/18 giống hệt giữa có/không plan, lệch đều gần hòa).
+
+Còn lại: khoảng cách đều 10-20% mỗi layer ở 128+ hàng (không phải do số CTA); ở 49..64 hàng `pf` nhanh hơn `mk` trên gate_up 1536x17920 (110 vs 117 us),
+planner của `mk` có thể chọn `pf` cho shape đó.

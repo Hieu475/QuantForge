@@ -20,16 +20,63 @@ template <uint32_t MASK> __device__ __forceinline__ uint32_t lop_or(uint32_t w) 
 __device__ __forceinline__ uint32_t hfma2u(uint32_t a, uint32_t b, uint32_t c) {
     uint32_t r; asm("fma.rn.f16x2 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(b), "r"(c)); return r;
 }
-template <int MT, int WN, int PS, int MB = 1>
+// The last of the S blocks of a tile (one per K slice) sums the fp32 partials part[S][rows][N] of its rows [row0, row0 + brows) and writes y (+ bias).
+template <int COLS, int NT>
+__device__ __noinline__ void pf_split_reduce(const float *__restrict__ part, unsigned *__restrict__ cnt, const __half *__restrict__ bias, __half *__restrict__ y,
+                                             int row0, int brows, int rows, int N) {
+    __shared__ unsigned last;
+    __threadfence();
+    __syncthreads();
+    const int tile = blockIdx.x + blockIdx.y * gridDim.x, S = gridDim.z;
+    if (threadIdx.x == 0) {
+        const unsigned old = atomicAdd(cnt + tile, 1u);
+        last = (old == static_cast<unsigned>(S - 1));
+        if (last) cnt[tile] = 0;                            // ready for the next call (the S - 1 others have already counted)
+    }
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    const int c0 = blockIdx.x * COLS;
+    const size_t sstride = static_cast<size_t>(rows) * N;
+    for (int i = threadIdx.x; i < brows * (COLS / 4); i += NT) {
+        const int m = row0 + i / (COLS / 4), col = c0 + (i % (COLS / 4)) * 4;
+        const float *src = part + static_cast<size_t>(m) * N + col;
+        float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
+        int sl = 0;
+        for (; sl + 4 <= S; sl += 4) {
+            float4 p[4];
+#pragma unroll
+            for (int u = 0; u < 4; ++u) p[u] = __ldcg(reinterpret_cast<const float4 *>(src + (sl + u) * sstride));
+#pragma unroll
+            for (int u = 0; u < 4; ++u) { v.x += p[u].x; v.y += p[u].y; v.z += p[u].z; v.w += p[u].w; }
+        }
+        for (; sl < S; ++sl) {
+            const float4 p = __ldcg(reinterpret_cast<const float4 *>(src + sl * sstride));
+            v.x += p.x; v.y += p.y; v.z += p.z; v.w += p.w;
+        }
+        if (bias != nullptr) {
+            v.x += __half2float(bias[col]); v.y += __half2float(bias[col + 1]); v.z += __half2float(bias[col + 2]); v.w += __half2float(bias[col + 3]);
+        }
+        __half2 *dst = reinterpret_cast<__half2 *>(y + static_cast<size_t>(m) * N + col);
+        dst[0] = __floats2half2_rn(v.x, v.y);
+        dst[1] = __floats2half2_rn(v.z, v.w);
+    }
+}
+
+// SPLIT: gridDim.z blocks per tile, each over an equal share of the 128-groups of K (fp32 partials in `part`, the last one adds them): narrow layers have
+// too few column x row tiles to fill the GPU at small row counts.
+template <int MT, int WN, int PS, int MB = 1, bool SPLIT = false>
 __global__ void __launch_bounds__(PF_WM * WN * 32, MB)
 bir_gemm_pf(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const uint4 *__restrict__ Sp, const uint2 *__restrict__ Zp,
-            const __half *__restrict__ bias, __half *__restrict__ y, int rows, int K, int N) {
+            const __half *__restrict__ bias, __half *__restrict__ y, int rows, int K, int N, float *__restrict__ part, unsigned *__restrict__ cnt) {
     extern __shared__ __align__(16) uint8_t smem[];
     constexpr int NW = PF_WM * WN, BM = PF_WM * MT * 16, STAGE_BYTES = BM * G * 2;
     static_assert(NW % 4 == 0, "the staging keeps row & 3 fixed per thread");
     const int w = threadIdx.x / 32, lane = threadIdx.x % 32, wm = w / WN, wn = w % WN;
     const int nblocks64 = N / 64, nb = blockIdx.x * WN + wn, row0 = blockIdx.y * BM;
-    const int nchunks = K / G, nsteps = K / 16;
+    // SPLIT: block z takes the 128-groups [z * ng / S, (z + 1) * ng / S) (S need not divide ng)
+    const int ng = K / G, c_begin = SPLIT ? static_cast<int>(blockIdx.z * ng / gridDim.z) : 0;
+    const int nchunks = SPLIT ? static_cast<int>((blockIdx.z + 1) * ng / gridDim.z) - c_begin : ng, nsteps = nchunks * 8;
     const int brows = min(BM, rows - row0);
 
     float acc[MT][8][4];
@@ -44,7 +91,7 @@ bir_gemm_pf(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
     // per row, rows past `brows` are skipped (stale smem rows only feed output rows that are not written)
     const int st_off = mk_off(w, 4 * (lane / 16) + lane % 4, (lane / 4) % 4);
     const int st_valid = brows > w ? (brows - w + NW - 1) / NW : 0;
-    const __half *st_src = A + static_cast<size_t>(row0 + w) * K + 4 * lane;
+    const __half *st_src = A + static_cast<size_t>(row0 + w) * K + static_cast<size_t>(c_begin) * G + 4 * lane;
     const uint32_t smem_u32 = static_cast<uint32_t>(__cvta_generic_to_shared(smem));
     const size_t st_step = static_cast<size_t>(NW) * K;
     auto stage_A = [&](int chunk, int buf) {
@@ -63,11 +110,11 @@ bir_gemm_pf(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
     }
 
     const size_t bstride = static_cast<size_t>(nblocks64) * 32;
-    const uint4 *bptr = Bp + static_cast<size_t>(nb) * 32 + lane;
+    const uint4 *bptr = Bp + static_cast<size_t>(c_begin) * 8 * bstride + static_cast<size_t>(nb) * 32 + lane;
     uint4 bring[PF_PF];
 #pragma unroll
     for (int p = 0; p < PF_PF; ++p) bring[p] = (p < nsteps) ? __ldg(bptr + p * bstride) : make_uint4(0, 0, 0, 0);
-    const size_t sidx = static_cast<size_t>(nb) * 8 + lane / 4;
+    const size_t sidx = static_cast<size_t>(c_begin) * nblocks64 * 8 + static_cast<size_t>(nb) * 8 + lane / 4;
     const int g = lane / 4, tq = lane % 4;
     const int abase = (wm * MT * 16 + g) * (G * 2);
 
@@ -130,19 +177,25 @@ bir_gemm_pf(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
     cp_wait<0>();
 
     const int arow = wm * MT * 16 + g;
+    float *out = SPLIT ? part + static_cast<size_t>(blockIdx.z) * rows * N : nullptr;
 #pragma unroll
     for (int mt = 0; mt < MT; ++mt) {
         const int row = row0 + arow + mt * 16;
 #pragma unroll
         for (int jj = 0; jj < 8; ++jj) {
             const int col = nb * 64 + jj * 8 + tq * 2;
-            float b0 = 0.f, b1 = 0.f;
-            if (bias != nullptr) { b0 = __half2float(bias[col]); b1 = __half2float(bias[col + 1]); }
-            if (row < rows)
-                *reinterpret_cast<__half2 *>(y + static_cast<size_t>(row) * N + col) = __floats2half2_rn(acc[mt][jj][0] + b0, acc[mt][jj][1] + b1);
-            if (row + 8 < rows)
-                *reinterpret_cast<__half2 *>(y + static_cast<size_t>(row + 8) * N + col) = __floats2half2_rn(acc[mt][jj][2] + b0, acc[mt][jj][3] + b1);
+            if constexpr (SPLIT) {
+                if (row < rows) *reinterpret_cast<float2 *>(out + static_cast<size_t>(row) * N + col) = make_float2(acc[mt][jj][0], acc[mt][jj][1]);
+                if (row + 8 < rows) *reinterpret_cast<float2 *>(out + static_cast<size_t>(row + 8) * N + col) = make_float2(acc[mt][jj][2], acc[mt][jj][3]);
+            } else {
+                float b0 = 0.f, b1 = 0.f;
+                if (bias != nullptr) { b0 = __half2float(bias[col]); b1 = __half2float(bias[col + 1]); }
+                if (row < rows)
+                    *reinterpret_cast<__half2 *>(y + static_cast<size_t>(row) * N + col) = __floats2half2_rn(acc[mt][jj][0] + b0, acc[mt][jj][1] + b1);
+                if (row + 8 < rows)
+                    *reinterpret_cast<__half2 *>(y + static_cast<size_t>(row + 8) * N + col) = __floats2half2_rn(acc[mt][jj][2] + b0, acc[mt][jj][3] + b1);
+            }
         }
     }
+    if constexpr (SPLIT) pf_split_reduce<64 * WN, PF_WM * WN * 32>(part, cnt, bias, y, row0, brows, rows, N);
 }
-

@@ -251,9 +251,9 @@ def test_pf_plan_is_measured_cached_and_used(tmp_path, monkeypatch):
         rb = bir.for_op(pack_int4(q), scale, zero, 1)
         assert bir_plan.plan_prefill(K, N, rb, measure=False) is None
         cfgs = bir_plan.plan_prefill(K, N, rb)
-        assert len(cfgs) == 5 and all(c in ((1, 2, 3) if N % 256 == 0 else (1, 3)) for c in cfgs)
+        assert len(cfgs) == 7 and all(c % 8 in ((1, 2, 3) if N % 256 == 0 else (1, 3)) and c // 8 <= 8 for c in cfgs)
         assert bir_plan.plan_prefill(K, N, rb, measure=False) == cfgs
-        for plan in ([1] * 5, [2] * 5, [3] * 5):                      # even an impossible tile is replaced, never launched
+        for plan in ([1] * 7, [2] * 7, [3] * 7, [1 + 8 * 3] * 7):                      # even an impossible tile is replaced, never launched
             ops.bir_pf_plan(torch.cuda.current_device(), K, N, plan)
             for rows in (100, 600, 2100):
                 x = (torch.rand(rows, K, device="cuda", generator=g) * 2 - 1).half()
@@ -302,3 +302,27 @@ def test_3bit_prefill_matches_the_reference(rows):
     ref = x.float() @ dequant_reference(q, scale, zero).float() + bias.float()
     y = ops.bir_decode(x, rb, K, N, 0, bias, 4)
     assert (y.float() - ref).abs().max() <= 3e-3 * ref.abs().max() + 1e-2
+
+
+@pytest.mark.parametrize("tile", [1, 2, 3])
+@pytest.mark.parametrize("splits", [2, 3, 5, 8])
+@pytest.mark.parametrize("rows", [1, 65, 130, 300])
+def test_prefill_k_split_matches_unsplit(tile, splits, rows):
+    """bir_gemm_pf with the K split (cfg = tile + 8 * S): uneven slices (10 groups in 3 or 8), several row tiles, bias; against the reference, and repeated calls
+    (the arrival counters must be back at zero)."""
+    from quantforge.compiler.e2e import dequant_reference, pack_int4
+    from quantforge.ops import bir
+
+    ops = _ops()
+    K, N = 1280, 512
+    g = torch.Generator(device="cuda").manual_seed(rows * 31 + splits)
+    q = torch.randint(0, 16, (K, N), device="cuda", dtype=torch.int8, generator=g)
+    scale = (torch.rand(K // 128, N, device="cuda", generator=g) * 0.1 + 0.01).half()
+    zero = torch.randint(0, 16, (K // 128, N), device="cuda", dtype=torch.int8, generator=g)
+    rb = bir.for_op(pack_int4(q), scale, zero, 1)
+    bias = torch.randn(N, device="cuda", generator=g).half()
+    x = (torch.rand(rows, K, device="cuda", generator=g) * 2 - 1).half()
+    ref = x.float() @ dequant_reference(q, scale, zero).float() + bias.float()
+    for _ in range(3):
+        y = ops.bir_decode(x, rb, K, N, tile + 8 * splits, bias, 4)
+        assert (y.float() - ref).abs().max() <= 3e-3 * ref.abs().max() + 1e-2
