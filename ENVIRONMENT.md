@@ -22,7 +22,7 @@ Every `QUANTFORGE_*` variable the package reads (`test/E2E/test_env_documented.p
 |---|---|
 | `QUANTFORGE_BIR` | `0` turns it off (default on) |
 | `QUANTFORGE_BIR_ONE_COPY` | `0` keeps two copies of the weights (default one) |
-| `QUANTFORGE_BIR_MAX_ROWS` | largest row count of the decode kernels (default 64) |
+| `QUANTFORGE_BIR_MAX_ROWS` | two-copy mode only: largest row count of the register-B kernel (default 64); with one copy it takes every row count |
 | `QUANTFORGE_BIR_BUDGET_MB` | cap of the second copy in two-copy mode (default 20 % of the GPU) |
 
 ## vLLM plugin
@@ -41,7 +41,7 @@ Every `QUANTFORGE_*` variable the package reads (`test/E2E/test_env_documented.p
 | `QUANTFORGE_NO_NARROW_SPLIT` | old split limit for narrow layers |
 | `QUANTFORGE_NO_TILE_PLAN` | no measured tile planning |
 | `QUANTFORGE_NO_PIPE_PLAN` | no planning of the load pipeline |
-| `QUANTFORGE_NO_BIR_PLAN` | no measured K split of the medium-batch decode kernel |
+| `QUANTFORGE_NO_BIR_PLAN` | no measured K split of the register-B kernel |
 | `QUANTFORGE_NO_F16STORE` | no f16-store kernel |
 | `QUANTFORGE_NO_VALID_ROWS` | do not skip padded rows |
 | `QUANTFORGE_NO_MOE_OPS` | no C++ MoE routing ops |
