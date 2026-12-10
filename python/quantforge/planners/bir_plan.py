@@ -25,9 +25,9 @@ def candidates(K: int, N: int, sms: int) -> list[int]:
     return out or [1]
 
 
-def _key(K: int, N: int, device: int) -> str:
+def _key(K: int, N: int, device: int, bits: int = 4) -> str:
     gpu = torch.cuda.get_device_name(device).replace(" ", "_")
-    return f"birmk{_KEY_VERSION}|{gpu}|K{K}|N{N}"
+    return f"birmk{_KEY_VERSION}|{gpu}|K{K}|N{N}" + ("|b3" if bits == 3 else "")
 
 
 def plan(K: int, N: int, weights: torch.Tensor, measure: bool = True) -> Optional[list[int]]:
@@ -39,7 +39,8 @@ def plan(K: int, N: int, weights: torch.Tensor, measure: bool = True) -> Optiona
     from .tile_plan import _time_two_passes
 
     device = weights.device.index if weights.device.index is not None else torch.cuda.current_device()
-    key = _key(K, N, device)
+    bits = 3 if weights.dtype == torch.int8 else 4
+    key = _key(K, N, device, bits)
     cache = at._load()
     if key in cache:
         splits = [int(v) for v in cache[key].split(",")]
@@ -63,7 +64,7 @@ def plan(K: int, N: int, weights: torch.Tensor, measure: bool = True) -> Optiona
             if os.environ.get("QUANTFORGE_PLAN_VERBOSE"):
                 print(f"bir mk plan K={K} N={N} rows={rows}: " + "  ".join(f"S{s} {t * 1e6:.1f}" for s, t in zip(cand, times)), flush=True)
         at._remember(cache, key, ",".join(map(str, splits)), sure=not drifted)
-    torch.ops.quantforge.bir_mk_plan(device, K, N, splits)
+    torch.ops.quantforge.bir_mk_plan(device + (1000 if bits == 3 else 0), K, N, splits)       # 3-bit layers: filed under device + 1000
     return splits
 
 

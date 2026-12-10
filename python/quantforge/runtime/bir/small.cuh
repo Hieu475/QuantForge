@@ -207,7 +207,7 @@ bir_gemm_ar(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
 // (16 output columns x k16, four registers straight from the dequantisation) and the activations the B operand (k16 x 8 rows, two consecutive
 // words of the permuted 32-byte read: no register moves). Up to 8 rows fill the n = 8 of the mma exactly, so it takes half the mma of the
 // other variants; 9..16 rows take a second B operand (HI).
-template <bool HI>
+template <bool HI, int BITS = 4>
 __global__ void __launch_bounds__(WARPS * 32)
 bir_gemm_sw(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const uint4 *__restrict__ Sp, const uint2 *__restrict__ Zp,
             float *__restrict__ part, unsigned *__restrict__ cnt, const __half *__restrict__ bias, __half *__restrict__ y, int rows, int K,
@@ -245,10 +245,10 @@ bir_gemm_sw(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
 
     const int nsteps = nchunks * (G / 16);
     const size_t bstride = static_cast<size_t>(nblocks64) * 32;
-    const uint4 *bptr = Bp + static_cast<size_t>(k_begin / 16) * bstride + static_cast<size_t>(nb) * 32 + lane;
-    uint4 bring[PF];
+    const uint4 *bptr = b_base<BITS>(Bp, k_begin / 16, bstride, nb, lane);
+    StepWords<BITS> bring[PF];
 #pragma unroll
-    for (int p = 0; p < PF; ++p) bring[p] = (p < nsteps) ? __ldg(bptr + static_cast<size_t>(p) * bstride) : z4;
+    for (int p = 0; p < PF; ++p) bring[p] = (p < nsteps) ? load_step<BITS>(bptr, bstride, p) : StepWords<BITS>{{0, 0, 0, 0}};
 
     const size_t sidx = static_cast<size_t>(k_begin / G) * nblocks64 * 8 + static_cast<size_t>(nb) * 8 + lane / 4;
     uint4 sc_next = __ldg(Sp + sidx);
@@ -284,9 +284,10 @@ bir_gemm_sw(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
 #pragma unroll
             for (int st = 0; st < 4; ++st) {
                 const int ks = h * 4 + st, step = c * (G / 16) + ks;
-                uint4 b = bring[ks % PF];
-                if (step + PF < nsteps) bring[ks % PF] = __ldg(bptr + static_cast<size_t>(step + PF) * bstride);
-                const uint32_t w[4] = {b.x, b.y, b.z, b.w};
+                const StepWords<BITS> b = bring[ks % PF];
+                if (step + PF < nsteps) bring[ks % PF] = load_step<BITS>(bptr, bstride, step + PF);
+                uint32_t bf[8][2];
+                dq_step<BITS>(b.w, zt, s2, bf);
                 // activations of step st: words 2 st, 2 st + 1 of the 32 bytes (row r; row r + 8)
                 uint32_t xb[NH][2];
 #pragma unroll
@@ -299,8 +300,7 @@ bir_gemm_sw(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
 #pragma unroll
                 for (int t = 0; t < 4; ++t) {
                     // columns 16 t + g (n-tile 2 t) and 16 t + 8 + g (n-tile 2 t + 1); k pairs (2c, 2c+1) and (2c+8, 2c+9)
-                    const uint32_t wa[4] = {dq(w[t], 0, zt[2 * t], s2[2 * t]), dq(w[t], 8, zt[2 * t + 1], s2[2 * t + 1]), dq(w[t], 4, zt[2 * t], s2[2 * t]),
-                                            dq(w[t], 12, zt[2 * t + 1], s2[2 * t + 1])};
+                    const uint32_t wa[4] = {bf[2 * t][0], bf[2 * t + 1][0], bf[2 * t][1], bf[2 * t + 1][1]};
 #pragma unroll
                     for (int hh = 0; hh < NH; ++hh) mma16816(acc[hh][t], wa, xb[hh][0], xb[hh][1]);
                 }

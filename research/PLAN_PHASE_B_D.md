@@ -289,3 +289,24 @@ RTX 4050, thời gian 3-bit / 4-bit, weight đọc từ DRAM (cold, giống deco
 Kết luận: tỉ lệ byte lý tưởng là 0,75; ở 16 hàng đạt 0,71–0,80 (unpack đắt hơn 12–20 % khi ALU là giới hạn nhưng decode thật bị chặn bởi DRAM nên không thấy), ở 32 hàng còn 0,85, ở 64 hàng hết lợi (ALU/tensor là giới hạn). Cổng của D2 ("≥ 1,1× ở decode") đạt: 1,25–1,4× ở ≤ 16 hàng với toàn bộ layer 3-bit. Kết hợp bảng PPL mixed-bit (gate/up 3-bit: 3,41 bit trung bình, +0,9 PPL) thì mức tăng tốc thực chỉ khoảng 4/3,41 ≈ 1,15–1,17× cho decode nếu chỉ hạ một phần layer, trước chi phí scale/zero metadata (không đổi).
 
 **Bước tiếp theo (chưa làm, cần quyết định):** (1) định dạng đóng gói + repack 3-bit trong `bir_repack` (variant mới) và kernel `bir_gemm_sw`/`bir_gemm_mk` template theo BITS; (2) quantizer GPTQ 3-bit theo layer (`gptq.py`, `research/gptq_bits.py`) và định dạng checkpoint có bits mỗi layer; (3) plugin vLLM đọc bits mỗi layer và chọn kernel qua shape tensor; (4) PPL thật + tokens/s end-to-end. vLLM loader chuẩn không đọc GPTQ 3-bit trộn bit nên cần checkpoint riêng.
+
+## Cập nhật 4 (2026-12-10): D2 đã chạy end-to-end trong vLLM
+
+Đã làm: repack 3-bit (variant 2, int8 tensor, 3 từ 32-bit mỗi bước k16), `bir_gemm_sw` / `bir_gemm_mk` có tham số BITS, M > 64 dequant f16 + cuBLAS
+(chưa có kernel prefill 3-bit), planner K-split riêng cho 3-bit, `bits_of` trong quantizer GPTQ, `--bits3` trong `make_gptq_checkpoint.py`,
+`qf_bits3` trong `quantization_config`, plugin đọc và repack.
+
+Một layer (weight cold, CUDA graph): 3-bit / 4-bit = 0.77-0.85 ở 1-32 hàng, 1.15-1.18 ở 64 hàng.
+
+Qwen2.5-1.5B-Instruct, vLLM, RTX 4050 (PPL wikitext-2, 40 cửa sổ x 512; tok/s theo batch 1/4/16/32/64):
+
+| cấu hình | PPL | tok/s |
+|---|---|---|
+| tất cả 4-bit | 12.606 | 136 / 517 / 1881 / 3336 / 4909 |
+| gate/up 3-bit | 13.846 | 140 / 541 / 1990 / 3496 / 4681 |
+| q/k/v/o 3-bit | 13.235 | 140 / 547 / 2018 / 3506 / 4817 |
+
+Kết luận: q/k/v/o 3-bit tốt hơn gate/up 3-bit (PPL thấp hơn 0.6, nhanh hơn một chút) nhưng vẫn +0.63 PPL (5%) để được +3-7% tok/s ở batch 1-32,
+và batch 64 chậm hơn 2%. Lợi ích chính là bộ nhớ (-25% các layer đó), không phải tốc độ. Chưa chạy `vllm_greedy_check` cho checkpoint mixed:
+NVML của máy lỗi "Driver/library version mismatch" (userspace 595.112, kernel module 595.99), vLLM không nhận platform cho đến khi reboot/nạp lại driver.
+Việc còn lại: kernel prefill 3-bit (bỏ dequant + cuBLAS ở M > 64), greedy check sau khi sửa driver, thử trên RTX 3090.

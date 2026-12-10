@@ -45,6 +45,7 @@ def save_gptq(model: nn.Module, out_dir, tokenizer=None) -> Path:
     tensors: dict = {}
     groups = set()
     quant_names = set()
+    bits3 = []                            # names of the 3-bit layers (QuantLinear.bits == 3): their values 0..7 sit in the 4-bit container
     symmetric = True                      # every zero point at 8: the checkpoint says sym=true and Marlin can load it
     for name, m in model.named_modules():
         if type(m).__name__ in ("_QKVPart", "_Int8Shared"):
@@ -55,6 +56,8 @@ def save_gptq(model: nn.Module, out_dir, tokenizer=None) -> Path:
             if m.perm is not None:
                 raise NotImplementedError(f"{name}: act-order layers cannot be written yet (quantise without act_order)")
             quant_names.add(name)
+            if getattr(m, "bits", 4) == 3:
+                bits3.append(name)
             groups.add(m.group_size)
             symmetric = symmetric and bool((m.zero == 8).all())
             for k, v in gptq_tensors(m).items():
@@ -77,8 +80,29 @@ def save_gptq(model: nn.Module, out_dir, tokenizer=None) -> Path:
     cfg = json.loads(cfg_path.read_text())
     cfg["quantization_config"] = {"quant_method": "gptq", "bits": 4, "group_size": groups.pop(), "desc_act": False, "sym": symmetric,
                                   "true_sequential": True, "checkpoint_format": "gptq", "lm_head": False}
+    if bits3:
+        cfg["quantization_config"]["qf_bits3"] = _bits3_patterns(bits3)
     cfg["torch_dtype"] = cfg["dtype"] = "float16"
     cfg_path.write_text(json.dumps(cfg, indent=2) + "\n")
     if tokenizer is not None:
         tokenizer.save_pretrained(out)
     return out
+
+
+def _bits3_patterns(names: list) -> list:
+    """Regular expressions (searched in vLLM's layer names, where q/k/v and gate/up are fused) of the 3-bit layers; a fused layer needs all its parts at 3 bits."""
+    import re
+
+    fused = {"q_proj": "qkv_proj", "k_proj": "qkv_proj", "v_proj": "qkv_proj", "gate_proj": "gate_up_proj", "up_proj": "gate_up_proj"}
+    parts = {"qkv_proj": 3, "gate_up_proj": 2}
+    seen: dict = {}
+    for n in names:
+        head, leaf = n.rsplit(".", 1)
+        key = f"{head}.{fused.get(leaf, leaf)}"
+        seen[key] = seen.get(key, 0) + 1
+    out = []
+    for key, count in seen.items():
+        if count != parts.get(key.rsplit(".", 1)[-1], 1):
+            raise ValueError(f"{key}: the parts of a fused layer must all be 3-bit (or none)")
+        out.append(re.escape(key) + "$")
+    return sorted(out)

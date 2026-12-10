@@ -60,12 +60,13 @@ def repack(packed: torch.Tensor, scale: torch.Tensor, zero: torch.Tensor, varian
     return torch.ops.quantforge.bir_repack(packed.contiguous(), scale.half().contiguous(), zero.to(torch.int8).contiguous(), variant)
 
 
-def for_op(packed: torch.Tensor, scale: torch.Tensor, zero: torch.Tensor, S: int) -> torch.Tensor:
+def for_op(packed: torch.Tensor, scale: torch.Tensor, zero: torch.Tensor, S: int, bits: int = 4) -> torch.Tensor:
     """The repacked weights as the ``bir`` argument of ``quantforge::w4a16_gemm_dec``: uint8 [S, L], the K split carried by the shape (a graph
-    compiled once and cached by vLLM stays right for weights split differently), padded at the end to S * L bytes."""
-    flat = repack(packed, scale, zero, 1)              # the op runs kernel variant 2, which reads the K-permuted layout of variant 1
+    compiled once and cached by vLLM stays right for weights split differently), padded at the end to S * L bytes. ``bits`` 3: the values are 0..7 (in the
+    4-bit container of `packed`), the layout is that of repack variant 2 and the tensor is int8 instead of uint8 (the op reads the bit width off the dtype)."""
+    flat = repack(packed, scale, zero, 1 if bits == 4 else 2)    # the op runs kernel variant 2, which reads the K-permuted layout of variant 1
     L = -(-flat.numel() // (16 * S)) * 16
-    out = torch.zeros(S * L, dtype=torch.uint8, device=flat.device)
+    out = torch.zeros(S * L, dtype=flat.dtype, device=flat.device)
     out[:flat.numel()] = flat
     return out.view(S, L)
 

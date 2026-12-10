@@ -48,10 +48,10 @@ int64_t mk_splits(int64_t K, int64_t N, int sms) {
 std::mutex mk_mu;
 std::map<std::tuple<int, int64_t, int64_t>, std::array<int64_t, 4>> mk_plans;    // (device, K, N) -> S of 16 / 32 / 48 / 64 rows, 0: none
 
-int64_t mk_choose(int device, int64_t K, int64_t N, int64_t M) {
+int64_t mk_choose(int device, int64_t K, int64_t N, int64_t M, bool b3 = false) {
     {
         std::lock_guard<std::mutex> lock(mk_mu);
-        auto it = mk_plans.find({device, K, N});
+        auto it = mk_plans.find({device + (b3 ? 1000 : 0), K, N});          // plans of 3-bit layers are filed under device + 1000
         if (it != mk_plans.end()) {
             const int64_t s = it->second[std::min<int64_t>(3, (M - 1) / 16)];
             if (s > 0 && (K / G) % s == 0) return s;
@@ -92,7 +92,7 @@ void launch_pf(const __half *xa, const uint4 *bp, const uint4 *sp, const uint2 *
 
 // bir_gemm_mk for mt 16-row tiles with WK warps per block and prefetch distance PF. Shared memory: the staged activations, at least the
 // (WK - 1) * 4 KiB of the final reduction; past 48 KiB it is raised once per device.
-template <int WK, int PF, int NH = 1>
+template <int WK, int PF, int NH = 1, int BITS = 4>
 void launch_mk(int mt, dim3 grid, int dev, cudaStream_t stream, const __half *xa, const uint4 *bp, const uint4 *sp, const uint2 *zp, float *pp,
                unsigned *cnt, const __half *bb, __half *yy, int m, int k, int n, int kl) {
     const size_t sm = std::max(static_cast<size_t>(STAGES) * mt * 16 * G * 2, static_cast<size_t>(WK - 1) * mt * 4096);
@@ -104,10 +104,10 @@ void launch_mk(int mt, dim3 grid, int dev, cudaStream_t stream, const __half *xa
         }
         kernel<<<grid, WK * NH * 32, sm, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
     };
-    if (mt == 1) go(bir_gemm_mk<1, WK, PF, NH>);
-    else if (mt == 2) go(bir_gemm_mk<2, WK, PF, NH>);
-    else if (mt == 3) go(bir_gemm_mk<3, WK, PF, NH>);
-    else go(bir_gemm_mk<4, WK, PF, NH>);
+    if (mt == 1) go(bir_gemm_mk<1, WK, PF, NH, BITS>);
+    else if (mt == 2) go(bir_gemm_mk<2, WK, PF, NH, BITS>);
+    else if (mt == 3) go(bir_gemm_mk<3, WK, PF, NH, BITS>);
+    else go(bir_gemm_mk<4, WK, PF, NH, BITS>);
 }
 
 #include "bir/repack.cuh"
@@ -171,14 +171,17 @@ at::Tensor bir_repack_cuda(const at::Tensor &packed, const at::Tensor &scale, co
     c10::cuda::CUDAGuard guard(packed.device());
     reserve_counters(packed.device().index());
     const int64_t nb64 = N / 64, nB = (K / 16) * nb64 * 32, nS = (K / G) * nb64 * 8;
-    at::Tensor out = at::empty({nB * 16 + nS * 16 + nS * 8}, packed.options().dtype(at::kByte));
-    uint8_t *base = out.data_ptr<uint8_t>();
+    TORCH_CHECK(variant >= 0 && variant <= 2, "bir_repack: variant 0 (standard), 1 (K permuted) or 2 (K permuted, 3-bit values 0..7)");
+    const int64_t bB = variant == 2 ? nB * 12 : nB * 16;            // bytes of the weights; scales and zeros follow
+    // the 3-bit layout is int8, the 4-bit ones uint8: the kernels read the bit width off the dtype
+    at::Tensor out = at::empty({bB + nS * 16 + nS * 8}, packed.options().dtype(variant == 2 ? at::kChar : at::kByte));
+    uint8_t *base = reinterpret_cast<uint8_t *>(out.data_ptr());
     const int threads = 256;
     const int64_t blocks = (std::max(nB, nS) + threads - 1) / threads;
     bir_repack<<<static_cast<unsigned>(blocks), threads, 0, at::cuda::getCurrentCUDAStream()>>>(
         reinterpret_cast<const uint8_t *>(packed.data_ptr<int8_t>()), reinterpret_cast<const __half *>(scale.data_ptr<at::Half>()),
-        reinterpret_cast<const uint8_t *>(zero.data_ptr<int8_t>()), reinterpret_cast<uint4 *>(base), reinterpret_cast<uint4 *>(base + nB * 16),
-        reinterpret_cast<uint2 *>(base + nB * 16 + nS * 16), static_cast<int>(K), static_cast<int>(N), static_cast<int>(variant));
+        reinterpret_cast<const uint8_t *>(zero.data_ptr<int8_t>()), reinterpret_cast<uint4 *>(base), reinterpret_cast<uint4 *>(base + bB),
+        reinterpret_cast<uint2 *>(base + bB + nS * 16), static_cast<int>(K), static_cast<int>(N), static_cast<int>(variant));
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return out;
 }
@@ -215,19 +218,40 @@ at::Tensor bir_prefill(const at::Tensor &x, const at::Tensor &weights, int64_t K
     return y;
 }
 
+// Any number of rows with 3-bit weights: dequantise the layer to f16 (bir_dequant3) and multiply with cuBLAS. Temporary K x N f16, freed at the end of the call.
+at::Tensor bir_prefill3(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, const c10::optional<at::Tensor> &bias) {
+    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.is_contiguous() && x.dim() == 2 && x.size(1) == K, "bir_decode 3-bit prefill: x must be a contiguous f16 [M, K] CUDA tensor");
+    const int64_t nb64 = N / 64, nB = (K / 16) * nb64 * 32, nS = (K / G) * nb64 * 8;
+    TORCH_CHECK(weights.numel() >= nB * 12 + nS * 24, "bir_decode: weights are not those of bir_repack variant 2 for this K, N");
+    c10::cuda::CUDAGuard guard(x.device());
+    const uint8_t *base = reinterpret_cast<const uint8_t *>(weights.data_ptr());
+    at::Tensor w = at::empty({K, N}, x.options());
+    const int threads = 256;
+    bir_dequant3<<<static_cast<unsigned>((nB + threads - 1) / threads), threads, 0, at::cuda::getCurrentCUDAStream()>>>(
+        reinterpret_cast<const uint32_t *>(base), reinterpret_cast<const uint4 *>(base + nB * 12), reinterpret_cast<const uint2 *>(base + nB * 12 + nS * 16),
+        reinterpret_cast<__half *>(w.data_ptr<at::Half>()), static_cast<int>(K), static_cast<int>(N));
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    at::Tensor y = at::matmul(x, w);
+    if (bias.has_value()) y = y + bias->to(at::kHalf);
+    return y;
+}
+
 // x [M <= 16, K] f16 @ the repacked weights of `bir_repack_cuda` (any shape, may be padded at the end), K split in S slices (K / 128 % S == 0): f16 [M, N], + bias [N] f16 when given.
 at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t S, const c10::optional<at::Tensor> &bias,
                            int64_t variant) {
     // variant 3: bir_gemm_mk with these S slices; variant 2 with more than 8 rows: bir_gemm_mk with its own split (mk_splits). RTX 4050, 16 rows,
     // 4 layer shapes: bir_gemm_mk 0.98-1.04x Marlin, bir_gemm_sw<true> (the 9..16-row path before) 0.96-1.02x; in vLLM the latter lost 6 % at 16 requests
     const bool mk = variant == 3 || variant >= 5 || (variant == 2 && x.dim() == 2 && x.size(0) > 8);
-    if (variant == 4) return bir_prefill(x, weights, K, N, S, bias);
+    const int bits = weights.scalar_type() == at::kChar ? 3 : 4;      // bir_repack variant 2 (3-bit values) is int8
+    if (variant == 4) return bits == 3 ? bir_prefill3(x, weights, K, N, bias) : bir_prefill(x, weights, K, N, S, bias);
+    TORCH_CHECK(bits == 4 || variant == 2 || variant == 3, "bir_decode: 3-bit weights run variants 2, 3 (decode) and 4 (prefill)");
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.is_contiguous() && x.dim() == 2 && x.size(1) == K && x.size(0) >= 1 &&
                 x.size(0) <= (mk ? MK_ROWS : ROWS), "bir_decode: x must be a contiguous f16 [1..16, K] CUDA tensor (variants 2, 3: [1..64, K])");
-    if (mk && variant == 2) S = mk_choose(x.device().index(), K, N, x.size(0));
+    if (mk && variant == 2) S = mk_choose(x.device().index(), K, N, x.size(0), bits == 3);
     TORCH_CHECK(K % G == 0 && N % (64 * WARPS) == 0 && S >= 1 && (K / G) % S == 0, "bir_decode: bad K / N / S");
     const int64_t nb64 = N / 64, nB = (K / 16) * nb64 * 32, nS = (K / G) * nb64 * 8;
-    TORCH_CHECK(weights.is_cuda() && weights.is_contiguous() && weights.numel() >= nB * 16 + nS * 24, "bir_decode: weights are not those of bir_repack for this K, N");
+    const int64_t bB = bits == 3 ? nB * 12 : nB * 16;
+    TORCH_CHECK(weights.is_cuda() && weights.is_contiguous() && weights.numel() >= bB + nS * 24, "bir_decode: weights are not those of bir_repack for this K, N");
     TORCH_CHECK((reinterpret_cast<uintptr_t>(x.data_ptr()) & 15) == 0 && (reinterpret_cast<uintptr_t>(weights.data_ptr()) & 15) == 0, "bir_decode: unaligned");
     const at::Tensor b = bias.has_value() ? bias->contiguous() : at::Tensor();
     TORCH_CHECK(!bias.has_value() || (b.scalar_type() == at::kHalf && b.numel() == N), "bir_decode: bias must be f16 [N]");
@@ -241,8 +265,8 @@ at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64
     const dim3 grid(static_cast<unsigned>(N / (64 * WARPS)), static_cast<unsigned>(S));
     auto stream = at::cuda::getCurrentCUDAStream();
     const __half *xa = reinterpret_cast<const __half *>(x.data_ptr<at::Half>());
-    const uint4 *bp = reinterpret_cast<const uint4 *>(base), *sp = reinterpret_cast<const uint4 *>(base + nB * 16);
-    const uint2 *zp = reinterpret_cast<const uint2 *>(base + nB * 16 + nS * 16);
+    const uint4 *bp = reinterpret_cast<const uint4 *>(base), *sp = reinterpret_cast<const uint4 *>(base + bB);
+    const uint2 *zp = reinterpret_cast<const uint2 *>(base + bB + nS * 16);
     float *pp = S > 1 ? part.data_ptr<float>() : nullptr;
     const __half *bb = bias.has_value() ? reinterpret_cast<const __half *>(b.data_ptr<at::Half>()) : nullptr;
     __half *yy = reinterpret_cast<__half *>(y.data_ptr<at::Half>());
@@ -256,9 +280,12 @@ at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64
         else if (variant == 6) launch_mk<8, 1>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
         else if (variant == 8) launch_mk<4, 2, 2>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
         else if (variant == 7) launch_mk<2, 4>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
+        else if (bits == 3) launch_mk<MK_WK, MK_PF, 1, 3>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
         else launch_mk<MK_WK, MK_PF>(mt, g2, dev, stream, xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
     } else if (variant == 0)
         bir_gemm<<<grid, WARPS * 32, smem, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
+    else if (variant == 2 && M <= 8 && bits == 3)
+        bir_gemm_sw<false, 3><<<grid, WARPS * 32, 0, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
     else if (variant == 2 && M <= 8)
         bir_gemm_sw<false><<<grid, WARPS * 32, 0, stream>>>(xa, bp, sp, zp, pp, cnt, bb, yy, m, k, n, kl);
     else if (variant == 2)

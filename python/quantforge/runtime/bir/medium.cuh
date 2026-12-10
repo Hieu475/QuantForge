@@ -29,7 +29,7 @@ __device__ __forceinline__ int mk_off(int row, int ks, int tq) { return (((2 * k
 
 // NH = 2: a block of 2 MK_WK warps, the second half of the warps taking the upper 32 columns of the strip: the accumulators of a warp are
 // halved (64 rows: 64 registers instead of 128), so twice as many warps fit on an SM; the staged activations are shared as before.
-template <int MT, int MK_WK = 4, int MK_PF = 2, int NH = 1>
+template <int MT, int MK_WK = 4, int MK_PF = 2, int NH = 1, int BITS = 4>
 __global__ void __launch_bounds__(MK_WK * NH * 32)
 bir_gemm_mk(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const uint4 *__restrict__ Sp, const uint2 *__restrict__ Zp,
             float *__restrict__ part, unsigned *__restrict__ cnt, const __half *__restrict__ bias, __half *__restrict__ y, int rows, int K,
@@ -38,6 +38,8 @@ bir_gemm_mk(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
     constexpr int WARPS = MK_WK * NH, M = MT * 16, NT = WARPS * 32, SPW = 8 / MK_WK, STAGE_BYTES = M * G * 2, NJ = 8 / NH;
     static_assert(8 % MK_WK == 0 && SPW % MK_PF == 0, "MK_WK must divide 8 and MK_PF the steps of a warp per chunk");
     static_assert(NH == 1 || NH == 2, "NH column halves");
+    static_assert(BITS == 3 || BITS == 4, "BITS");
+    static_assert(BITS == 4 || NH == 1, "3-bit weights: one column group per warp");
     const int w = threadIdx.x / 32, lane = threadIdx.x % 32;
     const int nh = w % NH, wk = w / NH;
     const int nblocks64 = N / 64, nb = blockIdx.x;
@@ -79,20 +81,22 @@ bir_gemm_mk(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
 
     const int nsteps = nchunks * SPW;                              // this warp's steps: chunk c, j = 0 .. SPW - 1 -> k16 step 8 c + j MK_WK + wk
     const size_t bstride = static_cast<size_t>(nblocks64) * 32;
-    const uint4 *bptr = Bp + (static_cast<size_t>(k_begin / 16) + wk) * bstride + static_cast<size_t>(nb) * 32 + lane;
-    auto baddr = [&](int t) { return bptr + static_cast<size_t>((t / SPW) * 8 + (t % SPW) * MK_WK) * bstride; };
+    const uint4 *bptr = b_base<BITS>(Bp, static_cast<size_t>(k_begin / 16) + wk, bstride, nb, lane);
+    auto kstep_of = [&](int t) { return static_cast<size_t>((t / SPW) * 8 + (t % SPW) * MK_WK); };
     // the 16 bytes of a thread hold the fragments of the 8 n8 tiles (two words per pair of tiles); half h takes the words 2h, 2h + 1
-    auto ldb = [&](int t) -> uint4 {
+    auto ldb = [&](int t) -> StepWords<BITS> {
         if constexpr (NH == 1) {
-            return __ldg(baddr(t));
+            return load_step<BITS>(bptr, bstride, kstep_of(t));
         } else {
-            const uint2 v = __ldg(reinterpret_cast<const uint2 *>(baddr(t)) + nh);
-            return make_uint4(v.x, v.y, 0, 0);
+            const uint2 v = __ldg(reinterpret_cast<const uint2 *>(bptr + kstep_of(t) * bstride) + nh);
+            StepWords<BITS> r;
+            r.w[0] = v.x; r.w[1] = v.y; r.w[2] = 0; r.w[3] = 0;
+            return r;
         }
     };
-    uint4 bring[MK_PF];
+    StepWords<BITS> bring[MK_PF];
 #pragma unroll
-    for (int p = 0; p < MK_PF; ++p) bring[p] = (p < nsteps) ? ldb(p) : make_uint4(0, 0, 0, 0);
+    for (int p = 0; p < MK_PF; ++p) bring[p] = (p < nsteps) ? ldb(p) : StepWords<BITS>{{0, 0, 0, 0}};
 
     const size_t sidx = static_cast<size_t>(k_begin / G) * nblocks64 * 8 + static_cast<size_t>(nb) * 8 + lane / 4;
     auto lds = [&](size_t i) -> uint4 {
@@ -145,16 +149,20 @@ bir_gemm_mk(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const ui
 #pragma unroll
         for (int j = 0; j < SPW; ++j) {
             const int t = c * SPW + j, ks = j * MK_WK + wk;
-            const uint4 b = bring[j % MK_PF];
+            const StepWords<BITS> b = bring[j % MK_PF];
             if (t + MK_PF < nsteps) bring[j % MK_PF] = ldb(t + MK_PF);
-            const uint32_t wd[4] = {b.x, b.y, b.z, b.w};
             uint32_t bf[NJ][2];
+            if constexpr (NH == 1) {
+                dq_step<BITS>(b.w, zt, s2, bf);
+            } else {
+                const uint32_t wd[4] = {b.w[0], b.w[1], 0, 0};
 #pragma unroll
-            for (int q = 0; q < NJ / 2; ++q) {
-                bf[2 * q][0] = dq(wd[q], 0, zt[2 * q], s2[2 * q]);
-                bf[2 * q][1] = dq(wd[q], 4, zt[2 * q], s2[2 * q]);
-                bf[2 * q + 1][0] = dq(wd[q], 8, zt[2 * q + 1], s2[2 * q + 1]);
-                bf[2 * q + 1][1] = dq(wd[q], 12, zt[2 * q + 1], s2[2 * q + 1]);
+                for (int q = 0; q < NJ / 2; ++q) {
+                    bf[2 * q][0] = dq(wd[q], 0, zt[2 * q], s2[2 * q]);
+                    bf[2 * q][1] = dq(wd[q], 4, zt[2 * q], s2[2 * q]);
+                    bf[2 * q + 1][0] = dq(wd[q], 8, zt[2 * q + 1], s2[2 * q + 1]);
+                    bf[2 * q + 1][1] = dq(wd[q], 12, zt[2 * q + 1], s2[2 * q + 1]);
+                }
             }
             const int off = mk_off(g, ks, tq);                     // rows g + 16 mt and g + 8 + 16 mt have the same row & 3
 #pragma unroll

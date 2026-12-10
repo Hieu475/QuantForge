@@ -233,7 +233,7 @@ def _find_layers(model: nn.Module) -> nn.ModuleList:
 def quantize_model_gptq(model: nn.Module, calib_ids: torch.Tensor, group_size: int = 128,
                         damp: float = 0.01, act_order: bool = False, blocksize: int = 128, clip: bool = False,
                         fuse: bool = True, device="cuda", verbose: bool = True, rtn: tuple = (),
-                        token_clip: float = 10.0, fmt: str = "int4", rotate: bool = False, sym: bool = False) -> dict:
+                        token_clip: float = 10.0, fmt: str = "int4", rotate: bool = False, sym: bool = False, bits_of=None) -> dict:
     """GPTQ-quantise every Linear inside the decoder layers of `model` (fp16, e.g. loaded on the CPU) to
     INT4 and replace them with :class:`QuantLinear`. ``calib_ids`` is ``[nsamples, seqlen]`` token ids
     (see :func:`calibration_ids`); the ``lm_head`` / embeddings are left alone (use
@@ -252,6 +252,8 @@ def quantize_model_gptq(model: nn.Module, calib_ids: torch.Tensor, group_size: i
     layers whose sizes are not multiples of 128 stay dense; ``act_order`` / ``clip`` are not available there).
     ``rotate`` (``fmt="w4a8"`` only): quantise in the block-Hadamard basis (`w4a8_op.rotate_weight`; the layer's Hessian is rotated with it), the layers then rotate their
     input (``W4A8Linear.rotate``) and the checkpoint is marked rotated.
+    ``bits_of``: a function from the layer name (``"<layer index>.<module path>"``) to 3 or 4 (default 4 everywhere): mixed-bit models; a 3-bit layer holds values
+    0..7 in the 4-bit container (``QuantLinear.bits`` = 3), runs the 3-bit register-B kernels in vLLM (``save_gptq`` marks them in the checkpoint) and needs ``fuse=False`` to be saved.
     Returns ``{"quantized": n, "seconds": s, "fused_qkv": n, "fused_mlp": n, "act_order": n}``."""
     t0 = time.time()
     if rotate and fmt != "w4a8":
@@ -358,15 +360,19 @@ def quantize_model_gptq(model: nn.Module, calib_ids: torch.Tensor, group_size: i
                 setattr(parent, n.rsplit(".", 1)[-1], ql)
                 stats["quantized"] += 1
                 continue
+            bits = 4 if bits_of is None else int(bits_of(f"{li}.{n}"))
+            if bits not in (3, 4) or (bits == 3 and (act_order or sym or fuse or f"{li}.{n}" in rtn_set)):
+                raise ValueError(f"{li}.{n}: bits {bits} (3 or 4; 3 needs fuse=False, no act_order, no sym, no rtn)")
             if f"{li}.{n}" in rtn_set:
                 q, scale, zero = quant.quantize_groupwise(m.weight.data.to(device).float().t().contiguous(), group_size, symmetric=sym)
                 perm = None
             else:
                 q, scale, zero, perm = gptq_quantize_weight(m.weight.data.to(device), hess[n], group_size,
-                                                            blocksize, damp, act_order, clip=clip, sym=sym)
+                                                            blocksize, damp, act_order, bits=bits, clip=clip, sym=sym)
             bias = None if m.bias is None else m.bias.data.to(device, torch.float16)
             ql = QuantLinear.from_quantized(quant.pack_int4(q), scale, zero, bias, group_size, "int4",
                                             None if perm is None else perm.to(device))
+            ql.bits = bits
             parent = layer.get_submodule(n.rsplit(".", 1)[0]) if "." in n else layer
             setattr(parent, n.rsplit(".", 1)[-1], ql)
             stats["quantized"] += 1

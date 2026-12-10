@@ -40,6 +40,65 @@ __device__ __forceinline__ uint32_t dq(uint32_t w, int sh, uint32_t zt, uint32_t
     return hmul2u(hsub2u(v, zt), s2);
 }
 
+// 3-bit weights (layout of bir_repack variant 2): the 32 values of a thread's fragments for one k16 step are 16 pairs P = 2 * tile + r (r = 0: k pair
+// (2c, 2c + 1), r = 1: (2c + 8, 2c + 9)) of a low and a high value, in three words: w0 / w1 hold the low 2 bits of the pairs 0..7 / 8..15 (the low value of pair P
+// at bit 2 P, the high value 16 bits above), w2 the high bit (low value of pair P at bit P, high value at 16 + P). A pair is selected by `P` (compile time).
+template <int P>
+__device__ __forceinline__ uint32_t dq3(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t zt, uint32_t s2) {
+    const uint32_t lo = ((P < 8 ? w0 : w1) >> (2 * (P % 8))) & 0x00030003u;
+    const uint32_t hi = (P >= 2 ? (w2 >> (P - 2)) : (w2 << (2 - P))) & 0x00040004u;
+    return hmul2u(hsub2u(lo | hi | 0x64006400u, zt), s2);
+}
+
+// the 16 operand registers of one k16 step, bf[tile][r], from the words of a thread (4-bit: w[0..3]; 3-bit: w[0..2])
+template <int BITS>
+__device__ __forceinline__ void dq_step(const uint32_t (&w)[4], const uint32_t (&zt)[8], const uint32_t (&s2)[8], uint32_t (&bf)[8][2]) {
+    if constexpr (BITS == 4) {
+#pragma unroll
+        for (int q = 0; q < 4; ++q) {
+            bf[2 * q][0] = dq(w[q], 0, zt[2 * q], s2[2 * q]);
+            bf[2 * q][1] = dq(w[q], 4, zt[2 * q], s2[2 * q]);
+            bf[2 * q + 1][0] = dq(w[q], 8, zt[2 * q + 1], s2[2 * q + 1]);
+            bf[2 * q + 1][1] = dq(w[q], 12, zt[2 * q + 1], s2[2 * q + 1]);
+        }
+    } else {
+#define QF_DQ3(P) bf[(P) / 2][(P) % 2] = dq3<P>(w[0], w[1], w[2], zt[(P) / 2], s2[(P) / 2]);
+        QF_DQ3(0) QF_DQ3(1) QF_DQ3(2) QF_DQ3(3) QF_DQ3(4) QF_DQ3(5) QF_DQ3(6) QF_DQ3(7)
+        QF_DQ3(8) QF_DQ3(9) QF_DQ3(10) QF_DQ3(11) QF_DQ3(12) QF_DQ3(13) QF_DQ3(14) QF_DQ3(15)
+#undef QF_DQ3
+    }
+}
+
+// the words of the k16 step `kstep` of a thread: 4-bit: one 16-byte load from the uint4 array Bp; 3-bit: three 4-byte loads, word i of step s at
+// [(s * 3 + i) * nblocks64 * 32 + strip * 32 + lane] (every warp load is a 128-byte line)
+template <int BITS>
+__device__ __forceinline__ const uint4 *b_base(const uint4 *__restrict__ Bp, size_t k16, size_t bstride, size_t nb, int lane) {
+    if constexpr (BITS == 4)
+        return Bp + k16 * bstride + nb * 32 + lane;
+    else
+        return reinterpret_cast<const uint4 *>(reinterpret_cast<const uint32_t *>(Bp) + k16 * 3 * bstride + nb * 32 + lane);
+}
+
+template <int BITS>
+struct StepWords {
+    uint32_t w[4];
+};
+template <int BITS>
+__device__ __forceinline__ StepWords<BITS> load_step(const uint4 *__restrict__ base, size_t bstride, size_t kstep) {
+    StepWords<BITS> r;
+    if constexpr (BITS == 4) {
+        const uint4 v = __ldg(base + kstep * bstride);
+        r.w[0] = v.x; r.w[1] = v.y; r.w[2] = v.z; r.w[3] = v.w;
+    } else {
+        const uint32_t *p = reinterpret_cast<const uint32_t *>(base) + kstep * 3 * bstride;
+        r.w[0] = __ldg(p);
+        r.w[1] = __ldg(p + bstride);
+        r.w[2] = __ldg(p + 2 * bstride);
+        r.w[3] = 0;
+    }
+    return r;
+}
+
 // S > 1, after this block stored its partials: the last block of the column strip adds the S partials (+ bias) and writes y as f16. Not
 // inlined: inlined, it changes how the compiler schedules the main loop of the kernels (bir_gemm_sw, 1536x17920 warm: 27.4 us instead of 23.5).
 // COLS columns per block, PROWS rows per slice of `part`, NT threads.

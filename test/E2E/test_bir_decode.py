@@ -260,3 +260,45 @@ def test_pf_plan_is_measured_cached_and_used(tmp_path, monkeypatch):
                 ref = x.float() @ dequant_reference(q, scale, zero).float()
                 y = ops.bir_decode(x, rb, K, N, 0, None, 4)
                 assert (y.float() - ref).abs().max() <= 2e-3 * ref.abs().max() + 1e-2
+
+
+@pytest.mark.parametrize("rows", [1, 4, 8, 9, 16, 33, 64])
+@pytest.mark.parametrize("K,N,S", [(512, 256, 1), (1024, 384, 2), (2048, 512, 4)])
+def test_3bit_decode_matches_the_reference(rows, K, N, S):
+    """3-bit weights (values 0..7 in the 4-bit container, bir.for_op(..., bits=3)): the swapped kernel (<= 8 rows) and the medium kernel (9..64) against
+    the dequantised reference."""
+    from quantforge.compiler.e2e import dequant_reference, pack_int4
+    from quantforge.ops import bir
+
+    ops = _ops()
+    g = torch.Generator(device="cuda").manual_seed(rows * 7 + K)
+    q = torch.randint(0, 8, (K, N), device="cuda", dtype=torch.int8, generator=g)
+    scale = (torch.rand(K // 128, N, device="cuda", generator=g) * 0.1 + 0.01).half()
+    zero = torch.randint(0, 8, (K // 128, N), device="cuda", dtype=torch.int8, generator=g)
+    rb = bir.for_op(pack_int4(q), scale, zero, S, bits=3)
+    assert rb.dtype == torch.int8
+    x = (torch.rand(rows, K, device="cuda", generator=g) * 2 - 1).half()
+    ref = x.float() @ dequant_reference(q, scale, zero).float()
+    y = ops.bir_decode(x, rb, K, N, S, None, 2)
+    assert (y.float() - ref).abs().max() <= 2e-3 * ref.abs().max() + 1e-2
+    y3 = ops.bir_decode(x, rb, K, N, S, None, 3)
+    assert (y3.float() - ref).abs().max() <= 2e-3 * ref.abs().max() + 1e-2
+
+
+@pytest.mark.parametrize("rows", [65, 200, 700])
+def test_3bit_prefill_matches_the_reference(rows):
+    from quantforge.compiler.e2e import dequant_reference, pack_int4
+    from quantforge.ops import bir
+
+    ops = _ops()
+    K, N = 1024, 384
+    g = torch.Generator(device="cuda").manual_seed(rows)
+    q = torch.randint(0, 8, (K, N), device="cuda", dtype=torch.int8, generator=g)
+    scale = (torch.rand(K // 128, N, device="cuda", generator=g) * 0.1 + 0.01).half()
+    zero = torch.randint(0, 8, (K // 128, N), device="cuda", dtype=torch.int8, generator=g)
+    rb = bir.for_op(pack_int4(q), scale, zero, 1, bits=3)
+    bias = torch.randn(N, device="cuda", generator=g).half()
+    x = (torch.rand(rows, K, device="cuda", generator=g) * 2 - 1).half()
+    ref = x.float() @ dequant_reference(q, scale, zero).float() + bias.float()
+    y = ops.bir_decode(x, rb, K, N, 0, bias, 4)
+    assert (y.float() - ref).abs().max() <= 3e-3 * ref.abs().max() + 1e-2
