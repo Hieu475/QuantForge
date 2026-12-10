@@ -589,7 +589,7 @@ function pageResults() {
     let h = '<div class="grid">';
     h += card('Files per result set', hbars(dirs.map((d, i) => [d.name, d.files, /3090/.test(d.name) ? PAL[1] : PAL[0]]), {fmt: v => v + ' files'}), {help: 'benchmarks/results: green RTX 4050, violet RTX 3090'});
     h += card('Result sets', table(['set', 'GPU', {h: 'files', n: 1}, {h: 'size', n: 1}, 'newest'], dirs.map(d => [`<code>${esc(d.name)}</code>`, esc(d.gpu), d.files, size(d.bytes), age(d.newest)])));
-    h += card('How these numbers are made', `<div class="mut" style="font-size:13px;line-height:1.7">Op level: <code>benchmarks/ops/compare_marlin.py</code>, <code>bir_ab.py</code> (cold and warm weights, first timing discarded, sides interleaved). Serving: <code>benchmarks/vllm/vllm_batch_sweep.py</code> (RESULT lines). Profiles: nsys with <code>--cuda-graph-trace=node</code>; ncu with <code>--cache-control none</code> for weights kept in L2. See benchmarks/README.md.</div>`, {wide: true, expand: false});
+    h += card('How these numbers are made', `<div class="mut" style="font-size:13px;line-height:1.7">Op level: <code>benchmarks/ops/compare_marlin.py</code>, <code>bir_vs_marlin.py</code> (cold and warm weights, first timing discarded, sides interleaved). Serving: <code>benchmarks/vllm/vllm_batch_sweep.py</code> (RESULT lines). Profiles: nsys with <code>--cuda-graph-trace=node</code>; ncu with <code>--cache-control none</code> for weights kept in L2. See benchmarks/README.md.</div>`, {wide: true, expand: false});
     h += '</div>';
     return [h];
 }

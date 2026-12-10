@@ -79,7 +79,7 @@ if HAVE_VLLM:
 
     def _install(layer: torch.nn.Module, packed, scale, zero, perm, group: int, drop: tuple, bits: int = 4) -> None:
         """Replace the checkpoint tensors of `layer` by the QuantForge layout (shared by the GPTQ and AWQ methods). ``bits`` 3: the layer holds values 0..7 (in
-        a 4-bit GPTQ container) and keeps only the 3-bit register-B copy (bir.py: decode kernels, f16 dequantisation + GEMM past 64 rows)."""
+        a 4-bit GPTQ container) and keeps only the 3-bit register-B copy (bir.py)."""
         from ..ops import kfold
 
         for name in drop:
@@ -112,25 +112,22 @@ if HAVE_VLLM:
                                "group size 128, K and N multiples of 128, an sm_80+ GPU and no act-order")
         if (bir.applicable(packed.shape[0], scale.shape[1], group) and packed.shape[1] * 2 == scale.shape[1]
                 and (one_copy or _BIR_BYTES[0] + bir_bytes <= bir_budget)):
-            # register-B decode (on unless QUANTFORGE_BIR=0): calls of up to QUANTFORGE_BIR_MAX_ROWS rows run the register-B kernels on a second, repacked copy of
-            # the weights (the folded copy is not needed; QUANTFORGE_BIR_BUDGET_MB caps the copies, the layers past it keep the other kernels);
-            # the op w4a16_gemm_dec picks the kernel from the row count of each call
-            rb = bir.for_op(packed, scale, zero, bir.splits(packed.shape[0], scale.shape[1], packed.device), bits=bits)
+            # register-B kernel (on unless QUANTFORGE_BIR=0): it runs on a repacked copy of the weights (the folded copy is not needed). With one copy
+            # (the default) it takes every row count; with two, calls past QUANTFORGE_BIR_MAX_ROWS rows run the other kernels and
+            # QUANTFORGE_BIR_BUDGET_MB caps the copies. The op w4a16_gemm_dec decides from the row count of each call
+            rb = bir.for_op(packed, scale, zero, bits=bits)
             if one_copy:
-                # QUANTFORGE_BIR_ONE_COPY: the layer keeps only the repacked weights; the op runs the prefill kernel on them past
-                # QUANTFORGE_BIR_MAX_ROWS rows (empty packed / zero, scale [0, N] for N)
+                # QUANTFORGE_BIR_ONE_COPY: the layer keeps only the repacked weights (empty packed / zero, scale [0, N] for N)
                 N = scale.shape[1]
                 layer.qf_packed = param(packed.new_empty(0, N // 2))
                 layer.qf_scale = param(torch.empty(0, N, dtype=torch.float16, device=packed.device))
                 layer.qf_zero = param(zero.new_empty(0, N))
             else:
                 _BIR_BYTES[0] += bir_bytes
-            try:                                                              # K split of the 9..64-row kernel: measured once per shape, cached
+            try:                                                              # K split per row count: measured once per shape, cached
                 from ..planners import bir_plan
 
                 bir_plan.plan(packed.shape[0], scale.shape[1], rb)
-                if one_copy and bits == 4:                                    # the prefill tile too (that kernel runs every call past the row limit)
-                    bir_plan.plan_prefill(packed.shape[0], scale.shape[1], rb)
             except Exception:  # noqa: BLE001 - the op falls back to its rule
                 pass
             if S > 1:                                                         # no folded copy after all

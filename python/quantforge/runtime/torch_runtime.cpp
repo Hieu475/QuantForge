@@ -29,11 +29,9 @@ at::Tensor kfold_reduce_cuda(const at::Tensor &acc, int64_t M, int64_t S, int64_
 
 at::Tensor pad_rows_cuda(const at::Tensor &x, int64_t Mp); // act_quant.cu (one kernel: the rows, then zeros)
 
-at::Tensor bir_repack_cuda(const at::Tensor &packed, const at::Tensor &scale, const at::Tensor &zero, int64_t variant); // bir_decode.cu (experimental decode kernel)
-void bir_mk_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef splits);  // bir_decode.cu
-void bir_pf_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef cfgs);    // bir_decode.cu
-at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t S, const c10::optional<at::Tensor> &bias,
-                           int64_t variant);
+at::Tensor bir_repack_cuda(const at::Tensor &packed, const at::Tensor &scale, const at::Tensor &zero, int64_t bits); // bir_decode.cu
+void bir_plan_cuda(int64_t device, int64_t K, int64_t N, at::IntArrayRef splits);  // bir_decode.cu
+at::Tensor bir_decode_cuda(const at::Tensor &x, const at::Tensor &weights, int64_t K, int64_t N, int64_t S, const c10::optional<at::Tensor> &bias);
 
 namespace {
 
@@ -324,29 +322,27 @@ at::Tensor w4a16_gemm_kfold(const at::Tensor &x, const at::Tensor &packed, const
     return kfold_reduce_cuda(acc, M, S, N, bias).reshape(shape);
 }
 
-// Most rows the register-B kernels take in w4a16_gemm_dec: QUANTFORGE_BIR_MAX_ROWS (0..64; past 8 rows the medium-batch kernel bir_gemm_mk, its K split
-// planned per layer shape by planners/bir_plan.py), default 64. vLLM, Qwen2.5-1.5B GPTQ on the RTX 4050, 16 / 32 / 64 requests (3 rounds): 2071 / 3563 /
-// 5120 tokens/s with 64, 1958 / 3449 / 4981 with 8; Marlin 2093 / 3670 / 5837.
+// Most rows the register-B kernel takes in w4a16_gemm_dec when the layer also keeps the standard weights: QUANTFORGE_BIR_MAX_ROWS, default 64.
+// Calls with more rows run the compiled kernels; a layer with one weight copy runs the register-B kernel at every row count.
 int64_t bir_max_rows() {
     static const int64_t v = [] {
         const char *e = std::getenv("QUANTFORGE_BIR_MAX_ROWS");
         const int64_t n = e ? std::atoll(e) : 64;
-        return std::min<int64_t>(64, std::max<int64_t>(0, n));
+        return std::max<int64_t>(0, n);
     }();
     return v;
 }
 
-// The decode op of the vLLM plugin: up to bir_max_rows() rows run the register-B kernel (bir_decode.cu) when `bir` holds the repacked weights, K split in
-// bir.size(0) slices (bir.py: `for_op`); otherwise it is w4a16_gemm_kfold. The choice is made here, on the real row count: a graph compiled
-// once for every batch size (vLLM) cannot branch on it in Python. An empty `bir` means "not repacked".
+// The decode op of the vLLM plugin: up to bir_max_rows() rows (any number of rows for a layer with one weight copy) run the register-B kernel
+// (bir_decode.cu) when `bir` holds the repacked weights; otherwise it is w4a16_gemm_kfold. The choice is made here, on the real row count: a graph
+// compiled once for every batch size (vLLM) cannot branch on it in Python. An empty `bir` means "not repacked".
 at::Tensor w4a16_gemm_dec(const at::Tensor &x, const at::Tensor &packed, const at::Tensor &scale, const at::Tensor &zero,
                           const at::Tensor &packed_f, const at::Tensor &scale_f, const at::Tensor &zero_f, const at::Tensor &bir,
                           int64_t group_size, const c10::optional<at::Tensor> &bias) {
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() >= 1, "x must be a float16 CUDA tensor");
     const int64_t K = x.size(-1);
     const int64_t M = K ? x.numel() / K : 0;
-    // one copy: the layer kept only the repacked weights (packed empty, scale [0, N] for N): the rows past bir_max_rows() run the prefill
-    // kernel of bir_decode.cu (variant 4) on them
+    // one copy: the layer kept only the repacked weights (packed empty, scale [0, N] for N)
     const bool one_copy = bir.numel() && bir.dim() == 2 && packed.numel() == 0;
     if (bir.numel() && bir.dim() == 2 && M >= 1 && (M <= bir_max_rows() || one_copy)) {
         const int64_t N = scale.size(1);
@@ -356,9 +352,7 @@ at::Tensor w4a16_gemm_dec(const at::Tensor &x, const at::Tensor &packed, const a
         std::vector<int64_t> shape(x.sizes().begin(), x.sizes().end());
         shape.back() = N;
         const c10::optional<at::Tensor> b = bias.has_value() ? c10::optional<at::Tensor>(bias->to(at::kHalf)) : c10::nullopt;
-        if (M > bir_max_rows())
-            return bir_decode_cuda(x2, bir, K, N, 0, b, 4).reshape(shape);
-        return bir_decode_cuda(x2, bir, K, N, bir.size(0), b, 2).reshape(shape);   // variant 2 (weights of bir_repack variant 1)
+        return bir_decode_cuda(x2, bir, K, N, 0, b).reshape(shape);        // the planned K split of this row count
     }
     if (one_copy) {                                       // no rows
         std::vector<int64_t> shape(x.sizes().begin(), x.sizes().end());
@@ -396,10 +390,9 @@ TORCH_LIBRARY_FRAGMENT(quantforge, m) {
 }
 
 TORCH_LIBRARY_FRAGMENT(quantforge, m) {
-    m.def("bir_repack(Tensor packed, Tensor scale, Tensor zero_point, int variant=0) -> Tensor");
-    m.def("bir_decode(Tensor x, Tensor weights, int K, int N, int S, Tensor? bias=None, int variant=0) -> Tensor");
-    m.def("bir_mk_plan(int device, int K, int N, int[] splits) -> ()", &bir_mk_plan_cuda);   // no tensor argument: catch-all kernel
-    m.def("bir_pf_plan(int device, int K, int N, int[] cfgs) -> ()", &bir_pf_plan_cuda);
+    m.def("bir_repack(Tensor packed, Tensor scale, Tensor zero_point, int bits=4) -> Tensor");
+    m.def("bir_decode(Tensor x, Tensor weights, int K, int N, int S=0, Tensor? bias=None) -> Tensor");
+    m.def("bir_plan(int device, int K, int N, int[] splits) -> ()", &bir_plan_cuda);       // no tensor argument: catch-all kernel
     m.def("w4a16_gemm_dec(Tensor x, Tensor packed, Tensor scale, Tensor zero_point, Tensor packed_f, Tensor scale_f, "
                 "Tensor zero_f, Tensor bir, int group_size, Tensor? bias=None) -> Tensor");
 }

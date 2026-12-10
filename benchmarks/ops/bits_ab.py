@@ -1,4 +1,4 @@
-"""3-bit against 4-bit register-B decode (`bir_decode` variant 2, the op the vLLM plugin calls), weights cold in DRAM (L2 flushed before each replay), through CUDA-graph
+"""3-bit against 4-bit register-B GEMM (`bir_decode`, the op the vLLM plugin calls), weights cold in DRAM (L2 flushed before each replay), through CUDA-graph
 replays; sides interleaved. Same random values 0..7 in both formats.
 
     QUANTFORGE_BUILD_DIR=<build> python benchmarks/ops/bits_ab.py --kn 4096x4096 --kn 4096x12288 --rows 1 4 8 16 32 64
@@ -31,13 +31,12 @@ def main():
         q = torch.randint(0, 8, (K, N), device="cuda", dtype=torch.int8, generator=g)
         scale = (torch.rand(K // 128, N, device="cuda", generator=g) * 0.1 + 0.01).half()
         zero = torch.randint(0, 8, (K // 128, N), device="cuda", dtype=torch.int8, generator=g)
-        S = bir.splits(K, N)
-        w4, w3 = bir.for_op(pack_int4(q), scale, zero, S, bits=4), bir.for_op(pack_int4(q), scale, zero, S, bits=3)
+        w4, w3 = bir.for_op(pack_int4(q), scale, zero, bits=4), bir.for_op(pack_int4(q), scale, zero, bits=3)
         for w in (w4, w3):
             bir_plan.plan(K, N, w)
         for M in a.rows:
             act = (torch.rand(M, K, device="cuda", generator=g) * 2 - 1).half()
-            sides = {b: (lambda w=w: ops.bir_decode(act, w, K, N, S, None, 2)) for b, w in (("4bit", w4), ("3bit", w3))}
+            sides = {b: (lambda w=w: ops.bir_decode(act, w, K, N, 0, None)) for b, w in (("4bit", w4), ("3bit", w3))}
             err = (sides["3bit"]().float() - sides["4bit"]().float()).abs().max().item()
             assert err < 1e-2 * sides["4bit"]().float().abs().max().item() + 1e-2, err
             gs = {k: graph_of(f) for k, f in sides.items()}

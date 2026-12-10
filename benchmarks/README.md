@@ -23,7 +23,7 @@ throw the first timing away, device time from CUDA events / CUPTI, not wall cloc
 | `compare_marlin.py` | QuantForge vs Marlin vs cuBLAS fp16 per shape (`--autotune`); results in `baselines/marlin_rtx4050_sm89.json` |
 | `compare_marlin_ops.py` | the same through the torch ops and CUDA graphs (what vLLM runs) |
 | `compare_baselines.py` | the same against gemlite (Triton), bitsandbytes NF4; `baselines/compare_baselines_rtx4050_sm89.json` |
-| `bir_ab.py` | the register-B decode kernel (`QUANTFORGE_BIR=1`) and its variants / K splits against Marlin and W4A16 |
+| `bir_vs_marlin.py` | the register-B kernel (`bir_decode`, what the vLLM plugin calls) against Marlin per shape and row count |
 | `compiler_ab.py`, `plan_ab.py` | two builds of `quantforge-opt`, or two planner versions, against each other through the op |
 | `decode_probe.py` | forces one schedule after the other through the op for 1..32 rows (also the helpers `plan_ab.py` uses) |
 | `sweep_skinny.py`, `sweep_skinny_blocks.py`, `sweep_skinny64.py` | tile sweeps of the 32- and 64-row schedules (several are negative results, see the CHANGELOG) |

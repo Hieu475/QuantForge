@@ -210,7 +210,7 @@ _PLANNERS = {
     "atomic1": ("atomic_plan", "atomic split-K slices for 17..64 rows (empty = plain kernel wins)"),
     "kfold1": ("kfold", "K-fold factor for decode (copy of the weights)"),
     "kfold2": ("kfold", "K-fold factor, v2"),
-    "birmk1": ("bir_plan", "K slices of the 9..64-row register-B kernel for 16 / 32 / 48 / 64 rows"),
+    "birgemm2": ("bir_plan", "K slices of the register-B kernel per row bucket (8 .. 512 rows)"),
 }
 
 
@@ -422,8 +422,8 @@ def recommendations(d: dict) -> list[dict]:
     ranges = ((1, 16, "1-16 rows (decode)"), (17, 64, "17-64 rows"), (65, 256, "65-256 rows"), (257, 1 << 30, "257+ rows (prefill)"))
     hint = {
         "1-16 rows (decode)": "Decode is bound by reading the weights; the register-B kernels (on by default; QUANTFORGE_BIR=0 turns them off) match Marlin at 1-16 rows.",
-        "17-64 rows": "The compiled kernel alternates dequantisation and mma at one block per SM; the in-block K split of "
-                      "benchmarks/proto/bir_m64.cu is the candidate fix.",
+        "17-64 rows": "With group size 128 the register-B kernel (on by default) takes these rows; check that the layer is not on the compiled "
+                      "kernels (QUANTFORGE_BIR=0, another group size).",
         "65-256 rows": "The W4A16 mma loop reaches ~55 % of the fp16 peak against Marlin's ~84 %; the W4A8 path overtakes Marlin "
                        "from ~128 rows (different numerics).",
         "257+ rows (prefill)": "Tensor-core bound; the gap is the mma / dequantisation overlap of the generated loop.",

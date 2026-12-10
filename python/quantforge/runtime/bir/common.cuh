@@ -1,16 +1,15 @@
-// Part of bir_decode.cu, included inside its anonymous namespace: constants, PTX wrappers, dequantisation and the split-K epilogue shared by the kernels.
+// Part of bir_decode.cu, included inside its anonymous namespace: constants, PTX wrappers, dequantisation and the split-K epilogue of the kernel.
 #pragma once
 
 constexpr int G = 128;     // quantisation group = the K chunk of one pipeline step
-constexpr int WARPS = 2;   // 64 columns per warp
 constexpr int STAGES = 3;  // cp.async depth of the activations
-constexpr int PF = 4;      // B prefetch distance, in k16 steps
-constexpr int ROWS = 16;
 
-__device__ __forceinline__ void cp_async16(void *smem, const void *gmem, bool valid) {
+// 16-byte copy through L1: the activations of a block are read again by the blocks of the other column strips on its SM. A 0-byte source (a row
+// past the last one) zero-fills the destination.
+__device__ __forceinline__ void cp_async16_ca(void *smem, const void *gmem, bool valid) {
     uint32_t s = static_cast<uint32_t>(__cvta_generic_to_shared(smem));
-    int size = valid ? 16 : 0;       // 0 bytes read: the 16 destination bytes are zero
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(s), "l"(gmem), "r"(size));
+    int size = valid ? 16 : 0;
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 16, %2;\n" ::"r"(s), "l"(gmem), "r"(size));
 }
 __device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
 template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
@@ -34,13 +33,42 @@ __device__ __forceinline__ uint32_t hadd2u(uint32_t a, uint32_t b) {
 __device__ __forceinline__ uint32_t hmul2u(uint32_t a, uint32_t b) {
     uint32_t r; asm("mul.rn.f16x2 %0, %1, %2;" : "=r"(r) : "r"(a), "r"(b)); return r;
 }
-// (q - z) * s of the two nibbles selected by 0x000F000F of (w >> sh): half2 (1024 + q0, 1024 + q1) - (1024 + z), times the scale
-__device__ __forceinline__ uint32_t dq(uint32_t w, int sh, uint32_t zt, uint32_t s2) {
-    uint32_t v = ((w >> sh) & 0x000F000Fu) | 0x64006400u;
-    return hmul2u(hsub2u(v, zt), s2);
+// the low / high half of x in both halves; the compiler turns these into operand selectors of the f16 instruction that reads them
+__device__ __forceinline__ uint32_t dup_lo(uint32_t x) {
+    uint32_t r;
+    asm("{\n .reg .b16 lo, hi;\n mov.b32 {lo, hi}, %1;\n mov.b32 %0, {lo, lo};\n}" : "=r"(r) : "r"(x));
+    return r;
+}
+__device__ __forceinline__ uint32_t dup_hi(uint32_t x) {
+    uint32_t r;
+    asm("{\n .reg .b16 lo, hi;\n mov.b32 {lo, hi}, %1;\n mov.b32 %0, {hi, hi};\n}" : "=r"(r) : "r"(x));
+    return r;
 }
 
-// 3-bit weights (layout of bir_repack variant 2): the 32 values of a thread's fragments for one k16 step are 16 pairs P = 2 * tile + r (r = 0: k pair
+// 4-bit: the 16 operand registers of one k16 step, bf[tile][r] = (q - z) * s, from the four words of a thread (word q: tiles 2q in its bytes
+// 0 / 2 and 2q + 1 in its bytes 1 / 3). Scales and zeros of two tiles share a register (low half: tile 2q): sp2 f16 scales, zp2 = 0x6400 | z
+// (1024 + z), nz2 = 0xD400 | z << 4 (-(64 + z)). The low nibbles are 1024 + q after OR-ing `ex` (0x64006400); the high ones 1024 + 16 q, and
+// (1024 + 16 q) / 16 - (64 + z) = q - z comes out of one fused multiply-add, exactly. One shift per word instead of three.
+__device__ __forceinline__ void dq4_step(const uint32_t (&w)[4], const uint32_t (&zp2)[4], const uint32_t (&nz2)[4], const uint32_t (&sp2)[4],
+                                         uint32_t ex, uint32_t (&bf)[8][2]) {
+#pragma unroll
+    for (int q = 0; q < 4; ++q) {
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const uint32_t x = h == 0 ? w[q] : w[q] >> 8;
+            const uint32_t z = h == 0 ? dup_lo(zp2[q]) : dup_hi(zp2[q]), nz = h == 0 ? dup_lo(nz2[q]) : dup_hi(nz2[q]);
+            const uint32_t s = h == 0 ? dup_lo(sp2[q]) : dup_hi(sp2[q]);
+            uint32_t even, odd, t;
+            asm("lop3.b32 %0, %1, 0x000F000F, %2, 0xEA;" : "=r"(even) : "r"(x), "r"(ex));
+            asm("lop3.b32 %0, %1, 0x00F000F0, %2, 0xEA;" : "=r"(odd) : "r"(x), "r"(ex));
+            asm("fma.rn.f16x2 %0, %1, %2, %3;" : "=r"(t) : "r"(odd), "r"(0x2C002C00u), "r"(nz));
+            bf[2 * q + h][0] = hmul2u(hsub2u(even, z), s);
+            bf[2 * q + h][1] = hmul2u(t, s);
+        }
+    }
+}
+
+// 3-bit weights (bir_repack with bits = 3): the 32 values of a thread's fragments for one k16 step are 16 pairs P = 2 * tile + r (r = 0: k pair
 // (2c, 2c + 1), r = 1: (2c + 8, 2c + 9)) of a low and a high value, in three words: w0 / w1 hold the low 2 bits of the pairs 0..7 / 8..15 (the low value of pair P
 // at bit 2 P, the high value 16 bits above), w2 the high bit (low value of pair P at bit P, high value at 16 + P). A pair is selected by `P` (compile time).
 template <int P>
@@ -50,23 +78,14 @@ __device__ __forceinline__ uint32_t dq3(uint32_t w0, uint32_t w1, uint32_t w2, u
     return hmul2u(hsub2u(lo | hi | 0x64006400u, zt), s2);
 }
 
-// the 16 operand registers of one k16 step, bf[tile][r], from the words of a thread (4-bit: w[0..3]; 3-bit: w[0..2])
+// 3-bit: the 16 operand registers of one k16 step from the three words of a thread; zt = 1024 + z and the scales s2, one register per tile
 template <int BITS>
 __device__ __forceinline__ void dq_step(const uint32_t (&w)[4], const uint32_t (&zt)[8], const uint32_t (&s2)[8], uint32_t (&bf)[8][2]) {
-    if constexpr (BITS == 4) {
-#pragma unroll
-        for (int q = 0; q < 4; ++q) {
-            bf[2 * q][0] = dq(w[q], 0, zt[2 * q], s2[2 * q]);
-            bf[2 * q][1] = dq(w[q], 4, zt[2 * q], s2[2 * q]);
-            bf[2 * q + 1][0] = dq(w[q], 8, zt[2 * q + 1], s2[2 * q + 1]);
-            bf[2 * q + 1][1] = dq(w[q], 12, zt[2 * q + 1], s2[2 * q + 1]);
-        }
-    } else {
+    static_assert(BITS == 3, "4-bit weights: dq4_step");
 #define QF_DQ3(P) bf[(P) / 2][(P) % 2] = dq3<P>(w[0], w[1], w[2], zt[(P) / 2], s2[(P) / 2]);
         QF_DQ3(0) QF_DQ3(1) QF_DQ3(2) QF_DQ3(3) QF_DQ3(4) QF_DQ3(5) QF_DQ3(6) QF_DQ3(7)
         QF_DQ3(8) QF_DQ3(9) QF_DQ3(10) QF_DQ3(11) QF_DQ3(12) QF_DQ3(13) QF_DQ3(14) QF_DQ3(15)
 #undef QF_DQ3
-    }
 }
 
 // the words of the k16 step `kstep` of a thread: 4-bit: one 16-byte load from the uint4 array Bp; 3-bit: three 4-byte loads, word i of step s at
@@ -100,9 +119,9 @@ __device__ __forceinline__ StepWords<BITS> load_step(const uint4 *__restrict__ b
 }
 
 // S > 1, after this block stored its partials: the last block of the column strip adds the S partials (+ bias) and writes y as f16. Not
-// inlined: inlined, it changes how the compiler schedules the main loop of the kernels (bir_gemm_sw, 1536x17920 warm: 27.4 us instead of 23.5).
+// inlined: inlined, it changes how the compiler schedules the main loop of the kernels (small batches, 1536x17920 warm: 27.4 us instead of 23.5).
 // COLS columns per block, PROWS rows per slice of `part`, NT threads.
-template <int COLS = 64 * WARPS, int PROWS = ROWS, int NT = WARPS * 32>
+template <int COLS, int PROWS, int NT>
 __device__ __noinline__ void split_reduce(const float *__restrict__ part, unsigned *__restrict__ cnt, const __half *__restrict__ bias,
                                              __half *__restrict__ y, int rows, int N) {
     __shared__ unsigned last;
@@ -143,31 +162,3 @@ __device__ __noinline__ void split_reduce(const float *__restrict__ part, unsign
         dst[1] = __floats2half2_rn(v.z, v.w);
     }
 }
-
-// y = the sum over the K slices of acc (+ bias), f16; see bir_gemm.
-__device__ __forceinline__ void epilogue(float (&acc)[8][4], int nb, int lane, float *__restrict__ part, unsigned *__restrict__ cnt,
-                                         const __half *__restrict__ bias, __half *__restrict__ y, int rows, int N) {
-    const int row = lane / 4;
-    if (gridDim.y == 1) {
-#pragma unroll
-        for (int j = 0; j < 8; ++j) {
-            int col = nb * 64 + j * 8 + (lane % 4) * 2;
-            float b0 = 0.f, b1 = 0.f;
-            if (bias != nullptr) { b0 = __half2float(bias[col]); b1 = __half2float(bias[col + 1]); }
-            if (row < rows)
-                *reinterpret_cast<__half2 *>(y + static_cast<size_t>(row) * N + col) = __floats2half2_rn(acc[j][0] + b0, acc[j][1] + b1);
-            if (row + 8 < rows)
-                *reinterpret_cast<__half2 *>(y + static_cast<size_t>(row + 8) * N + col) = __floats2half2_rn(acc[j][2] + b0, acc[j][3] + b1);
-        }
-        return;
-    }
-    float *out = part + static_cast<size_t>(blockIdx.y) * ROWS * N;
-#pragma unroll
-    for (int j = 0; j < 8; ++j) {
-        int col = nb * 64 + j * 8 + (lane % 4) * 2;
-        if (row < rows) *reinterpret_cast<float2 *>(out + static_cast<size_t>(row) * N + col) = make_float2(acc[j][0], acc[j][1]);
-        if (row + 8 < rows) *reinterpret_cast<float2 *>(out + static_cast<size_t>(row + 8) * N + col) = make_float2(acc[j][2], acc[j][3]);
-    }
-    split_reduce<>(part, cnt, bias, y, rows, N);
-}
-

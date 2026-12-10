@@ -1,7 +1,7 @@
-"""Register-B kernels (`bir_decode` variant 2: the decode op; variant 4: prefill) against Marlin per layer shape and row count, weights cold, CUDA-graph replays,
-sides interleaved. ``dec`` runs the swapped / medium kernel (<= 64 rows), ``pf`` the prefill kernel.
+"""The register-B kernel (`bir_decode`, the op the vLLM plugin calls) against Marlin per layer shape and row count, weights cold, CUDA-graph replays,
+sides interleaved.
 
-    QUANTFORGE_BUILD_DIR=<build> python benchmarks/ops/bir_vs_marlin.py --kn 1536x2048 --kn 1536x8960 --rows 32 64 128
+    QUANTFORGE_BUILD_DIR=<build> python benchmarks/ops/bir_vs_marlin.py --kn 1536x2048 --kn 1536x8960 --rows 1 8 32 64 128 512
 """
 import argparse
 import sys
@@ -19,7 +19,7 @@ from quantforge.planners import bir_plan  # noqa: E402
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--kn", action="append", required=True)
-    ap.add_argument("--rows", type=int, nargs="+", default=[32, 48, 64, 96, 128, 256])
+    ap.add_argument("--rows", type=int, nargs="+", default=[1, 8, 16, 32, 64, 128, 256, 1024])
     ap.add_argument("--rounds", type=int, default=3)
     a = ap.parse_args()
     ops = torch.ops.quantforge
@@ -27,15 +27,11 @@ def main():
         K, N = map(int, kn.lower().split("x"))
         _, _, w4a16, _ = build(8, K, N)
         packed, s, zp = w4a16.weights
-        S = bir.splits(K, N)
-        rb = bir.for_op(packed, s, zp, S)
+        rb = bir.for_op(packed, s, zp)
         bir_plan.plan(K, N, rb)
-        bir_plan.plan_prefill(K, N, rb)
         for M in a.rows:
             act, marlin, _, _ = build(M, K, N)
-            sides = {"marlin": marlin, "pf": lambda: ops.bir_decode(act, rb, K, N, 0, None, 4)}
-            if M <= 64:
-                sides["dec"] = lambda: ops.bir_decode(act, rb, K, N, S, None, 2)
+            sides = {"marlin": marlin, "bir": lambda: ops.bir_decode(act, rb, K, N, 0, None)}
             gs = {k: graph_of(f) for k, f in sides.items()}
             best = {k: float("inf") for k in gs}
             for r in range(a.rounds):
