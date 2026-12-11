@@ -12,6 +12,11 @@ Trọng tâm: một kernel register-B duy nhất cho W4A16 / W3A16 (`runtime/bir
 - vLLM trên RTX 4050, 64-256 request: nhanh hơn `main` 3-20 %, bằng 0.91-1.01 lần Marlin (`PLAN_PHASE_B_D.md`, Cập nhật 10).
 - Mục 3: so Marlin trên 6 shape 3B, mọi số hàng đo (1-1024) đều từ 0.84 trở lên, trung bình 0.92-1.01; ngoại lệ duy nhất 80 hàng ở 3072x5120 (0.80).
   Planner mất khoảng 17 s mỗi shape ở lần nạp đầu (sau đó dùng cache). Trong vLLM (Llama, A/B 2 vòng) tok/s không đổi so với chỉ chọn số lát K.
+- Vòng tối ưu 2026-12-11 (con trỏ tăng dần trong vòng lặp chính: bớt 5.5 % lệnh; planner tìm cả lưới S x T): so Marlin, 6 shape 3B, 1-1024 hàng đều từ
+  0.87 trở lên (trung bình 0.94-1.02), trừ 80 hàng ở 3072x5120 (0.80). vLLM Llama so với trước vòng này: 64 request ngang, 128 / 256 +1 %, 16 request -1 %.
+  Planner khoảng 24 s mỗi shape ở lần nạp đầu.
+- Hạn chế đã biết: Llama-3.2-3B trên 6 GB với `gpu_memory_utilization=0.66` chỉ còn khoảng 100 MiB dư; 1 trong khoảng 24 lượt sweep hết bộ nhớ (lượt đó
+  vLLM đo ra KV 1.11 GiB thay vì 1.03).
 
 ## Phải xong trước khi merge
 

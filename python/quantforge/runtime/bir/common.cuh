@@ -98,6 +98,15 @@ __device__ __forceinline__ const uint4 *b_base(const uint4 *__restrict__ Bp, siz
         return reinterpret_cast<const uint4 *>(reinterpret_cast<const uint32_t *>(Bp) + k16 * 3 * bstride + nb * 32 + lane);
 }
 
+// `p` (from b_base) moved `k16` k16 steps on
+template <int BITS>
+__device__ __forceinline__ const uint4 *b_advance(const uint4 *p, size_t bstride, size_t k16) {
+    if constexpr (BITS == 4)
+        return p + k16 * bstride;
+    else
+        return reinterpret_cast<const uint4 *>(reinterpret_cast<const uint32_t *>(p) + k16 * 3 * bstride);
+}
+
 template <int BITS>
 struct StepWords {
     uint32_t w[4];

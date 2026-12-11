@@ -123,7 +123,7 @@ def test_plan_is_measured_cached_and_used(tmp_path, monkeypatch):
     assert bir_plan.plan(K, N, rb, measure=False) is None
     splits = bir_plan.plan(K, N, rb)
     assert len(splits) == len(bir_plan.ROWS) and all(1 <= v % 64 <= K // 128 and 1 <= v // 64 <= 4 for v in splits)
-    assert "birgemm3|" in (tmp_path / "tune.json").read_text()
+    assert "birgemm5|" in (tmp_path / "tune.json").read_text()
     assert bir_plan.plan(K, N, rb, measure=False) == splits
     for plan in ([8 + 64] * 14, [3 + 64 * 2, 5 + 64 * 3, 7 + 64 * 4, 8, 4 + 64, 2 + 64 * 2, 64 * 3, 3, 5 + 64, 7 + 64 * 2, 2 + 64 * 3, 4, 1 + 64, 6 + 64 * 4], [50 + 64 * 9] * 14):             # uneven slices, every block height, a split past K / 128 (not used)
         ops.bir_plan(torch.cuda.current_device(), K, N, plan)

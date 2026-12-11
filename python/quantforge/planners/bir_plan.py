@@ -13,9 +13,11 @@ from typing import Optional
 import torch
 
 ROWS = (8, 16, 32, 48, 64, 80, 96, 112, 128, 160, 192, 256, 384, 512)   # the row buckets of the C++ op; past the last one: S = 1, blocks of 64 rows
-_KEY_VERSION = 3
+_KEY_VERSION = 5
 SPLITS = (1, 2, 3, 4, 5, 6, 8, 10, 13, 16)
 PART_MAX_BYTES = 1 << 26                                    # f32 partials of one split call
+SPLIT_MARGIN = 1.08                                         # a K split is taken only if this much faster than one slice: timed call by call it pays less
+                                                            # for its partials than in a model (vLLM, Llama-3.2-3B, 16 requests: -3 % with 2-4 slices there)
 
 
 def candidates(K: int, N: int, rows: int, sms: int) -> list[tuple[int, int]]:
@@ -75,18 +77,14 @@ def plan(K: int, N: int, weights: torch.Tensor, measure: bool = True) -> Optiona
                     print(f"bir plan K={K} N={N} rows={len(x)}: " + "  ".join(f"S{s}T{t} {u * 1e6:.1f}" for (s, t), u in zip(grids, times)), flush=True)
                 return dict(zip(grids, times))
 
-            # two steps instead of every (S, T): the block heights at one slice and near 3 blocks per SM, then the other slice counts of the two best
-            first = []
-            for T in sorted({t for _, t in cand}):
-                per_slice = (N // 128) * (((rows + 15) // 16 + T - 1) // T)
-                near = [s for s, t in cand if t == T and per_slice * s <= 3 * sms]
-                first += [(s, T) for s in sorted({1, max(near, default=1)})]
-            times = measure_grids(first)
-            heights = sorted({t for _, t in first}, key=lambda T: min(u for (_, t), u in times.items() if t == T))[:2]
-            rest = [c for c in cand if c[1] in heights and c not in times]
-            if rest:
-                times = measure_grids([min(times, key=times.get)] + rest)          # the winner so far again: times of one session are compared
+            # every candidate (the times are far from smooth in S and T: they step with the waves of blocks), then the three best once more, so that one
+            # disturbed reading does not decide
+            times = measure_grids(cand)
+            unsplit = min((c for c in times if c[0] == 1), key=times.get)
+            times = measure_grids(list(dict.fromkeys(sorted(times, key=times.get)[:3] + [unsplit])))
             best = min(times, key=times.get)
+            if best[0] > 1 and times[best] * SPLIT_MARGIN > times[unsplit]:
+                best = unsplit
             splits.append(best[0] + 64 * best[1])
         at._remember(cache, key, ",".join(map(str, splits)), sure=not drifted)
     torch.ops.quantforge.bir_plan(device + (1000 if bits == 3 else 0), K, N, splits)       # 3-bit layers: filed under device + 1000

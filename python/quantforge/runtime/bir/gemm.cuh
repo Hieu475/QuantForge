@@ -77,15 +77,25 @@ bir_gemm(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const uint4
 
     const int nsteps = nchunks * SPW;                              // this warp's steps: chunk c, j = 0 .. SPW - 1 -> k16 step 8 c + j WK + wk
     const size_t bstride = static_cast<size_t>(nblocks64) * 32;
-    const uint4 *bptr = b_base<BITS>(Bp, static_cast<size_t>(k_begin / 16) + wk, bstride, nb, lane);
-    auto kstep_of = [&](int t) { return static_cast<size_t>((t / SPW) * 8 + (t % SPW) * WK); };
+    auto bptr = b_base<BITS>(Bp, static_cast<size_t>(k_begin / 16) + wk, bstride, nb, lane);
+    // step t of this warp is k16 step t * WK past the first one (SPW * WK = 8, a whole chunk): one pointer that advances
     StepWords<BITS> bring[BIR_PF];
 #pragma unroll
-    for (int p = 0; p < BIR_PF; ++p) bring[p] = (p < nsteps) ? load_step<BITS>(bptr, bstride, kstep_of(p)) : StepWords<BITS>{{0, 0, 0, 0}};
+    for (int p = 0; p < BIR_PF; ++p) {
+        bring[p] = (p < nsteps) ? load_step<BITS>(bptr, bstride, 0) : StepWords<BITS>{{0, 0, 0, 0}};
+        bptr = b_advance<BITS>(bptr, bstride, WK);
+    }
+    // the shared memory offsets of this thread's A fragments, one per step of a chunk
+    int aoff[SPW];
+#pragma unroll
+    for (int j = 0; j < SPW; ++j) aoff[j] = (lane & 15) * (G * 2) + ((((2 * (j * WK + wk)) + (lane >> 4)) ^ (lane & 7)) << 4);
 
     const size_t sidx = static_cast<size_t>(k_begin / G) * nblocks64 * 8 + static_cast<size_t>(nb) * 8 + lane / 4;
-    uint4 sc_next = __ldg(Sp + sidx);
-    uint2 zr_next = __ldg(Zp + sidx);
+    const size_t sstep = static_cast<size_t>(nblocks64) * 8;
+    const uint4 *sptr = Sp + sidx;
+    const uint2 *zptr = Zp + sidx;
+    uint4 sc_next = __ldg(sptr);
+    uint2 zr_next = __ldg(zptr);
     const int g = lane / 4, tq = lane % 4;
     // the exponent bits of the dequantised values, in a register for the whole loop (the compiler would otherwise spend an instruction per value)
     uint32_t ex;
@@ -102,9 +112,11 @@ bir_gemm(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const uint4
         // scales and zeros of the 8 column tiles of this 128-deep group
         const uint4 sc = sc_next;
         const uint2 zr = zr_next;
+        sptr += sstep;
+        zptr += sstep;
         if (c + 1 < nchunks) {
-            sc_next = __ldg(Sp + sidx + static_cast<size_t>(c + 1) * nblocks64 * 8);
-            zr_next = __ldg(Zp + sidx + static_cast<size_t>(c + 1) * nblocks64 * 8);
+            sc_next = __ldg(sptr);
+            zr_next = __ldg(zptr);
         }
         const uint32_t sw[4] = {sc.x, sc.y, sc.z, sc.w};
         // 4-bit: two tiles per register (see dq4_step); 3-bit: one register per tile
@@ -132,15 +144,15 @@ bir_gemm(const __half *__restrict__ A, const uint4 *__restrict__ Bp, const uint4
         uint32_t a[SPW][MT][4];
 #pragma unroll
         for (int j = 0; j < SPW; ++j) {
-            const int off = (lane & 15) * (G * 2) + ((((2 * (j * WK + wk)) + (lane >> 4)) ^ (lane & 7)) << 4);
 #pragma unroll
-            for (int mt = 0; mt < MT; ++mt) ldsm4(a[j][mt][0], a[j][mt][1], a[j][mt][2], a[j][mt][3], abuf + mt * 16 * (G * 2) + off);
+            for (int mt = 0; mt < MT; ++mt) ldsm4(a[j][mt][0], a[j][mt][1], a[j][mt][2], a[j][mt][3], abuf + mt * 16 * (G * 2) + aoff[j]);
         }
 #pragma unroll
         for (int j = 0; j < SPW; ++j) {
             const int t = c * SPW + j;
             const StepWords<BITS> b = bring[j % BIR_PF];
-            if (t + BIR_PF < nsteps) bring[j % BIR_PF] = load_step<BITS>(bptr, bstride, kstep_of(t + BIR_PF));
+            if (t + BIR_PF < nsteps) bring[j % BIR_PF] = load_step<BITS>(bptr, bstride, 0);
+            bptr = b_advance<BITS>(bptr, bstride, WK);
             uint32_t bf[NJ][2];
             if constexpr (BITS == 4)
                 dq4_step(b.w, zp2, nz2, sw, ex, bf);
