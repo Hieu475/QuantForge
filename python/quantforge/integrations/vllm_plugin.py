@@ -405,12 +405,14 @@ if HAVE_VLLM:
                 from ..planners import int8_plan
 
                 int8_plan.preplan(K, N)               # the schedules of the INT8 kernel for this shape, measured now (looked up, never measured, at run time)
+                layer.qf8_bir = param(_w4a8_bir(packed, gs, zp, sw, K, N, self.group))
             else:
                 if self.group != 128:
                     raise ValueError("QUANTFORGE_W4A8_DECODE=two-layouts keeps the W4A16 layout of group 128; use the compact layout for other group sizes")
                 p16, s16, z16 = w4a8_op.from_w4a8(packed, gs, zp, sw.float())
                 _install(layer, p16, s16, z16, None, 128, () if self.checkpoint else ("weight",))
                 layer.qf8_scale_nk = param(torch.empty(0, device=w.device, dtype=torch.float16))
+                layer.qf8_bir = None
             layer.qf8_packed, layer.qf8_gs, layer.qf8_zp, layer.qf8_sw = param(packed), param(gs), param(zp), param(sw.float())
 
         def apply(self, layer: torch.nn.Module, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
@@ -420,8 +422,30 @@ if HAVE_VLLM:
             y = torch.ops.quantforge.w4a8_hybrid(
                 xh, layer.qf8_packed, layer.qf8_gs, layer.qf8_zp, layer.qf8_sw, None if bias is None else bias.half(),
                 layer.qf_packed, layer.qf_scale, layer.qf_zero, layer.qf_packed_f, layer.qf_scale_f, layer.qf_zero_f, layer.qf_group,
-                layer.qf8_scale_nk, bool(getattr(layer, "qf_rot", False)))      # rotate: x H inside the op (fused with the INT8 quantisation above 64 rows)
+                layer.qf8_scale_nk, bool(getattr(layer, "qf_rot", False)),      # rotate: x H inside the op (fused with the INT8 quantisation above 64 rows)
+                layer.qf8_bir)
             return y if x.dtype == torch.float16 else y.to(x.dtype)
+
+    def _w4a8_bir(packed, gs, zp, sw, K: int, N: int, group: int) -> torch.Tensor:
+        """With QUANTFORGE_W4A8_BIR_COPY=1: a register-B copy of the weights of a compact W4A8 layer for its calls of up to 16 rows; else an empty tensor. Only
+        for layers whose output is not wider than their input (the compact decode kernel matches Marlin on the others; RTX 4050: 0.76-0.88 of it on these),
+        within QUANTFORGE_BIR_BUDGET_MB. Off by default: the copy takes memory from the KV cache (RTX 4050 6 GB, Llama-3.2-3B: +5 % tokens/s up to 16
+        requests, -11 % at 256, where the KV cache bounds the batch)."""
+        from ..ops import bir, w4a8_op
+
+        size = K * N // 2 + K // group * N * 3
+        if os.environ.get("QUANTFORGE_W4A8_BIR_COPY", "0") != "1" or not (K >= N and bir.applicable(K, N, group, packed.device) and _BIR_BYTES[0] + size <= bir.budget_bytes(packed.device)):
+            return bir.none(packed.device)
+        p16, s16, z16 = w4a8_op.from_w4a8(packed, gs, zp, sw.float())
+        rb = bir.for_op(p16, s16, z16)
+        _BIR_BYTES[0] += size
+        try:
+            from ..planners import bir_plan
+
+            bir_plan.plan(K, N, rb)
+        except Exception:  # noqa: BLE001 - the op falls back to its rule
+            pass
+        return rb
 
     def _early_down_proj(prefix: str) -> bool:
         """Online quantisation has no calibration data to decide the rotation per layer, so the layers where LLMs put their massive activations stay unrotated: the `down_proj` of

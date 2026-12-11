@@ -4,6 +4,10 @@ and the W4A16 decode kernels for the others, both made from the SAME quantised w
 
     y = torch.ops.quantforge.w4a8_hybrid(x, p8, gs, zp, sw, bias, packed16, scale16, zero16, packed_f, scale_f, zero_f, group, scale_nk)
 
+An optional last argument ``bir`` (``bir.for_op`` of the W4A16 view of the same weights) serves the calls of up to 16 rows with the register-B kernel instead
+of the compact decode kernel: faster where the output is not wider than the input (RTX 4050, 8192 x 3072: 0.76 -> 0.96 of Marlin), at the cost of that copy. Past 16
+rows it is not used (vLLM, Qwen2.5-1.5B: up to 32 rows gained nothing, up to 64 lost 2 % at 64 requests).
+
 ``p8 / gs / zp / sw`` are the W4A8 tensors of ``quant.w4a8_quantize`` (nibbles packed along K); ``packed16 / scale16 / zero16`` the same values
 in the W4A16 layout (nibbles along N, scale = gs * sw, zero = zp: ``from_w4a8``), ``*_f`` their K-folded copies (``kfold``; empty = not folded).
 The row count is looked at INSIDE the op, so a graph compiled by torch.compile / captured by CUDA graphs has no Python branch on a
@@ -202,16 +206,23 @@ def _fallback(x2, p8, gs, zp, sw, bias, packed16, scale16, zero16, packed_f, sca
 
 def _impl(x: torch.Tensor, p8: torch.Tensor, gs: torch.Tensor, zp: torch.Tensor, sw: torch.Tensor, bias: Optional[torch.Tensor],
           packed16: torch.Tensor, scale16: torch.Tensor, zero16: torch.Tensor, packed_f: torch.Tensor, scale_f: torch.Tensor,
-          zero_f: torch.Tensor, group: int, scale_nk: torch.Tensor, rotate: bool = False) -> torch.Tensor:
+          zero_f: torch.Tensor, group: int, scale_nk: torch.Tensor, rotate: bool = False, bir: Optional[torch.Tensor] = None) -> torch.Tensor:
     lead, K, N = x.shape[:-1], x.shape[-1], p8.shape[0]
     x2 = x.reshape(-1, K)
     M = x2.shape[0]
+    use_bir = bir is not None and bir.numel() > 0 and 0 < M <= 16                     # a register-B copy of this layer's weights (plugin: narrow outputs)
     fuse = False
     if rotate:     # activations x H (the weights were rotated when they were quantised): up to 16 rows / the W4A16 branch as a kernel of its own, the INT8 branch inside its quantisation kernel
         int8_branch = M > 16 and not (M <= _min_int8_rows() and packed16.numel() > 0)
         fuse = int8_branch and can_fuse_rotation(x2)
         if not fuse:
             x2 = _rotate_impl(x2.contiguous())
+    if use_bir:                                                       # the same weights ((q - zp) gs sw) through the register-B kernel (bir_decode.cu)
+        xb = x2.contiguous()
+        if xb.data_ptr() % 16:
+            xb = xb.clone()
+        b = None if bias is None else bias.half().contiguous()
+        return torch.ops.quantforge.bir_decode(xb, bir, K, N, 0, b).reshape(*lead, N)
     if M <= 16 and packed16.numel() == 0:                             # compact: decode from the W4A8 layout itself (no second copy)
         b = None if bias is None else bias.contiguous()
         try:
@@ -242,7 +253,7 @@ def _impl(x: torch.Tensor, p8: torch.Tensor, gs: torch.Tensor, zp: torch.Tensor,
     return (y[:M] if Mp != M else y).reshape(*lead, N)
 
 
-def _fake(x, p8, gs, zp, sw, bias, packed16, scale16, zero16, packed_f, scale_f, zero_f, group, scale_nk, rotate=False):
+def _fake(x, p8, gs, zp, sw, bias, packed16, scale16, zero16, packed_f, scale_f, zero_f, group, scale_nk, rotate=False, bir=None):
     return x.new_empty((*x.shape[:-1], p8.shape[0]), dtype=torch.float16)
 
 

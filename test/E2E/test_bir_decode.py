@@ -208,3 +208,36 @@ def test_3bit_matches_the_reference(rows, K, N, S):
     ref = x.float() @ dequant_reference(q, scale, zero).float() + bias.float()
     y = ops.bir_decode(x, rb, K, N, S, bias)
     assert (y.float() - ref).abs().max() <= 2e-3 * ref.abs().max() + 1e-2
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+@pytest.mark.parametrize("rows", [1, 8, 16, 33, 64, 128])
+def test_w4a8_op_with_a_register_b_copy(rows, rotate):
+    """quantforge::w4a8_hybrid with the optional register-B copy of its weights: up to 16 rows the same linear layer ((q - zp) gs sw, activations in f16,
+    rotated first when asked) as the compact decode; past them the copy is not used."""
+    from quantforge.ops import bir, w4a8_op
+    from quantforge.quantize import quant
+
+    ops = _ops()
+    K, N = 1024, 384
+    g = torch.Generator(device="cuda").manual_seed(rows + rotate)
+    w = torch.randn(N, K, device="cuda", generator=g) / 4
+    p8, gs, zp, sw = quant.w4a8_quantize(w, 128)
+    rb = bir.for_op(*w4a8_op.from_w4a8(p8, gs, zp, sw.float()))
+    x = (torch.rand(rows, K, device="cuda", generator=g) * 2 - 1).half()
+    bias = torch.randn(N, device="cuda", generator=g).half()
+    empty = torch.empty(0, 0, device="cuda")
+    scale_nk = (gs.float() * sw.float()[:, None]).half()
+    args = (p8, gs, zp, sw.float(), bias, empty.to(torch.int8), quant.kmajor_scales(gs), quant.kmajor_scales(zp), empty.to(torch.int8),
+            empty.half(), empty.to(torch.int8), 128, scale_nk, rotate)
+    y = ops.w4a8_hybrid(x, *args, rb)
+    wd = quant.w4a8_dequantize(p8, gs, zp, sw.float(), 128)
+    xx = x.float()
+    if rotate:
+        xx = (xx.reshape(rows, K // 128, 128) @ w4a8_op.hadamard_matrix(128)).reshape(rows, K)
+    ref = xx @ wd.t() + bias.float()
+    # up to 16 rows exact weights and f16 activations; past them the INT8 kernel quantises the activations too
+    tol = 3e-3 if rows <= 16 else 5e-2
+    assert (y.float() - ref).abs().max() <= tol * ref.abs().max() + 1e-2
+    if rows > 16:
+        assert torch.equal(y, ops.w4a8_hybrid(x, *args, None))

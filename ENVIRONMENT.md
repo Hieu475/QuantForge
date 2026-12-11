@@ -23,6 +23,7 @@ Every `QUANTFORGE_*` variable the package reads (`test/E2E/test_env_documented.p
 | `QUANTFORGE_BIR` | `0` turns it off (default on) |
 | `QUANTFORGE_BIR_ONE_COPY` | `0` keeps two copies of the weights (default one) |
 | `QUANTFORGE_BIR_MAX_ROWS` | two-copy mode only: largest row count of the register-B kernel (default 64); with one copy it takes every row count |
+| `QUANTFORGE_W4A8_BIR_COPY` | `1`: compact W4A8 layers with K >= N keep a register-B weight copy for calls of up to 16 rows (default off: it takes KV cache memory) |
 | `QUANTFORGE_BIR_BUDGET_MB` | cap of the second copy in two-copy mode (default 20 % of the GPU) |
 
 ## vLLM plugin

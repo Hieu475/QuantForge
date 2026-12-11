@@ -17,6 +17,9 @@ Trọng tâm: một kernel register-B duy nhất cho W4A16 / W3A16 (`runtime/bir
   Planner khoảng 24 s mỗi shape ở lần nạp đầu.
 - Hạn chế đã biết: Llama-3.2-3B trên 6 GB với `gpu_memory_utilization=0.66` chỉ còn khoảng 100 MiB dư; 1 trong khoảng 24 lượt sweep hết bộ nhớ (lượt đó
   vLLM đo ra KV 1.11 GiB thay vì 1.03).
+- W4A8 batch nhỏ (2026-12-11): kernel decode compact đạt 0.73-0.88 lần Marlin trên lớp K >= N. Thêm bản register-B tùy chọn (`QUANTFORGE_W4A8_BIR_COPY=1`,
+  mặc định tắt): Qwen 1.5B +2-4 % ở 1-16 request; Llama 3B +5 % ở 1-16 nhưng -7 / -11 % ở 64 / 256 vì mất KV cache trên card 6 GB. Đã thử split-k cho kernel
+  compiler (0.76 -> 0.86, không biên dịch được mọi shape): không giữ.
 
 ## Phải xong trước khi merge
 
